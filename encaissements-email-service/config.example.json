@@ -1,0 +1,18 @@
+{
+  "smtp": {
+    "host": "smtp.example.com",
+    "port": 587,
+    "secure": false,
+    "auth": {
+      "user": "user@example.com",
+      "pass": "password"
+    }
+  },
+  "recipients": ["manager1@example.com","manager2@example.com"],
+  "from": "no-reply@example.com",
+  "apiKey": "replace-me",
+  "summary": {
+    "timezone": "Europe/Paris",
+    "summaryTimes": ["12:00","18:00"]
+  }
+}

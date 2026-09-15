@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="House Insight logo option 2">
+  <defs>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c8955a"/>
+      <stop offset="100%" stop-color="#9b6a2f"/>
+    </linearGradient>
+  </defs>
+  <circle cx="128" cy="128" r="110" fill="#172634" stroke="url(#ring)" stroke-width="12"/>
+  <g fill="none" stroke="#f0d39a" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M58 126 L128 72 L198 126"/>
+    <path d="M78 118 V188 H178 V118"/>
+  </g>
+  <g fill="#f0d39a">
+    <rect x="92" y="160" width="16" height="24" rx="3"/>
+    <rect x="120" y="148" width="16" height="36" rx="3"/>
+    <rect x="148" y="134" width="16" height="50" rx="3"/>
+  </g>
+  <circle cx="188" cy="78" r="8" fill="#f0d39a"/>
+</svg>

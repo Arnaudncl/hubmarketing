@@ -1,0 +1,14 @@
+/* Tailwind utilities only — no preflight, so the legacy classic interface (App.jsx)
+   keeps its own base styles untouched. Scoped in effect to interface 2.1 by usage. */
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css";
+@import "@fortawesome/fontawesome-free/css/all.min.css";
+
+@theme {
+  --font-sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Playfair Display", serif;
+}
+
+.v21-scope {
+  font-family: var(--font-sans);
+}

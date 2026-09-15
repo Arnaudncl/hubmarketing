@@ -1,0 +1,63 @@
+import { StrictMode, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import './index.css'
+import './styles/dashboard-visual-overrides.css'
+import App from './App.jsx'
+
+const UI_VERSION_KEY = 'hm.uiVersion'
+const getStandaloneModule = () => {
+  try {
+    const params = new URLSearchParams(window.location.search || '')
+    const fromQuery = String(params.get('standalone') || '').trim().toLowerCase()
+    if (fromQuery) return fromQuery
+    const path = String(window.location.pathname || '').trim().toLowerCase()
+    if (path === '/inventory' || path === '/inventory/' || path === '/inventory-mobile' || path === '/inventory-mobile/') return 'inventory'
+    if (path === '/labels' || path === '/labels/') return 'labels'
+    if (path === '/template-gen' || path === '/template-gen/') return 'template-gen'
+    return ''
+  } catch {
+    return ''
+  }
+}
+
+const getUiVersion = () => {
+  try { return localStorage.getItem(UI_VERSION_KEY) || 'classic' } catch { return 'classic' }
+}
+
+const setUiVersion = (version) => {
+  try { localStorage.setItem(UI_VERSION_KEY, version) } catch { /* stockage indisponible */ }
+  window.location.reload()
+}
+
+function VersionSwitchButton() {
+  const [hover, setHover] = useState(false)
+  return (
+    <button
+      onClick={() => setUiVersion('2.1')}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      title="Essayer la nouvelle interface PIM (vos données ne changent pas, retour en un clic)"
+      style={{
+        position: 'fixed', left: 16, top: 16, zIndex: 99999,
+        background: '#1B2230', color: '#5BD0E6', border: '1px solid rgba(91,208,230,0.4)',
+        borderRadius: 20, fontSize: 12.5, fontWeight: 600,
+        cursor: 'pointer', boxShadow: hover ? '0 2px 10px rgba(0,0,0,0.25)' : 'none',
+        opacity: hover ? 1 : 0.5,
+        padding: hover ? '8px 14px' : '8px 10px',
+        transition: 'all .15s ease',
+        whiteSpace: 'nowrap', overflow: 'hidden',
+      }}
+    >
+      {hover ? "Essayer l'interface 2.1 ß" : 'ß 2.1'}
+    </button>
+  )
+}
+
+const root = createRoot(document.getElementById('root'))
+
+root.render(
+  <StrictMode>
+    <App />
+    <VersionSwitchButton />
+  </StrictMode>,
+)

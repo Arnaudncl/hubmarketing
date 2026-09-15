@@ -1,0 +1,46 @@
+# Generated / build artifacts — never commit (huge, reproducible)
+hubmarketing-ui/node_modules/
+hubmarketing-ui/dist/
+hubmarketing-ui/dist-ssr/
+hubmarketing-ui/desktop-dist/
+hubmarketing-ui/server/.offline-cache/
+encaissements-email-service/node_modules/
+/releases/
+/backups/
+/logs/
+/updates/
+/sfx-build/
+.vite/
+
+# Secrets / environment
+.env
+.env.*
+!*.env.example
+*.local
+
+# Manual backup files created during edits
+*.bak
+*.bak-*
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Claude Code session-local files
+.claude/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*

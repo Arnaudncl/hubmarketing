@@ -1,0 +1,222 @@
+﻿<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Promo Grid Visuels</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=DM+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg: #eef2f6;
+  --panel: #ffffff;
+  --ink: #111827;
+  --muted: #6b7280;
+  --border: rgba(15,23,42,.12);
+  --shadow: 0 12px 28px rgba(15,23,42,.12);
+  --teal: #10b981;
+  --blue: #2563eb;
+  --orange: #f97316;
+  --red: #ef4444;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Sora",sans-serif;background:var(--bg);color:var(--ink);}
+.page{max-width:1180px;margin:28px auto;padding:0 16px 40px;}
+.section{margin-bottom:28px;}
+.section h2{font-size:18px;font-weight:700;margin-bottom:10;}
+.section p{font-size:12px;color:var(--muted);margin-bottom:12px;}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column;}
+.card .thumb{height:140px;background:linear-gradient(135deg,#fdf3e7,#f7dac8);} 
+.card .body{padding:12px 14px;display:grid;gap:6px;}
+.card .title{font-size:13px;font-weight:600;}
+.card .meta{font-size:11px;color:var(--muted);} 
+.card .price{font-family:"DM Mono",monospace;font-size:16px;font-weight:700;}
+.card .strike{font-family:"DM Mono",monospace;font-size:12px;color:#9ca3af;text-decoration:line-through;}
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700;}
+
+/* Option A - Minimal */
+.opt-a .card{box-shadow:none;border-radius:14px;}
+.opt-a .thumb{background:linear-gradient(135deg,#e8f2ff,#f7fbff);} 
+.opt-a .badge{background:#eef4ff;color:#2563eb;border:1px solid rgba(37,99,235,.18);} 
+
+/* Option B - Impact */
+.opt-b .card{border-radius:18px;}
+.opt-b .thumb{background:radial-gradient(circle at 30% 30%, #fff, #ffe5d0 70%);} 
+.opt-b .badge{background:#ffedd5;color:#c2410c;border:1px solid rgba(194,65,12,.2);} 
+.opt-b .price{font-size:20px;color:#c2410c;}
+.opt-b .body{gap:8px;}
+.opt-b .cta{margin-top:4px;padding:6px 8px;border-radius:10px;background:#fff7ed;border:1px solid rgba(194,65,12,.2);font-size:11px;font-weight:700;color:#c2410c;text-align:center;}
+
+/* Option C - Magazine */
+.opt-c .card{border-radius:10px;border:1px solid rgba(15,23,42,.18);box-shadow:0 10px 24px rgba(0,0,0,.08);} 
+.opt-c .thumb{background:linear-gradient(135deg,#f3f4f6,#e5e7eb);} 
+.opt-c .title{text-transform:uppercase;font-size:11px;letter-spacing:1px;}
+.opt-c .badge{background:#111827;color:#fff;border:1px solid #111827;}
+.opt-c .price{font-size:15px;color:#111827;}
+
+.header-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+.header-row .pill{font-size:11px;padding:4px 8px;border-radius:999px;background:#fff;border:1px solid var(--border);color:var(--muted);} 
+
+@media (max-width:720px){
+  .card .thumb{height:120px;}
+}
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="section opt-a">
+      <div class="header-row">
+        <h2>Option A — Minimal Clean</h2>
+        <div class="pill">Sobre · lisible · rapide</div>
+      </div>
+      <p>Cartes aérées, badge discret, prix lisible, priorité aux infos.</p>
+      <div class="grid">
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-30% • SOLDES</span>
+            <div class="title">Console chêne naturel</div>
+            <div class="meta">Réf. 920022</div>
+            <div class="strike">62 990 F</div>
+            <div class="price" style="color:#2563eb;">43 990 F</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-40% • SOLDES</span>
+            <div class="title">Fauteuil Neem Gris</div>
+            <div class="meta">Réf. 952263</div>
+            <div class="strike">49 000 F</div>
+            <div class="price" style="color:#2563eb;">29 400 F</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-50% • SOLDES</span>
+            <div class="title">Buffet chêne 160</div>
+            <div class="meta">Réf. 951050</div>
+            <div class="strike">89 900 F</div>
+            <div class="price" style="color:#2563eb;">44 950 F</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-20% • SOLDES</span>
+            <div class="title">Table ronde 120</div>
+            <div class="meta">Réf. 951427</div>
+            <div class="strike">79 000 F</div>
+            <div class="price" style="color:#2563eb;">63 200 F</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section opt-b">
+      <div class="header-row">
+        <h2>Option B — Promo Impact</h2>
+        <div class="pill">Accroche promo forte</div>
+      </div>
+      <p>Badge impactant, prix final mis en avant, CTA visuel.</p>
+      <div class="grid">
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-50% • DÉMARQUE</span>
+            <div class="title">Commode NHA 3 tiroirs</div>
+            <div class="meta">Réf. 951423</div>
+            <div class="strike">69 900 F</div>
+            <div class="price">34 950 F</div>
+            <div class="cta">Prix final</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-30% • SOLDES</span>
+            <div class="title">Console Laziz</div>
+            <div class="meta">Réf. 920024</div>
+            <div class="strike">62 990 F</div>
+            <div class="price">44 090 F</div>
+            <div class="cta">Prix final</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-40% • SOLDES</span>
+            <div class="title">Panier anse 45 cm</div>
+            <div class="meta">Réf. 951419</div>
+            <div class="strike">29 900 F</div>
+            <div class="price">17 940 F</div>
+            <div class="cta">Prix final</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">-60% • SOLDES</span>
+            <div class="title">Cube rangement noir</div>
+            <div class="meta">Réf. 951508</div>
+            <div class="strike">39 900 F</div>
+            <div class="price">15 960 F</div>
+            <div class="cta">Prix final</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section opt-c">
+      <div class="header-row">
+        <h2>Option C — Magazine</h2>
+        <div class="pill">Éditorial · premium</div>
+      </div>
+      <p>Typo en capitales, badge sobre, rendu premium.</p>
+      <div class="grid">
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">SOLDES -30%</span>
+            <div class="title">TABLE RONDE 120</div>
+            <div class="meta">Réf. 951427</div>
+            <div class="strike">79 000 F</div>
+            <div class="price">63 200 F</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">SOLDES -40%</span>
+            <div class="title">FAUTEUIL NEEM VERT</div>
+            <div class="meta">Réf. 952262</div>
+            <div class="strike">49 000 F</div>
+            <div class="price">29 400 F</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">SOLDES -50%</span>
+            <div class="title">MEUBLE TV MORGAN</div>
+            <div class="meta">Réf. 951035</div>
+            <div class="strike">69 900 F</div>
+            <div class="price">34 950 F</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="thumb"></div>
+          <div class="body">
+            <span class="badge">SOLDES -20%</span>
+            <div class="title">PANIER NHA 30</div>
+            <div class="meta">Réf. 951425</div>
+            <div class="strike">19 900 F</div>
+            <div class="price">15 920 F</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

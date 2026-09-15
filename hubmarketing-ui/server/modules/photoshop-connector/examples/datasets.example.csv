@@ -1,0 +1,4 @@
+DATASET_NAME,NOM_PRINCIPAL,NOM_SECONDAIRE,PRIX,MENTION,IMAGE_PRODUIT,BADGE_PROMO
+CAP-001_101,Canape Velours Anthracite,Canapes,109000 F,Edition limitee,C:/Exports/photoshop-connector/runs/template_promo_catalogue_20260326-101500/images/0001_cap-001-101_image-produit.jpg,true
+TAB-012_102,Table Basse Marbre,Tables,52900 F,Nouvelle collection,C:/Exports/photoshop-connector/runs/template_promo_catalogue_20260326-101500/images/0002_tab-012-102_image-produit.png,false
+

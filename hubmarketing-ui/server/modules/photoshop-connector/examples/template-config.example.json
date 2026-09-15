@@ -1,0 +1,32 @@
+{
+  "id": "template_promo_catalogue",
+  "name": "Template Promo Catalogue",
+  "psdTemplatePath": "C:/Templates/Promo/template-catalogue.psd",
+  "datasetName": {
+    "pattern": "{{ref}}_{{id}}",
+    "fallbackPrefix": "dataset"
+  },
+  "csv": {
+    "delimiter": ",",
+    "includeBom": true,
+    "datasetNameColumn": "DATASET_NAME"
+  },
+  "output": {
+    "imageDirName": "images",
+    "outputDirName": "output",
+    "csvFileName": "photoshop-datasets.csv",
+    "jsxFileName": "run-datasets.jsx",
+    "manifestFileName": "manifest.json",
+    "logFileName": "errors.log",
+    "generateJsx": true
+  },
+  "layers": [
+    { "layer": "NOM_PRINCIPAL", "type": "text", "source": "name" },
+    { "layer": "NOM_SECONDAIRE", "type": "text", "source": "category", "fallback": "" },
+    { "layer": "PRIX", "type": "text", "source": "priceShop", "suffix": " F" },
+    { "layer": "MENTION", "type": "text", "source": "mention", "fallback": "" },
+    { "layer": "IMAGE_PRODUIT", "type": "image", "source": "imageProxyUrl" },
+    { "layer": "BADGE_PROMO", "type": "visibility", "source": "hasPromo", "trueValue": "true", "falseValue": "false" }
+  ]
+}
+
