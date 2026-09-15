@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 // Nouvelle direction visuelle pour le Catalogue Produits (opt-in, voir le bouton
 // "bêta" dans ProductsModule). Consomme le MEME état/logique que l'écran
@@ -109,6 +109,16 @@ export default function CatalogueBetaView({
     setPage(1);
   };
 
+  const [openId, setOpenId] = useState(null);
+  const openIndex = openId == null ? -1 : groupedFiltered.findIndex((p) => p.id === openId);
+  const openProduct = openIndex >= 0 ? groupedFiltered[openIndex] : null;
+  const stepDrawer = (dir) => {
+    if (!groupedFiltered.length) return;
+    const from = openIndex >= 0 ? openIndex : 0;
+    const next = (from + dir + groupedFiltered.length) % groupedFiltered.length;
+    setOpenId(groupedFiltered[next].id);
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }}>
 
@@ -177,12 +187,21 @@ export default function CatalogueBetaView({
       <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
         <aside style={{ width: 220, flexShrink: 0, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ fontSize: 13, fontWeight: 700, color: T.textPrimary }}>Filtres</div>
-          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <span style={fieldLabelStyle}>État</span>
-            <select value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} style={selectStyle}>
-              {STATUS.map((s) => <option key={s.id} value={s.id}>{s.label} ({s.count})</option>)}
-            </select>
-          </label>
+            {STATUS.map((s) => (
+              <label key={s.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={filter === s.id}
+                  onChange={() => { setFilter(s.id); setPage(1); }}
+                  style={{ accentColor: T.primary }}
+                />
+                <span style={{ flex: 1 }}>{s.label}</span>
+                <span style={{ color: T.textMuted, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>({s.count})</span>
+              </label>
+            ))}
+          </div>
           <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
             <span style={fieldLabelStyle}>Catégorie Sage</span>
             <select value={cat} onChange={(e) => { setCat(e.target.value); setPage(1); }} style={selectStyle}>
@@ -265,10 +284,10 @@ export default function CatalogueBetaView({
                     return (
                       <tr
                         key={p.id}
-                        onClick={() => onOpenProduct(p)}
-                        style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer" }}
-                        onMouseEnter={(e) => { e.currentTarget.style.background = T.surfaceSecondary; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                        onClick={() => setOpenId(p.id)}
+                        style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer", background: openId === p.id ? T.primarySoft : "transparent" }}
+                        onMouseEnter={(e) => { if (openId !== p.id) e.currentTarget.style.background = T.surfaceSecondary; }}
+                        onMouseLeave={(e) => { if (openId !== p.id) e.currentTarget.style.background = "transparent"; }}
                       >
                         <td style={{ padding: "11px 12px" }} onClick={(e) => e.stopPropagation()}>
                           <input type="checkbox" checked={checked} onChange={(e) => togglePhotoshopRowSelection(p, !!e.target.checked)} />
@@ -307,6 +326,84 @@ export default function CatalogueBetaView({
             </div>
           </div>
         </section>
+
+        <aside
+          style={{
+            width: openProduct ? 360 : 0, flexShrink: 0, overflow: "hidden",
+            transition: "width .2s ease", position: "sticky", top: 12,
+          }}
+        >
+          {openProduct && (
+            <div style={{ width: 360, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, display: "flex", flexDirection: "column", maxHeight: "calc(100vh - 120px)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: `1px solid ${T.border}` }}>
+                <div style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: T.textPrimary, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {mojibakeFix(openProduct.name || "")}
+                </div>
+                <button onClick={() => stepDrawer(-1)} title="Produit précédent" style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: "pointer" }}>‹</button>
+                <button onClick={() => stepDrawer(1)} title="Produit suivant" style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: "pointer" }}>›</button>
+                <button onClick={() => setOpenId(null)} title="Fermer" style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: "pointer" }}>✕</button>
+              </div>
+
+              <div style={{ padding: 14, overflowY: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ display: "flex", justifyContent: "center", padding: 10, background: T.surfaceSecondary, borderRadius: 10 }}>
+                  <ProductThumb product={openProduct} size={180} />
+                </div>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {(() => { const m = statusForStock(openProduct.stock, openProduct.stockMin); return (
+                    <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
+                  ); })()}
+                  {(() => { const m = syncBadge(openProduct.sage, openProduct.presta); return (
+                    <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
+                  ); })()}
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  {[
+                    ["Référence", openProduct.displayRef],
+                    ["Catégorie Sage", openProduct.category],
+                    ["Catégorie Presta", openProduct.categoryPresta],
+                    ["Fournisseur", openProduct.supplier],
+                    ["Ajout Sage", openProduct.createdAt],
+                  ].filter(([, v]) => v).map(([k, v]) => (
+                    <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "8px 0", borderBottom: `1px solid ${T.border}`, fontSize: 12.5 }}>
+                      <span style={{ color: T.textSecondary }}>{k}</span>
+                      <span style={{ fontWeight: 600, color: T.textPrimary, textAlign: "right" }}>{mojibakeFix(String(v))}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Prix TTC</div>
+                    <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{money(openProduct.priceShop)}</div>
+                  </div>
+                  <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Stock</div>
+                    <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{openProduct.stock} <span style={{ fontSize: 11, color: T.textMuted, fontWeight: 500 }}>/ min {openProduct.stockMin ?? 0}</span></div>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, padding: "12px 14px", borderTop: `1px solid ${T.border}` }}>
+                <button
+                  onClick={() => onOpenProduct(openProduct)}
+                  style={{ flex: 1, height: 36, borderRadius: 9, border: "none", background: T.primary, color: "#fff", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                >
+                  Ouvrir la fiche complète
+                </button>
+                {openProduct.productUrl && (
+                  <button
+                    onClick={() => window.open(openProduct.productUrl, "_blank", "noopener,noreferrer")}
+                    style={{ height: 36, padding: "0 12px", borderRadius: 9, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                  >
+                    PrestaShop
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </aside>
       </div>
     </div>
   );
