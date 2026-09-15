@@ -1,0 +1,313 @@
+import { useMemo } from "react";
+
+// Nouvelle direction visuelle pour le Catalogue Produits (opt-in, voir le bouton
+// "bêta" dans ProductsModule). Consomme le MEME état/logique que l'écran
+// classique (props issues de `catalogueBetaProps` dans App.jsx) : aucune donnee
+// n'est dupliquee ou simulee ici, seule la presentation change.
+//
+// Perimetre couvert pour cette premiere version : recherche, tri, filtres
+// (etat / categorie Sage / categorie Presta / fournisseur), pagination,
+// selection multiple + sync Presta de la selection, sync stocks en masse,
+// ouverture de la fiche produit complete (modale existante).
+// Pas encore branche ici (toujours disponible via "revenir au classique") :
+// liaison/delaison de declinaisons, designation Presta en masse, changement
+// de categorie en masse, export Photoshop, scanner code-barres.
+
+const T = {
+  bg: "#F5F7FB",
+  surface: "#FFFFFF",
+  surfaceSecondary: "#F8FAFD",
+  textPrimary: "#111827",
+  textSecondary: "#64748B",
+  textMuted: "#94A3B8",
+  primary: "#1677FF",
+  primarySoft: "#EAF3FF",
+  success: "#13A463",
+  successSoft: "#E8F8F0",
+  warning: "#F59E0B",
+  warningSoft: "#FFF4DE",
+  danger: "#F04455",
+  dangerSoft: "#FFECEF",
+  border: "#E5EAF2",
+};
+
+const KPI_ORDER = [
+  { label: "Parents visibles", tone: T.textPrimary, toneSoft: T.surfaceSecondary },
+  { label: "Sync complète", tone: T.success, toneSoft: T.successSoft },
+  { label: "Ruptures", tone: T.danger, toneSoft: T.dangerSoft },
+  { label: "Prix non sync", tone: T.warning, toneSoft: T.warningSoft },
+  { label: "Désignation non sync", tone: T.warning, toneSoft: T.warningSoft },
+];
+
+const selectStyle = {
+  height: 38,
+  width: "100%",
+  border: `1px solid ${T.border}`,
+  borderRadius: 10,
+  background: T.surface,
+  color: T.textPrimary,
+  fontSize: 12.5,
+  padding: "0 10px",
+  outline: "none",
+  fontFamily: "inherit",
+};
+
+const fieldLabelStyle = {
+  fontSize: 10.5,
+  fontWeight: 700,
+  color: T.textMuted,
+  textTransform: "uppercase",
+  letterSpacing: ".06em",
+};
+
+function statusForStock(stock, stockMin) {
+  const s = Number(stock || 0);
+  const min = Number(stockMin || 0);
+  if (s <= 0) return { label: "Rupture", tone: T.danger, toneSoft: T.dangerSoft };
+  if (min > 0 && s <= min) return { label: "Stock faible", tone: T.warning, toneSoft: T.warningSoft };
+  return { label: "En stock", tone: T.success, toneSoft: T.successSoft };
+}
+
+function syncBadge(sage, presta) {
+  if (sage && presta) return { label: "Synchronisé", tone: T.success, toneSoft: T.successSoft };
+  if (sage && !presta) return { label: "Sage seul", tone: T.warning, toneSoft: T.warningSoft };
+  if (!sage && presta) return { label: "Presta seul", tone: T.danger, toneSoft: T.dangerSoft };
+  return { label: "Non lié", tone: T.textMuted, toneSoft: T.surfaceSecondary };
+}
+
+export default function CatalogueBetaView({
+  groupedFiltered = [], visibleRows = [],
+  search = "", setSearch = () => {},
+  sort = "name_asc", setSort = () => {},
+  filter = "all", setFilter = () => {},
+  cat = "all", setCat = () => {},
+  catPresta = "all", setCatPresta = () => {},
+  catalogSupplierFilter = "all", setCatalogSupplierFilter = () => {},
+  catalogCategoryOptions = [], catalogCategoryPrestaOptions = [], catalogSupplierOptions = [],
+  STATUS = [], catalogSummaryTiles = [],
+  page = 1, setPage = () => {}, PAGE_SIZE = 50, totalPages = 1, pageSafe = 1,
+  visibleStockValue = 0,
+  photoshopSelection = new Set(), setPhotoshopSelection = () => {}, selectedPhotoshopRows = [], togglePhotoshopRowSelection = () => {},
+  onOpenProduct = () => {},
+  syncSelectedRowsToPresta = () => {}, catalogBulkSyncState = { loading: false },
+  syncCatalogStocksToPresta = () => {}, catalogStockSyncState = { loading: false }, catalogStockSyncScope = { refs: [] },
+  money = (n) => `${n} F`, mojibakeFix = (s) => s, ProductThumb = () => null,
+}) {
+  const kpis = useMemo(() => (
+    KPI_ORDER.map((meta) => {
+      const tile = catalogSummaryTiles.find((t) => t.label === meta.label);
+      return tile ? { ...meta, ...tile } : null;
+    }).filter(Boolean)
+  ), [catalogSummaryTiles]);
+
+  const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((p) => photoshopSelection.has(Number(p?.id || 0)));
+
+  const handleKpiClick = (tile) => {
+    if (tile.onClick) return tile.onClick();
+    if (!tile.filterId) return;
+    setFilter(String(filter || "") === String(tile.filterId) ? "all" : tile.filterId);
+    setPage(1);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }}>
+
+      <div>
+        <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.02em", color: T.textPrimary }}>Catalogue Produits</div>
+        <div style={{ fontSize: 13.5, color: T.textSecondary, marginTop: 2 }}>Gérez, filtrez et synchronisez vos produits — nouvelle interface en test.</div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 10 }}>
+        {kpis.map((k) => {
+          const clickable = !!(k.onClick || k.filterId);
+          const active = String(filter || "") === String(k.filterId || "__none__");
+          return (
+            <button
+              key={k.label}
+              onClick={clickable ? () => handleKpiClick(k) : undefined}
+              style={{
+                textAlign: "left", background: active ? T.primarySoft : T.surface,
+                border: `1px solid ${active ? T.primary : T.border}`, borderRadius: 14,
+                padding: "13px 14px", cursor: clickable ? "pointer" : "default",
+                display: "flex", flexDirection: "column", gap: 6,
+                boxShadow: "0 1px 2px rgba(17,24,39,.04)",
+              }}
+            >
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>{k.label}</span>
+              <span style={{ fontSize: 21, fontWeight: 700, color: k.tone || T.textPrimary }}>{k.value}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ flex: "1 1 260px", minWidth: 200, height: 40, border: `1px solid ${T.border}`, borderRadius: 11, background: T.surface, display: "flex", alignItems: "center", padding: "0 12px", gap: 8 }}>
+          <span style={{ color: T.textMuted, fontSize: 13 }}>🔍</span>
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Nom, référence, catégorie, fournisseur…"
+            style={{ border: "none", outline: "none", background: "none", fontSize: 13, color: T.textPrimary, flex: 1, minWidth: 0, fontFamily: "inherit" }}
+          />
+        </div>
+        <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ ...selectStyle, width: "auto", minWidth: 170 }}>
+          <option value="name_asc">Nom A-Z</option>
+          <option value="name_desc">Nom Z-A</option>
+          <option value="stock_desc">Stock décroissant</option>
+          <option value="stock_asc">Stock croissant</option>
+          <option value="priceShop_desc">TTC décroissant</option>
+          <option value="priceShop_asc">TTC croissant</option>
+          <option value="sales_desc">Ventes décroissantes</option>
+          <option value="days_desc">Rotation lente</option>
+        </select>
+        <button
+          onClick={syncCatalogStocksToPresta}
+          disabled={catalogStockSyncState.loading || (catalogStockSyncScope?.refs?.length || 0) === 0}
+          style={{
+            height: 40, padding: "0 14px", borderRadius: 10, border: `1px solid ${T.primary}`,
+            background: T.primary, color: "#fff", fontSize: 12.5, fontWeight: 600,
+            cursor: catalogStockSyncState.loading ? "wait" : "pointer",
+            opacity: (catalogStockSyncScope?.refs?.length || 0) === 0 ? 0.5 : 1,
+          }}
+        >
+          {catalogStockSyncState.loading ? "Sync stocks…" : `Sync stocks (${catalogStockSyncScope?.refs?.length || 0})`}
+        </button>
+      </div>
+
+      <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
+        <aside style={{ width: 220, flexShrink: 0, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: T.textPrimary }}>Filtres</div>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>État</span>
+            <select value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} style={selectStyle}>
+              {STATUS.map((s) => <option key={s.id} value={s.id}>{s.label} ({s.count})</option>)}
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Catégorie Sage</span>
+            <select value={cat} onChange={(e) => { setCat(e.target.value); setPage(1); }} style={selectStyle}>
+              <option value="all">Toutes catégories</option>
+              {catalogCategoryOptions.map((c) => <option key={c} value={c}>{mojibakeFix(c)}</option>)}
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Catégorie Presta</span>
+            <select value={catPresta} onChange={(e) => { setCatPresta(e.target.value); setPage(1); }} style={selectStyle}>
+              <option value="all">Toutes catégories Presta</option>
+              {catalogCategoryPrestaOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Fournisseur</span>
+            <select value={catalogSupplierFilter} onChange={(e) => { setCatalogSupplierFilter(e.target.value); setPage(1); }} style={selectStyle}>
+              <option value="all">Tous fournisseurs</option>
+              {catalogSupplierOptions.map((s) => <option key={s} value={s}>{mojibakeFix(s)}</option>)}
+            </select>
+          </label>
+          <div style={{ fontSize: 11, color: T.textMuted, paddingTop: 4, borderTop: `1px solid ${T.border}` }}>
+            {groupedFiltered.length.toLocaleString("fr-FR")} parent(s) · valeur stock {money(visibleStockValue)}
+          </div>
+        </aside>
+
+        <section style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+          {selectedPhotoshopRows.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.primarySoft, border: `1px solid ${T.primary}`, borderRadius: 12, padding: "8px 12px" }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: T.primary }}>{selectedPhotoshopRows.length} sélectionné{selectedPhotoshopRows.length > 1 ? "s" : ""}</span>
+              <button
+                onClick={syncSelectedRowsToPresta}
+                disabled={catalogBulkSyncState.loading}
+                style={{ height: 30, padding: "0 12px", borderRadius: 8, border: "none", background: T.primary, color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}
+              >
+                {catalogBulkSyncState.loading ? "Sync…" : "Synchroniser la sélection"}
+              </button>
+              <button
+                onClick={() => setPhotoshopSelection(new Set())}
+                style={{ height: 30, padding: "0 12px", borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, fontSize: 12, fontWeight: 600, cursor: "pointer" }}
+              >
+                Vider
+              </button>
+              <span style={{ marginLeft: "auto", fontSize: 11, color: T.textSecondary }}>D'autres actions (déclinaisons, désignation, catégorie, export) restent dans l'interface classique pour l'instant.</span>
+            </div>
+          )}
+
+          <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, overflow: "hidden" }}>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 680 }}>
+                <thead>
+                  <tr style={{ background: T.surfaceSecondary }}>
+                    <th style={{ padding: "10px 12px", width: 36 }}>
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={(e) => {
+                          const next = new Set(photoshopSelection);
+                          visibleRows.forEach((p) => {
+                            const id = Number(p?.id || 0);
+                            if (!id) return;
+                            if (e.target.checked) next.add(id); else next.delete(id);
+                          });
+                          setPhotoshopSelection(next);
+                        }}
+                      />
+                    </th>
+                    {["Produit", "Réf.", "Catégorie", "Fournisseur", "Stock", "Prix TTC", "Statut", "Sync"].map((h) => (
+                      <th key={h} style={{ padding: "10px 12px", textAlign: h === "Stock" || h === "Prix TTC" ? "right" : "left", fontSize: 10.5, fontWeight: 700, color: T.textMuted, textTransform: "uppercase", letterSpacing: ".05em", whiteSpace: "nowrap" }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleRows.length === 0 ? (
+                    <tr><td colSpan={8} style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</td></tr>
+                  ) : visibleRows.map((p) => {
+                    const stockMeta = statusForStock(p.stock, p.stockMin);
+                    const syncMeta = syncBadge(p.sage, p.presta);
+                    const checked = photoshopSelection.has(Number(p?.id || 0));
+                    return (
+                      <tr
+                        key={p.id}
+                        onClick={() => onOpenProduct(p)}
+                        style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer" }}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = T.surfaceSecondary; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                      >
+                        <td style={{ padding: "11px 12px" }} onClick={(e) => e.stopPropagation()}>
+                          <input type="checkbox" checked={checked} onChange={(e) => togglePhotoshopRowSelection(p, !!e.target.checked)} />
+                        </td>
+                        <td style={{ padding: "11px 12px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                            <ProductThumb product={p} size={36} />
+                            <span style={{ fontSize: 12.5, fontWeight: 600, color: T.textPrimary }}>{mojibakeFix(p.name || "")}</span>
+                          </div>
+                        </td>
+                        <td style={{ padding: "11px 12px", fontSize: 11.5, color: T.textMuted, fontFamily: "monospace" }}>{p.displayRef ? mojibakeFix(p.displayRef) : "—"}</td>
+                        <td style={{ padding: "11px 12px", fontSize: 12 }}>{p.category ? mojibakeFix(p.category) : "—"}</td>
+                        <td style={{ padding: "11px 12px", fontSize: 12, color: T.textSecondary }}>{p.supplier ? mojibakeFix(p.supplier) : "—"}</td>
+                        <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{p.stock}</td>
+                        <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" }}>{money(p.priceShop)}</td>
+                        <td style={{ padding: "11px 12px" }}>
+                          <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{stockMeta.label}</span>
+                        </td>
+                        <td style={{ padding: "11px 12px" }}>
+                          <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: syncMeta.toneSoft, color: syncMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{syncMeta.label}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 14px", borderTop: `1px solid ${T.border}`, fontSize: 12, color: T.textSecondary, flexWrap: "wrap", gap: 8 }}>
+              <span>{groupedFiltered.length === 0 ? "0 parent" : `${(pageSafe - 1) * PAGE_SIZE + 1}–${Math.min(groupedFiltered.length, pageSafe * PAGE_SIZE)} sur ${groupedFiltered.length.toLocaleString("fr-FR")} parents`}</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button onClick={() => setPage(Math.max(1, pageSafe - 1))} disabled={pageSafe <= 1} style={{ width: 28, height: 28, borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: pageSafe <= 1 ? "default" : "pointer", opacity: pageSafe <= 1 ? 0.4 : 1 }}>‹</button>
+                <span style={{ fontWeight: 600, color: T.textPrimary }}>{pageSafe} / {totalPages}</span>
+                <button onClick={() => setPage(Math.min(totalPages, pageSafe + 1))} disabled={pageSafe >= totalPages} style={{ width: 28, height: 28, borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: pageSafe >= totalPages ? "default" : "pointer", opacity: pageSafe >= totalPages ? 0.4 : 1 }}>›</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

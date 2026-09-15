@@ -9,6 +9,7 @@ import houseHeaderLogo from "./assets/logo-house-header.png";
 import RemotionExportModule from "./components/RemotionExportModule.jsx";
 import LabelPrintModule from "./components/LabelPrintModule.jsx";
 import TemplateGeneratorModule from "./components/TemplateGeneratorModule.jsx";
+import CatalogueBetaView from "./components/CatalogueBetaView.jsx";
 
 const PACK_FORMATS = ["Post Carre (1:1)", "Story (9:16)", "Banniere Web"];
 const isRenderableImageSrc = (src) => {
@@ -9502,6 +9503,13 @@ function ProductsModule({
   const [page, setPage]       = useState(1);
   const [catalogFiltersOpen, setCatalogFiltersOpen] = useState(false);
   const [catalogAdvancedOpen, setCatalogAdvancedOpen] = useState(false);
+  const [catalogBetaUI, setCatalogBetaUI] = useState(() => {
+    try { return localStorage.getItem("catalogBetaUI") === "1"; } catch { return false; }
+  });
+  const toggleCatalogBetaUI = useCallback((next) => {
+    setCatalogBetaUI(next);
+    try { localStorage.setItem("catalogBetaUI", next ? "1" : "0"); } catch {}
+  }, []);
   useEffect(() => {
     if (photoshopSelection.size > 0) setCatalogAdvancedOpen(true);
   }, [photoshopSelection]);
@@ -12490,6 +12498,26 @@ function ProductsModule({
     });
   }, []);
 
+  const catalogueBetaProps = {
+    groupedFiltered, visibleRows,
+    search, setSearch,
+    sort, setSort,
+    filter, setFilter,
+    cat, setCat,
+    catPresta, setCatPresta,
+    catalogSupplierFilter, setCatalogSupplierFilter,
+    catalogCategoryOptions, catalogCategoryPrestaOptions, catalogSupplierOptions,
+    STATUS, catalogSummaryTiles,
+    page, setPage, PAGE_SIZE, totalPages, pageSafe,
+    visibleStockValue,
+    photoshopSelection, setPhotoshopSelection, selectedPhotoshopRows, togglePhotoshopRowSelection,
+    onOpenProduct: (p) => setModal(p),
+    syncSelectedRowsToPresta, catalogBulkSyncState,
+    syncCatalogStocksToPresta, catalogStockSyncState, catalogStockSyncScope,
+    money, mojibakeFix, ProductThumb,
+    onBackToClassic: () => toggleCatalogBetaUI(false),
+  };
+
   return (
     <div style={{padding: catalogMobile ? "10px 10px 86px" : "28px 32px"}}>
       {modal && (
@@ -13596,6 +13624,19 @@ function ProductsModule({
         </div>
       )}
 
+      <div style={{display:"flex",justifyContent:"flex-end",marginBottom:8}}>
+        <button
+          onClick={() => toggleCatalogBetaUI(!catalogBetaUI)}
+          style={{height:28,padding:"0 12px",borderRadius:999,border:`1px solid ${catalogBetaUI ? T.blue : T.border}`,background:catalogBetaUI ? T.blue+"12" : "#fff",color:catalogBetaUI ? T.blue : "#64748b",fontSize:11,fontWeight:800,cursor:"pointer"}}
+          title="Basculer entre l'interface classique et la nouvelle interface en test"
+        >
+          {catalogBetaUI ? "★ Nouvelle interface (bêta) — revenir au classique" : "Essayer la nouvelle interface (bêta)"}
+        </button>
+      </div>
+      {catalogBetaUI ? (
+        <CatalogueBetaView {...catalogueBetaProps} />
+      ) : (
+      <>
       <div style={{display:"grid",gap:14,marginBottom:catalogMobile ? 12 : 18}}>
         <GlassSection
           title="Catalogue simplifié"
@@ -14645,6 +14686,8 @@ function ProductsModule({
           </div>
         )}
       </div>
+      </>
+      )}
 
       {(selectedPhotoshopRows.length > 0 || catalogBasketDrawerPinned) && (<>
       <div
