@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 
 // Nouvelle direction visuelle pour le Catalogue Produits (opt-in, voir le bouton
 // "bêta" dans ProductsModule). Consomme le MEME état/logique que l'écran
@@ -139,6 +139,7 @@ export default function CatalogueBetaView({
   exportCatalogXlsx = () => {}, catalogExportXlsxBusy = false, catalogXlsxSelectedCount = 0, catalogXlsxTotalColumns = 0,
   onRefreshData = null,
   money = (n) => `${n} F`, mojibakeFix = (s) => s, ProductThumb = () => null,
+  API_BASE = "",
 }) {
   const kpis = useMemo(() => (
     KPI_ORDER.map((meta) => {
@@ -177,6 +178,28 @@ export default function CatalogueBetaView({
   const openDrawer = (p) => { setOpenId(p.id); setDrawerTab("info"); };
 
   const showNote = (msg) => { setNote(msg); setTimeout(() => setNote(""), 3500); };
+
+  const [gallery, setGallery] = useState({ loading: false, images: [], index: 0 });
+  useEffect(() => {
+    if (!openProduct || drawerTab !== "images") return;
+    const pid = Number(openProduct.id || 0);
+    const fallback = (openProduct.imageProxyUrl || openProduct.imageUrl)
+      ? [{ imageId: 0, src: openProduct.imageProxyUrl || openProduct.imageUrl }]
+      : [];
+    setGallery({ loading: true, images: fallback, index: 0 });
+    if (!pid) { setGallery({ loading: false, images: fallback, index: 0 }); return; }
+    let cancelled = false;
+    fetch(`${API_BASE}/prestashop/product-gallery/${pid}?nocache=1`)
+      .then((r) => r.json())
+      .then((j) => {
+        if (cancelled) return;
+        const ids = (Array.isArray(j?.rows) ? j.rows : []).map((x) => Number(x?.id)).filter(Boolean);
+        const images = ids.length ? ids.map((imageId) => ({ imageId, src: `${API_BASE}/prestashop/image/${pid}/${imageId}` })) : fallback;
+        setGallery({ loading: false, images, index: 0 });
+      })
+      .catch(() => { if (!cancelled) setGallery({ loading: false, images: fallback, index: 0 }); });
+    return () => { cancelled = true; };
+  }, [openProduct?.id, drawerTab, API_BASE]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }} onClick={() => openMenu && setOpenMenu(null)}>
@@ -315,12 +338,95 @@ export default function CatalogueBetaView({
         })}
       </div>
 
-      {(mainTab !== "list" && mainTab !== "cards") ? (
+      {mainTab === "sync" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
+            {[
+              ["sync", "Synchronisés", T.success, T.successSoft],
+              ["unsync", "Non synchronisés", T.danger, T.dangerSoft],
+              ["price_mismatch", "Prix non sync", T.warning, T.warningSoft],
+              ["designation_mismatch", "Désignation non sync", T.warning, T.warningSoft],
+            ].map(([id, label, tone, toneSoft]) => {
+              const st = STATUS.find((s) => s.id === id);
+              if (!st) return null;
+              return (
+                <button
+                  key={id}
+                  onClick={() => { setFilter(id); setMainTab("list"); setPage(1); }}
+                  style={{ textAlign: "left", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px", cursor: "pointer" }}
+                >
+                  <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>{label}</div>
+                  <div style={{ fontSize: 21, fontWeight: 700, color: tone, marginTop: 4 }}>{st.count.toLocaleString("fr-FR")}</div>
+                  <div style={{ marginTop: 8, height: 6, borderRadius: 999, background: toneSoft, overflow: "hidden" }}>
+                    <div style={{ height: "100%", width: `${STATUS[0]?.count ? Math.min(100, (st.count / STATUS[0].count) * 100) : 0}%`, background: tone }} />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 11.5, color: T.textMuted }}>Sur {STATUS[0]?.count?.toLocaleString("fr-FR") || 0} produits au total. Cliquer une carte filtre la liste sur cet état.</div>
+        </div>
+      ) : mainTab === "stats" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 10 }}>
+            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px" }}>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>Parents (filtre actuel)</div>
+              <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4 }}>{groupedFiltered.length.toLocaleString("fr-FR")}</div>
+            </div>
+            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px" }}>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>Valeur de stock (filtre actuel)</div>
+              <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4 }}>{money(visibleStockValue)}</div>
+            </div>
+            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px" }}>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>Catégories Sage recensées</div>
+              <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4 }}>{catalogCategoryCounts.length}</div>
+            </div>
+          </div>
+          <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 16 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 12 }}>Répartition par catégorie Sage (tout le catalogue)</div>
+            {catalogCategoryCounts.slice(0, 8).map(([name, count]) => {
+              const max = catalogCategoryCounts[0]?.[1] || 1;
+              return (
+                <div key={name} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 9, fontSize: 12 }}>
+                  <span style={{ width: 150, flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: T.textSecondary }}>{mojibakeFix(name)}</span>
+                  <div style={{ flex: 1, height: 8, borderRadius: 999, background: T.surfaceSecondary, overflow: "hidden" }}>
+                    <div style={{ height: "100%", width: `${(count / max) * 100}%`, background: T.primary, borderRadius: 999 }} />
+                  </div>
+                  <span style={{ width: 44, textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{count}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : mainTab === "analyse" ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
+          {[
+            ["slow", "Rotation lente", "Produits sans vente depuis longtemps"],
+            ["promo_active", "Promo en cours", "Produits actuellement en promotion"],
+            ["promo_with_image", "Promo + image", "Promotions avec visuel prêt"],
+            ["new", "Nouveaux", "Ajoutés récemment depuis Sage"],
+          ].map(([id, label, sub]) => {
+            const st = STATUS.find((s) => s.id === id);
+            if (!st) return null;
+            return (
+              <button
+                key={id}
+                onClick={() => { setFilter(id); setMainTab("list"); setPage(1); }}
+                style={{ textAlign: "left", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px", cursor: "pointer" }}
+              >
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>{label}</div>
+                <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4 }}>{st.count.toLocaleString("fr-FR")}</div>
+                <div style={{ fontSize: 10.5, color: T.textMuted, marginTop: 4 }}>{sub}</div>
+              </button>
+            );
+          })}
+          <div style={{ gridColumn: "1 / -1", fontSize: 11.5, color: T.textMuted }}>
+            Comparaison de marge et positionnement prix pas encore disponibles ici — nécessitent des données de coût non exposées à cet écran.
+          </div>
+        </div>
+      ) : mainTab === "history" ? (
         <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 24, textAlign: "center", color: T.textSecondary, fontSize: 13 }}>
-          {mainTab === "sync" && "Vue Synchronisation — comparaison House / Sage / PrestaShop, pas encore branchée dans cet aperçu. Le statut de synchro par produit reste visible dans la colonne « Sync » de la liste."}
-          {mainTab === "stats" && "Statistiques catalogue (répartition, évolution) — pas encore branchées dans cet aperçu."}
-          {mainTab === "analyse" && "Outils d'analyse comparative (marge, prix, rotation) — pas encore branchés dans cet aperçu."}
-          {mainTab === "history" && "Historique des modifications — pas encore branché dans cet aperçu."}
+          Aucun journal de modifications n'est exposé par l'API pour l'instant — il n'existe pas de source de données à brancher ici tant que ce point n'est pas ajouté côté serveur.
         </div>
       ) : (
       <>
@@ -631,12 +737,39 @@ export default function CatalogueBetaView({
 
                 {drawerTab === "images" && (
                   <>
-                    <div style={{ display: "flex", justifyContent: "center", padding: 16, background: T.surfaceSecondary, borderRadius: 10 }}>
-                      <ProductThumb product={openProduct} size={200} />
+                    <div style={{ position: "relative", display: "flex", justifyContent: "center", alignItems: "center", minHeight: 200, padding: 16, background: T.surfaceSecondary, borderRadius: 10, overflow: "hidden" }}>
+                      {gallery.images.length > 0 ? (
+                        <img src={gallery.images[gallery.index]?.src} alt="" style={{ maxWidth: "100%", maxHeight: 220, objectFit: "contain" }} />
+                      ) : gallery.loading ? (
+                        <span style={{ fontSize: 12, color: T.textMuted }}>Chargement…</span>
+                      ) : (
+                        <ProductThumb product={openProduct} size={120} />
+                      )}
+                      {gallery.images.length > 1 && (
+                        <span style={{ position: "absolute", bottom: 8, right: 8, background: "rgba(17,24,39,.65)", color: "#fff", fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999 }}>
+                          {gallery.index + 1} / {gallery.images.length}
+                        </span>
+                      )}
                     </div>
-                    <div style={{ fontSize: 12, color: T.textSecondary }}>
-                      Aperçu limité à l'image principale ici. La galerie complète (ajout, réordonnancement) reste dans la fiche complète.
-                    </div>
+                    {gallery.images.length > 1 && (
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        {gallery.images.map((img, i) => (
+                          <button
+                            key={img.imageId || i}
+                            onClick={() => setGallery((prev) => ({ ...prev, index: i }))}
+                            style={{
+                              width: 52, height: 52, borderRadius: 8, padding: 0, overflow: "hidden", cursor: "pointer",
+                              border: `2px solid ${gallery.index === i ? T.primary : T.border}`, background: T.surface,
+                            }}
+                          >
+                            <img src={img.src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {gallery.images.length === 0 && !gallery.loading && (
+                      <div style={{ fontSize: 12, color: T.textSecondary }}>Aucune image disponible pour ce produit.</div>
+                    )}
                   </>
                 )}
 

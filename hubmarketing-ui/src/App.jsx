@@ -12536,6 +12536,7 @@ function ProductsModule({
     catalogXlsxTotalColumns: CATALOG_XLSX_EXPORT_COLUMNS.length,
     onRefreshData,
     money, mojibakeFix, ProductThumb,
+    API_BASE,
     onBackToClassic: () => toggleCatalogBetaUI(false),
   };
 
