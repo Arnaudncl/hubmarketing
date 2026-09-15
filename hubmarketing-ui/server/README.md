@@ -75,6 +75,37 @@ Comportement:
 
 ## Assistant IA (Ollama auto + Gemini cloud)
 
+### Tableaux métier dans la conversation
+
+Les demandes contenant « tableau », « liste » ou « export » utilisent désormais
+`POST /api/assistant/table`. Les tableaux sont calculés à partir des API Sage,
+sans dépendre du modèle Ollama ni de ses limites de contexte.
+
+Exemples :
+
+- `Tableau des ventes du 1 au 15 septembre 2026. Colonnes : référence, désignation, quantité vendue et CA HT. Classe par CA décroissant.`
+- `Tableau des ventes ce mois ref 952266`
+- `Tableau des produits en rupture`
+- `Tableau du catalogue. Colonnes : référence, désignation et prix HT.`
+
+Périmètre : ventes par produit (période requise), stock physique actuel cumulé
+tous dépôts et catalogue actuel. Les marges, ventes web et regroupements par
+client ne sont pas pris en charge par ce chemin. Les demandes incomplètes
+reçoivent une question ; répondre dans la conversation ou écrire « annuler ».
+Les dates acceptées sont ISO, JJ/MM/AAAA, dates françaises avec année,
+aujourd'hui, hier, cette semaine et ce mois.
+
+Les tableaux proposent tri par colonne, recherche, pagination de 50 lignes,
+copie et CSV (toutes les lignes du rapport). La limite est de 200 lignes par
+défaut, ajustable avec « top 500 » jusqu'à 1 000. Le stock et le catalogue
+signalent les plafonds de source et le cache hors ligne. Une donnée inconnue
+reste absente et n'est pas remplacée par zéro. Pour les ventes, mettre à jour
+également le connecteur distant s'il est utilisé : il doit exposer `totalCount`
+et appliquer `ref`, `sort` et `direction` avant la limite.
+
+Validation : `node --test server/modules/assistant-tables.test.js` depuis
+le dossier `hubmarketing-ui`, puis `npm run build`.
+
 ### Ollama auto (local puis cloud)
 
 Variables `.env`:

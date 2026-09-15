@@ -21,6 +21,7 @@ import { createAutopilotRouter } from './modules/autopilot/router.js';
 import { createRemotionRouter } from './modules/remotion/router.js';
 import { createTemplateGeneratorRouter } from './modules/template-generator/router.js';
 import { createSupplierImagesRouter } from './modules/supplier-images/router.js';
+import { parseTablePlan, createAssistantTable, selectSalesTableRows } from './modules/assistant-tables.js';
 
 const app = express();
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' });
@@ -4083,6 +4084,16 @@ app.get('/api/assistant/gemini/status', (_req, res) => {
     enabled: !!runtime.apiKey,
     model: runtime.model,
   });
+});
+
+app.post('/api/assistant/table', async (req, res) => {
+  try {
+    const plan = parseTablePlan(String(req.body?.message || '').slice(0, 6000), req.body?.options || {});
+    const result = await createAssistantTable(plan, fetchAssistantInternalApiJson);
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    res.status(502).json({ ok: false, message: `Impossible de construire le tableau : ${error.message}` });
+  }
 });
 
 app.get('/api/assistant/ollama/status', async (_req, res) => {
@@ -11766,7 +11777,10 @@ app.get('/api/sage/sales-today-products', async (req, res) => {
           rows.sort((a, b) => b.qty - a.qty || b.amountHt - a.amountHt);
         }
 
-        rows = rows.slice(0, limit);
+        // Apply report filters and ordering before the limit, across all products.
+        const selection = selectSalesTableRows(rows, { ref: req.query.ref, sort: req.query.sort, direction: req.query.direction, limit });
+        const totalCount = selection.totalCount;
+        rows = selection.rows;
 
         const list = rows.map((r) => ({
           ref: String(r?.ref || '').trim(),
@@ -11788,6 +11802,7 @@ app.get('/api/sage/sales-today-products', async (req, res) => {
           from: startSql,
           to: endSql,
           clientType: filterClientType,
+          totalCount,
           totals: {
             qty: list.reduce((s, r) => s + toNum(r.qty), 0),
             docs: list.reduce((s, r) => s + toNum(r.docs), 0),
@@ -17567,4 +17582,3 @@ if (HTTPS_ENABLED) {
 } else {
   httpsRuntimeState.error = 'HTTPS désactivé (HTTPS_ENABLED=0)';
 }
-

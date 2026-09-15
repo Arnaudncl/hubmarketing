@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, lazy } from "react";
+import AssistantReportTable from "./AssistantReportTable.jsx";
 import JSZip from "jszip";
 import JsBarcode from "jsbarcode";
 import { createPortal } from "react-dom";
@@ -9330,6 +9331,8 @@ function ProductsModule({
     idMax: "",
     stockMin: "",
     stockMax: "",
+    priceMin: "",
+    priceMax: "",
     state: "all",
     published: "all",
   }), []);
@@ -10374,6 +10377,15 @@ function ProductsModule({
       String(mojibakeFix(a || "")).localeCompare(String(mojibakeFix(b || "")), "fr", { sensitivity: "base" })
     ));
   })();
+  const catalogCategoryCounts = useMemo(() => {
+    const counts = new Map();
+    (PRODUCTS || []).forEach((p) => {
+      const raw = String(p?.category || "").trim();
+      if (!raw) return;
+      counts.set(raw, (counts.get(raw) || 0) + 1);
+    });
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [PRODUCTS]);
   const catalogCategoryPrestaOptions = (() => {
     const values = new Set();
     (PRODUCTS || []).forEach((p) => {
@@ -10456,6 +10468,10 @@ function ProductsModule({
         && (
           (parseOptionalNum(colFilters.stockMin) === null || toNum(p.stock) >= parseOptionalNum(colFilters.stockMin))
           && (parseOptionalNum(colFilters.stockMax) === null || toNum(p.stock) <= parseOptionalNum(colFilters.stockMax))
+        )
+        && (
+          (parseOptionalNum(colFilters.priceMin) === null || toNum(p.priceShop) >= parseOptionalNum(colFilters.priceMin))
+          && (parseOptionalNum(colFilters.priceMax) === null || toNum(p.priceShop) <= parseOptionalNum(colFilters.priceMax))
         )
         && (
           colFilters.published === "all"
@@ -12506,7 +12522,8 @@ function ProductsModule({
     cat, setCat,
     catPresta, setCatPresta,
     catalogSupplierFilter, setCatalogSupplierFilter,
-    catalogCategoryOptions, catalogCategoryPrestaOptions, catalogSupplierOptions,
+    catalogCategoryOptions, catalogCategoryPrestaOptions, catalogSupplierOptions, catalogCategoryCounts,
+    colFilters, setColFilters,
     STATUS, catalogSummaryTiles,
     page, setPage, PAGE_SIZE, totalPages, pageSafe,
     visibleStockValue,
@@ -35249,7 +35266,7 @@ function AssistantModule({
     if (!report || typeof report !== "object") return null;
     const headers = Array.isArray(report.headers) ? report.headers.slice(0, 16).map(v => String(v ?? "")) : [];
     const rows = Array.isArray(report.rows)
-      ? report.rows.slice(0, 320).map(r => (Array.isArray(r) ? r.slice(0, 16).map(v => String(v ?? "")) : []))
+      ? report.rows.slice(0, 1000).map(r => (Array.isArray(r) ? r.slice(0, 16).map(v => typeof v === "number" ? v : String(v ?? "")) : []))
       : [];
     const summary = Array.isArray(report.summary) ? report.summary.slice(0, 40).map(v => String(v ?? "")) : [];
     return {
@@ -35282,6 +35299,7 @@ function AssistantModule({
   });
   const [inp, setInp]   = useState("");
   const [load,setLoad]  = useState(false);
+  const [pendingTableQuestion, setPendingTableQuestion] = useState("");
   const [assistantFlow, setAssistantFlow] = useState(null);
   const [showAssistantContext, setShowAssistantContext] = useState(false);
   const [assistantMode, setAssistantMode] = useState(() => {
@@ -36097,7 +36115,11 @@ function AssistantModule({
   };
   const downloadReportCsv = report => {
     try {
-      const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const esc = v => {
+        const text = String(v ?? "");
+        const safe = typeof v === "string" && /^[\s]*[=+@-]/.test(text) ? `'${text}` : text;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
       const lines = [
         (report?.headers || []).map(esc).join(";"),
         ...((report?.rows || []).map(r => (r || []).map(esc).join(";"))),
@@ -37171,7 +37193,7 @@ function AssistantModule({
   }, [importXlsxAndAddCmup]);
 
   const send = async msg => {
-    if(!msg.trim())return;
+    if(!msg.trim() || load)return;
     const nm=[...msgs,{role:"user",text:msg}];
     setMsgs(nm);setInp("");setLoad(true);
     await new Promise(r=>setTimeout(r,450));
@@ -37195,6 +37217,27 @@ function AssistantModule({
       setAssistantFlow({ type: "facebook_brief", draft });
       setMsgs([...nm,{role:"ai",text:facebookBriefRecap(draft)}]);
       setLoad(false);
+      return;
+    }
+    const explicitTable = /\b(tableau[x]?|liste|export)\b/i.test(msg) && !/tableau de bord/i.test(msg);
+    if (pendingTableQuestion && /^(annule|annuler|stop)$/i.test(msg.trim())) {
+      setPendingTableQuestion(""); setMsgs([...nm, { role: "ai", text: "Demande de tableau annulée." }]); setLoad(false); return;
+    }
+    if (explicitTable || pendingTableQuestion) {
+      const tableQuestion = explicitTable ? msg : `${pendingTableQuestion}\n${msg}`;
+      try {
+        const response = await fetch(`${API_BASE}/assistant/table`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: tableQuestion }),
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.message || "La source métier est indisponible.");
+        setPendingTableQuestion(result.needsFollowUp ? tableQuestion : "");
+        setMsgs([...nm, { role: "ai", text: result.text || "", ...(result.report ? { report: result.report } : {}) }]);
+      } catch (error) {
+        setMsgs([...nm, { role: "ai", text: `Tableau non généré : ${error.message}` }]);
+      } finally { setLoad(false); }
       return;
     }
     const intent = detectIntent(msg);
@@ -37341,6 +37384,9 @@ function AssistantModule({
             </div>
           )}
           <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:12}}>
+            {["Tableau des ventes ce mois", "Tableau des produits en rupture", "Tableau du catalogue"].map(example => (
+              <button key={example} disabled={load} onClick={()=>send(example)} style={{padding:"5px 12px",borderRadius:20,border:`1px solid ${T.border}`,background:T.panel,color:T.ink,fontSize:11,cursor:"pointer"}}>{example}</button>
+            ))}
             {SUGG.map(s=>(
               <button key={s} onClick={()=>send(s)} style={{padding:"5px 12px",borderRadius:20,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,fontSize:11,cursor:"pointer",fontFamily:"inherit",transition:"all .15s"}}
                 onMouseEnter={e=>{e.target.style.borderColor=T.bronze;e.target.style.color=T.bronze}}
@@ -37366,26 +37412,7 @@ function AssistantModule({
                   </div>
                 </div>
                 <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontSize:28,fontWeight:700,color:T.ink,marginBottom:12}}>{m.report.title}</div>
-                <div style={{overflow:"auto",borderTop:`1px solid ${T.border}`,borderBottom:`1px solid ${T.border}`,marginBottom:12}}>
-                  <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
-                    <thead>
-                      <tr>
-                        {(m.report.headers || []).map((h, idx) => (
-                          <th key={`${h}-${idx}`} style={{textAlign:"left",padding:"10px 8px",borderBottom:`1px solid ${T.border}`,color:T.ink,fontWeight:700,whiteSpace:"nowrap"}}>{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(m.report.rows || []).map((r, ridx) => (
-                        <tr key={ridx} style={{borderBottom:`1px solid ${T.border}66`}}>
-                          {(r || []).map((c, cidx) => (
-                            <td key={cidx} style={{padding:"9px 8px",color:T.ink,whiteSpace:"nowrap"}}>{String(c ?? "—")}</td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <AssistantReportTable report={m.report} theme={T} />
                 <div style={{fontSize:13,color:T.ink,fontWeight:700,marginBottom:6}}>Compte rendu</div>
                 <div style={{fontSize:12,color:T.inkDim,lineHeight:1.6}}>
                   {(m.report.summary || []).length ? (m.report.summary || []).map((s, idx) => (

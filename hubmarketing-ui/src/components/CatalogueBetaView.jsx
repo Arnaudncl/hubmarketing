@@ -90,6 +90,34 @@ const DRAWER_TABS = [
   ["history", "Historique"],
 ];
 
+const MAIN_TABS = [
+  ["list", "Liste"],
+  ["cards", "Cartes"],
+  ["analyse", "Analyse"],
+  ["stats", "Statistiques"],
+  ["sync", "Synchronisation"],
+  ["history", "Historique"],
+];
+
+const KPI_ICONS = {
+  "Parents visibles": { path: "M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8", tone: "primary" },
+  "Sync complète": { path: "M20 6L9 17l-5-5", tone: "success" },
+  "Ruptures": { path: "M12 9v4m0 4h.01M12 3l9 16H3z", tone: "danger" },
+  "Prix non sync": { path: "M12 9v4m0 4h.01M12 3l9 16H3z", tone: "warning" },
+  "Désignation non sync": { path: "M12 9v4m0 4h.01M12 3l9 16H3z", tone: "warning" },
+};
+
+function KpiIcon({ tile }) {
+  const meta = KPI_ICONS[tile.label] || { path: "M4 6h16M4 12h16M4 18h16", tone: "primary" };
+  const toneColor = { primary: T.primary, success: T.success, warning: T.warning, danger: T.danger }[meta.tone];
+  const toneSoft = { primary: T.primarySoft, success: T.successSoft, warning: T.warningSoft, danger: T.dangerSoft }[meta.tone];
+  return (
+    <span style={{ width: 32, height: 32, borderRadius: 9, background: toneSoft, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke={toneColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={meta.path} /></svg>
+    </span>
+  );
+}
+
 export default function CatalogueBetaView({
   groupedFiltered = [], visibleRows = [],
   search = "", setSearch = () => {},
@@ -98,7 +126,8 @@ export default function CatalogueBetaView({
   cat = "all", setCat = () => {},
   catPresta = "all", setCatPresta = () => {},
   catalogSupplierFilter = "all", setCatalogSupplierFilter = () => {},
-  catalogCategoryOptions = [], catalogCategoryPrestaOptions = [], catalogSupplierOptions = [],
+  catalogCategoryOptions = [], catalogCategoryPrestaOptions = [], catalogSupplierOptions = [], catalogCategoryCounts = [],
+  colFilters = {}, setColFilters = () => {},
   STATUS = [], catalogSummaryTiles = [],
   page = 1, setPage = () => {}, PAGE_SIZE = 50, totalPages = 1, pageSafe = 1,
   visibleStockValue = 0,
@@ -127,11 +156,14 @@ export default function CatalogueBetaView({
     setPage(1);
   };
 
-  const [view, setView] = useState("list");
+  const [mainTab, setMainTab] = useState("list");
+  const view = mainTab === "cards" ? "cards" : "list";
+  const setView = (v) => setMainTab(v === "cards" ? "cards" : "list");
   const [openMenu, setOpenMenu] = useState(null); // 'export' | 'layout' | 'more' | null
   const [note, setNote] = useState("");
   const [openId, setOpenId] = useState(null);
   const [drawerTab, setDrawerTab] = useState("info");
+  const [catExpanded, setCatExpanded] = useState(false);
 
   const openIndex = openId == null ? -1 : groupedFiltered.findIndex((p) => p.id === openId);
   const openProduct = openIndex >= 0 ? groupedFiltered[openIndex] : null;
@@ -219,7 +251,9 @@ export default function CatalogueBetaView({
                 <button
                   style={menuItem}
                   onClick={() => {
-                    setSearch(""); setFilter("all"); setCat("all"); setCatPresta("all"); setCatalogSupplierFilter("all"); setPage(1);
+                    setSearch(""); setFilter("all"); setCat("all"); setCatPresta("all"); setCatalogSupplierFilter("all");
+                    setColFilters((prev) => ({ ...prev, priceMin: "", priceMax: "", stockMin: "", stockMax: "" }));
+                    setPage(1);
                     setOpenMenu(null);
                   }}
                 >Réinitialiser les filtres</button>
@@ -232,13 +266,30 @@ export default function CatalogueBetaView({
         </div>
       </div>
 
+      <div style={{ display: "flex", gap: 20, borderBottom: `1px solid ${T.border}` }}>
+        {MAIN_TABS.map(([id, label]) => (
+          <button
+            key={id}
+            onClick={() => setMainTab(id)}
+            style={{
+              padding: "9px 1px", background: "none", border: "none", cursor: "pointer",
+              fontSize: 13, fontWeight: mainTab === id ? 700 : 500,
+              color: mainTab === id ? T.primary : T.textSecondary,
+              borderBottom: mainTab === id ? `2px solid ${T.primary}` : "2px solid transparent",
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {note && (
         <div style={{ background: T.primarySoft, color: T.primary, border: `1px solid ${T.primary}`, borderRadius: 10, padding: "9px 12px", fontSize: 12.5, fontWeight: 600 }}>
           {note}
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 10 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
         {kpis.map((k) => {
           const clickable = !!(k.onClick || k.filterId);
           const active = String(filter || "") === String(k.filterId || "__none__");
@@ -250,17 +301,29 @@ export default function CatalogueBetaView({
                 textAlign: "left", background: active ? T.primarySoft : T.surface,
                 border: `1px solid ${active ? T.primary : T.border}`, borderRadius: 14,
                 padding: "13px 14px", cursor: clickable ? "pointer" : "default",
-                display: "flex", flexDirection: "column", gap: 6,
+                display: "flex", alignItems: "flex-start", gap: 10,
                 boxShadow: "0 1px 2px rgba(17,24,39,.04)",
               }}
             >
-              <span style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>{k.label}</span>
-              <span style={{ fontSize: 21, fontWeight: 700, color: k.tone || T.textPrimary }}>{k.value}</span>
+              <KpiIcon tile={k} />
+              <span style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>{k.label}</span>
+                <span style={{ fontSize: 21, fontWeight: 700, color: k.tone || T.textPrimary }}>{k.value}</span>
+              </span>
             </button>
           );
         })}
       </div>
 
+      {(mainTab !== "list" && mainTab !== "cards") ? (
+        <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 24, textAlign: "center", color: T.textSecondary, fontSize: 13 }}>
+          {mainTab === "sync" && "Vue Synchronisation — comparaison House / Sage / PrestaShop, pas encore branchée dans cet aperçu. Le statut de synchro par produit reste visible dans la colonne « Sync » de la liste."}
+          {mainTab === "stats" && "Statistiques catalogue (répartition, évolution) — pas encore branchées dans cet aperçu."}
+          {mainTab === "analyse" && "Outils d'analyse comparative (marge, prix, rotation) — pas encore branchés dans cet aperçu."}
+          {mainTab === "history" && "Historique des modifications — pas encore branché dans cet aperçu."}
+        </div>
+      ) : (
+      <>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
         <div style={{ flex: "1 1 260px", minWidth: 200, height: 40, border: `1px solid ${T.border}`, borderRadius: 11, background: T.surface, display: "flex", alignItems: "center", padding: "0 12px", gap: 8 }}>
           <span style={{ color: T.textMuted, fontSize: 13 }}>🔍</span>
@@ -313,13 +376,30 @@ export default function CatalogueBetaView({
               </label>
             ))}
           </div>
-          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <span style={fieldLabelStyle}>Catégorie Sage</span>
-            <select value={cat} onChange={(e) => { setCat(e.target.value); setPage(1); }} style={selectStyle}>
+            <select value={catalogCategoryOptions.includes(cat) ? cat : "all"} onChange={(e) => { setCat(e.target.value); setPage(1); }} style={selectStyle}>
               <option value="all">Toutes catégories</option>
               {catalogCategoryOptions.map((c) => <option key={c} value={c}>{mojibakeFix(c)}</option>)}
             </select>
-          </label>
+            {(catExpanded ? catalogCategoryCounts : catalogCategoryCounts.slice(0, 5)).map(([name, count]) => (
+              <label key={name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={cat === name}
+                  onChange={() => { setCat(cat === name ? "all" : name); setPage(1); }}
+                  style={{ accentColor: T.primary }}
+                />
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mojibakeFix(name)}</span>
+                <span style={{ color: T.textMuted, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>({count})</span>
+              </label>
+            ))}
+            {catalogCategoryCounts.length > 5 && (
+              <button onClick={() => setCatExpanded((v) => !v)} style={{ alignSelf: "flex-start", background: "none", border: "none", color: T.primary, fontSize: 11.5, fontWeight: 600, cursor: "pointer", padding: 0 }}>
+                {catExpanded ? "Voir moins" : "Voir plus"}
+              </button>
+            )}
+          </div>
           <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
             <span style={fieldLabelStyle}>Catégorie Presta</span>
             <select value={catPresta} onChange={(e) => { setCatPresta(e.target.value); setPage(1); }} style={selectStyle}>
@@ -334,6 +414,22 @@ export default function CatalogueBetaView({
               {catalogSupplierOptions.map((s) => <option key={s} value={s}>{mojibakeFix(s)}</option>)}
             </select>
           </label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Prix TTC</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input type="number" placeholder="Min" value={colFilters.priceMin || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, priceMin: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+              <span style={{ color: T.textMuted }}>—</span>
+              <input type="number" placeholder="Max" value={colFilters.priceMax || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, priceMax: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Stock</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input type="number" placeholder="Min" value={colFilters.stockMin || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, stockMin: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+              <span style={{ color: T.textMuted }}>—</span>
+              <input type="number" placeholder="Max" value={colFilters.stockMax || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, stockMax: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+            </div>
+          </div>
           <div style={{ fontSize: 11, color: T.textMuted, paddingTop: 4, borderTop: `1px solid ${T.border}` }}>
             {groupedFiltered.length.toLocaleString("fr-FR")} parent(s) · valeur stock {money(visibleStockValue)}
           </div>
@@ -608,6 +704,8 @@ export default function CatalogueBetaView({
           )}
         </aside>
       </div>
+      </>
+      )}
     </div>
   );
 }
