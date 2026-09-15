@@ -5,13 +5,14 @@ import { useMemo, useState } from "react";
 // classique (props issues de `catalogueBetaProps` dans App.jsx) : aucune donnee
 // n'est dupliquee ou simulee ici, seule la presentation change.
 //
-// Perimetre couvert pour cette premiere version : recherche, tri, filtres
-// (etat / categorie Sage / categorie Presta / fournisseur), pagination,
-// selection multiple + sync Presta de la selection, sync stocks en masse,
-// ouverture de la fiche produit complete (modale existante).
-// Pas encore branche ici (toujours disponible via "revenir au classique") :
+// Perimetre couvert : recherche, tri, filtres (etat / categorie Sage /
+// categorie Presta / fournisseur), pagination, vue Liste/Cartes, selection
+// multiple + sync Presta de la selection, sync stocks en masse, export XLSX
+// de la selection, fiche produit en tiroir (infos/images/prix/stocks reels,
+// historique et duplication pas encore branches - voir notes inline).
+// Pas encore porte ici (toujours disponible via "revenir au classique") :
 // liaison/delaison de declinaisons, designation Presta en masse, changement
-// de categorie en masse, export Photoshop, scanner code-barres.
+// de categorie en masse, export Photoshop data-driven, scanner code-barres.
 
 const T = {
   bg: "#F5F7FB",
@@ -40,24 +41,30 @@ const KPI_ORDER = [
 ];
 
 const selectStyle = {
-  height: 38,
-  width: "100%",
-  border: `1px solid ${T.border}`,
-  borderRadius: 10,
-  background: T.surface,
-  color: T.textPrimary,
-  fontSize: 12.5,
-  padding: "0 10px",
-  outline: "none",
-  fontFamily: "inherit",
+  height: 38, width: "100%", border: `1px solid ${T.border}`, borderRadius: 10,
+  background: T.surface, color: T.textPrimary, fontSize: 12.5, padding: "0 10px",
+  outline: "none", fontFamily: "inherit",
 };
 
 const fieldLabelStyle = {
-  fontSize: 10.5,
-  fontWeight: 700,
-  color: T.textMuted,
-  textTransform: "uppercase",
-  letterSpacing: ".06em",
+  fontSize: 10.5, fontWeight: 700, color: T.textMuted, textTransform: "uppercase", letterSpacing: ".06em",
+};
+
+const barBtn = {
+  height: 36, padding: "0 12px", borderRadius: 9, border: `1px solid ${T.border}`,
+  background: T.surface, color: T.textPrimary, fontSize: 12.5, fontWeight: 600,
+  cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, whiteSpace: "nowrap",
+};
+
+const menuStyle = {
+  position: "absolute", top: "calc(100% + 6px)", right: 0, minWidth: 220, background: T.surface,
+  border: `1px solid ${T.border}`, borderRadius: 10, boxShadow: "0 12px 28px -8px rgba(17,24,39,.25)",
+  padding: 6, zIndex: 20, display: "flex", flexDirection: "column", gap: 2,
+};
+
+const menuItem = {
+  display: "block", width: "100%", textAlign: "left", padding: "8px 10px", borderRadius: 7,
+  border: "none", background: "none", fontSize: 12.5, color: T.textPrimary, cursor: "pointer",
 };
 
 function statusForStock(stock, stockMin) {
@@ -75,6 +82,14 @@ function syncBadge(sage, presta) {
   return { label: "Non lié", tone: T.textMuted, toneSoft: T.surfaceSecondary };
 }
 
+const DRAWER_TABS = [
+  ["info", "Informations"],
+  ["images", "Images"],
+  ["price", "Prix"],
+  ["stock", "Stocks"],
+  ["history", "Historique"],
+];
+
 export default function CatalogueBetaView({
   groupedFiltered = [], visibleRows = [],
   search = "", setSearch = () => {},
@@ -91,6 +106,9 @@ export default function CatalogueBetaView({
   onOpenProduct = () => {},
   syncSelectedRowsToPresta = () => {}, catalogBulkSyncState = { loading: false },
   syncCatalogStocksToPresta = () => {}, catalogStockSyncState = { loading: false }, catalogStockSyncScope = { refs: [] },
+  syncRowToPresta = () => {}, rowSyncState = { loadingId: 0 },
+  exportCatalogXlsx = () => {}, catalogExportXlsxBusy = false, catalogXlsxSelectedCount = 0, catalogXlsxTotalColumns = 0,
+  onRefreshData = null,
   money = (n) => `${n} F`, mojibakeFix = (s) => s, ProductThumb = () => null,
 }) {
   const kpis = useMemo(() => (
@@ -109,7 +127,12 @@ export default function CatalogueBetaView({
     setPage(1);
   };
 
+  const [view, setView] = useState("list");
+  const [openMenu, setOpenMenu] = useState(null); // 'export' | 'layout' | 'more' | null
+  const [note, setNote] = useState("");
   const [openId, setOpenId] = useState(null);
+  const [drawerTab, setDrawerTab] = useState("info");
+
   const openIndex = openId == null ? -1 : groupedFiltered.findIndex((p) => p.id === openId);
   const openProduct = openIndex >= 0 ? groupedFiltered[openIndex] : null;
   const stepDrawer = (dir) => {
@@ -117,15 +140,103 @@ export default function CatalogueBetaView({
     const from = openIndex >= 0 ? openIndex : 0;
     const next = (from + dir + groupedFiltered.length) % groupedFiltered.length;
     setOpenId(groupedFiltered[next].id);
+    setDrawerTab("info");
   };
+  const openDrawer = (p) => { setOpenId(p.id); setDrawerTab("info"); };
+
+  const showNote = (msg) => { setNote(msg); setTimeout(() => setNote(""), 3500); };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }} onClick={() => openMenu && setOpenMenu(null)}>
 
-      <div>
-        <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.02em", color: T.textPrimary }}>Catalogue Produits</div>
-        <div style={{ fontSize: 13.5, color: T.textSecondary, marginTop: 2 }}>Gérez, filtrez et synchronisez vos produits — nouvelle interface en test.</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-start" }}>
+        <div style={{ flex: "1 1 260px" }}>
+          <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.02em", color: T.textPrimary }}>Catalogue Produits</div>
+          <div style={{ fontSize: 13.5, color: T.textSecondary, marginTop: 2 }}>Gérez, filtrez et synchronisez vos produits — nouvelle interface en test.</div>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            style={barBtn}
+            onClick={(e) => { e.stopPropagation(); showNote("Le catalogue est alimenté automatiquement depuis Sage — pas d'import manuel de fichier ici."); }}
+          >
+            ⬇ Importer
+          </button>
+
+          <div style={{ position: "relative" }}>
+            <button style={barBtn} onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === "export" ? null : "export"); }}>
+              ⬆ Exporter ▾
+            </button>
+            {openMenu === "export" && (
+              <div style={menuStyle} onClick={(e) => e.stopPropagation()}>
+                <div style={{ padding: "4px 10px 8px", fontSize: 11, color: T.textMuted }}>
+                  {selectedPhotoshopRows.length === 0 ? "Sélectionnez des lignes pour exporter." : `${catalogXlsxSelectedCount}/${catalogXlsxTotalColumns} colonnes incluses`}
+                </div>
+                <button
+                  style={{ ...menuItem, opacity: (selectedPhotoshopRows.length === 0 || catalogExportXlsxBusy) ? 0.5 : 1, cursor: (selectedPhotoshopRows.length === 0 || catalogExportXlsxBusy) ? "default" : "pointer" }}
+                  disabled={selectedPhotoshopRows.length === 0 || catalogExportXlsxBusy}
+                  onClick={() => { exportCatalogXlsx(); setOpenMenu(null); }}
+                >
+                  {catalogExportXlsxBusy ? "Export en cours…" : `Exporter la sélection en XLSX (${selectedPhotoshopRows.length})`}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div style={{ position: "relative" }}>
+            <button style={barBtn} onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === "layout" ? null : "layout"); }}>
+              Dispositions ▾
+            </button>
+            {openMenu === "layout" && (
+              <div style={menuStyle} onClick={(e) => e.stopPropagation()}>
+                <button style={{ ...menuItem, color: view === "list" ? T.primary : T.textPrimary, fontWeight: view === "list" ? 700 : 600 }} onClick={() => { setView("list"); setOpenMenu(null); }}>
+                  {view === "list" ? "✓ " : ""}Vue Liste
+                </button>
+                <button style={{ ...menuItem, color: view === "cards" ? T.primary : T.textPrimary, fontWeight: view === "cards" ? 700 : 600 }} onClick={() => { setView("cards"); setOpenMenu(null); }}>
+                  {view === "cards" ? "✓ " : ""}Vue Cartes
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "flex", background: T.surfaceSecondary, border: `1px solid ${T.border}`, borderRadius: 9, padding: 3, gap: 2 }}>
+            <button
+              onClick={() => setView("list")}
+              title="Vue liste"
+              style={{ width: 30, height: 28, borderRadius: 6, border: "none", cursor: "pointer", background: view === "list" ? T.surface : "transparent", color: view === "list" ? T.primary : T.textMuted, boxShadow: view === "list" ? "0 1px 2px rgba(17,24,39,.12)" : "none" }}
+            >☰</button>
+            <button
+              onClick={() => setView("cards")}
+              title="Vue cartes"
+              style={{ width: 30, height: 28, borderRadius: 6, border: "none", cursor: "pointer", background: view === "cards" ? T.surface : "transparent", color: view === "cards" ? T.primary : T.textMuted, boxShadow: view === "cards" ? "0 1px 2px rgba(17,24,39,.12)" : "none" }}
+            >▦</button>
+          </div>
+
+          <div style={{ position: "relative" }}>
+            <button style={{ ...barBtn, width: 36, padding: 0, justifyContent: "center" }} onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === "more" ? null : "more"); }}>⋯</button>
+            {openMenu === "more" && (
+              <div style={menuStyle} onClick={(e) => e.stopPropagation()}>
+                <button
+                  style={menuItem}
+                  onClick={() => {
+                    setSearch(""); setFilter("all"); setCat("all"); setCatPresta("all"); setCatalogSupplierFilter("all"); setPage(1);
+                    setOpenMenu(null);
+                  }}
+                >Réinitialiser les filtres</button>
+                {onRefreshData && (
+                  <button style={menuItem} onClick={() => { onRefreshData(); setOpenMenu(null); }}>Rafraîchir les données</button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
+
+      {note && (
+        <div style={{ background: T.primarySoft, color: T.primary, border: `1px solid ${T.primary}`, borderRadius: 10, padding: "9px 12px", fontSize: 12.5, fontWeight: 600 }}>
+          {note}
+        </div>
+      )}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 10 }}>
         {kpis.map((k) => {
@@ -230,7 +341,7 @@ export default function CatalogueBetaView({
 
         <section style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 10 }}>
           {selectedPhotoshopRows.length > 0 && (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.primarySoft, border: `1px solid ${T.primary}`, borderRadius: 12, padding: "8px 12px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.primarySoft, border: `1px solid ${T.primary}`, borderRadius: 12, padding: "8px 12px", flexWrap: "wrap" }}>
               <span style={{ fontSize: 12.5, fontWeight: 600, color: T.primary }}>{selectedPhotoshopRows.length} sélectionné{selectedPhotoshopRows.length > 1 ? "s" : ""}</span>
               <button
                 onClick={syncSelectedRowsToPresta}
@@ -240,15 +351,47 @@ export default function CatalogueBetaView({
                 {catalogBulkSyncState.loading ? "Sync…" : "Synchroniser la sélection"}
               </button>
               <button
+                onClick={() => { exportCatalogXlsx(); }}
+                disabled={catalogExportXlsxBusy}
+                style={{ height: 30, padding: "0 12px", borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface, color: T.textPrimary, fontSize: 12, fontWeight: 600, cursor: "pointer" }}
+              >
+                {catalogExportXlsxBusy ? "Export…" : "Exporter XLSX"}
+              </button>
+              <button
                 onClick={() => setPhotoshopSelection(new Set())}
                 style={{ height: 30, padding: "0 12px", borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, fontSize: 12, fontWeight: 600, cursor: "pointer" }}
               >
                 Vider
               </button>
-              <span style={{ marginLeft: "auto", fontSize: 11, color: T.textSecondary }}>D'autres actions (déclinaisons, désignation, catégorie, export) restent dans l'interface classique pour l'instant.</span>
+              <span style={{ marginLeft: "auto", fontSize: 11, color: T.textSecondary }}>Déclinaisons, désignation et catégorie en masse restent dans l'interface classique pour l'instant.</span>
             </div>
           )}
 
+          {view === "cards" ? (
+            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 14 }}>
+              {visibleRows.length === 0 ? (
+                <div style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</div>
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(150px,1fr))", gap: 12 }}>
+                  {visibleRows.map((p) => {
+                    const stockMeta = statusForStock(p.stock, p.stockMin);
+                    return (
+                      <div key={p.id} onClick={() => openDrawer(p)} style={{ border: `1px solid ${openId === p.id ? T.primary : T.border}`, borderRadius: 12, overflow: "hidden", cursor: "pointer", background: T.surface }}>
+                        <div style={{ aspectRatio: "1/1", background: T.surfaceSecondary, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                          <ProductThumb product={p} size={72} />
+                        </div>
+                        <div style={{ padding: 10, display: "flex", flexDirection: "column", gap: 4 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: T.textPrimary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mojibakeFix(p.name || "")}</div>
+                          <div style={{ fontSize: 13, fontWeight: 700 }}>{money(p.priceShop)}</div>
+                          <span style={{ alignSelf: "flex-start", display: "inline-flex", height: 19, padding: "0 7px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 9.5, fontWeight: 700, alignItems: "center" }}>{stockMeta.label}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
           <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, overflow: "hidden" }}>
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 680 }}>
@@ -284,7 +427,7 @@ export default function CatalogueBetaView({
                     return (
                       <tr
                         key={p.id}
-                        onClick={() => setOpenId(p.id)}
+                        onClick={() => openDrawer(p)}
                         style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer", background: openId === p.id ? T.primarySoft : "transparent" }}
                         onMouseEnter={(e) => { if (openId !== p.id) e.currentTarget.style.background = T.surfaceSecondary; }}
                         onMouseLeave={(e) => { if (openId !== p.id) e.currentTarget.style.background = "transparent"; }}
@@ -325,16 +468,17 @@ export default function CatalogueBetaView({
               </div>
             </div>
           </div>
+          )}
         </section>
 
         <aside
           style={{
-            width: openProduct ? 360 : 0, flexShrink: 0, overflow: "hidden",
+            width: openProduct ? 380 : 0, flexShrink: 0, overflow: "hidden",
             transition: "width .2s ease", position: "sticky", top: 12,
           }}
         >
           {openProduct && (
-            <div style={{ width: 360, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, display: "flex", flexDirection: "column", maxHeight: "calc(100vh - 120px)" }}>
+            <div style={{ width: 380, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, display: "flex", flexDirection: "column", maxHeight: "calc(100vh - 120px)" }} onClick={(e) => e.stopPropagation()}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: `1px solid ${T.border}` }}>
                 <div style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: T.textPrimary, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {mojibakeFix(openProduct.name || "")}
@@ -344,45 +488,100 @@ export default function CatalogueBetaView({
                 <button onClick={() => setOpenId(null)} title="Fermer" style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: "pointer" }}>✕</button>
               </div>
 
-              <div style={{ padding: 14, overflowY: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
-                <div style={{ display: "flex", justifyContent: "center", padding: 10, background: T.surfaceSecondary, borderRadius: 10 }}>
-                  <ProductThumb product={openProduct} size={180} />
-                </div>
+              <div style={{ display: "flex", gap: 14, borderBottom: `1px solid ${T.border}`, padding: "0 14px", overflowX: "auto" }}>
+                {DRAWER_TABS.map(([id, label]) => (
+                  <button
+                    key={id}
+                    onClick={() => setDrawerTab(id)}
+                    style={{
+                      padding: "9px 1px", background: "none", border: "none", cursor: "pointer", whiteSpace: "nowrap",
+                      fontSize: 12.5, fontWeight: drawerTab === id ? 700 : 500,
+                      color: drawerTab === id ? T.primary : T.textSecondary,
+                      borderBottom: drawerTab === id ? `2px solid ${T.primary}` : "2px solid transparent",
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {(() => { const m = statusForStock(openProduct.stock, openProduct.stockMin); return (
-                    <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
-                  ); })()}
-                  {(() => { const m = syncBadge(openProduct.sage, openProduct.presta); return (
-                    <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
-                  ); })()}
-                </div>
-
-                <div style={{ display: "flex", flexDirection: "column" }}>
-                  {[
-                    ["Référence", openProduct.displayRef],
-                    ["Catégorie Sage", openProduct.category],
-                    ["Catégorie Presta", openProduct.categoryPresta],
-                    ["Fournisseur", openProduct.supplier],
-                    ["Ajout Sage", openProduct.createdAt],
-                  ].filter(([, v]) => v).map(([k, v]) => (
-                    <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "8px 0", borderBottom: `1px solid ${T.border}`, fontSize: 12.5 }}>
-                      <span style={{ color: T.textSecondary }}>{k}</span>
-                      <span style={{ fontWeight: 600, color: T.textPrimary, textAlign: "right" }}>{mojibakeFix(String(v))}</span>
+              <div style={{ padding: 14, overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
+                {drawerTab === "info" && (
+                  <>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {(() => { const m = statusForStock(openProduct.stock, openProduct.stockMin); return (
+                        <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
+                      ); })()}
+                      {(() => { const m = syncBadge(openProduct.sage, openProduct.presta); return (
+                        <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
+                      ); })()}
                     </div>
-                  ))}
-                </div>
+                    <div style={{ display: "flex", flexDirection: "column" }}>
+                      {[
+                        ["Référence", openProduct.displayRef],
+                        ["Catégorie Sage", openProduct.category],
+                        ["Catégorie Presta", openProduct.categoryPresta],
+                        ["Fournisseur", openProduct.supplier],
+                        ["Ajout Sage", openProduct.createdAt],
+                      ].filter(([, v]) => v).map(([k, v]) => (
+                        <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "8px 0", borderBottom: `1px solid ${T.border}`, fontSize: 12.5 }}>
+                          <span style={{ color: T.textSecondary }}>{k}</span>
+                          <span style={{ fontWeight: 600, color: T.textPrimary, textAlign: "right" }}>{mojibakeFix(String(v))}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                  <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
+                {drawerTab === "images" && (
+                  <>
+                    <div style={{ display: "flex", justifyContent: "center", padding: 16, background: T.surfaceSecondary, borderRadius: 10 }}>
+                      <ProductThumb product={openProduct} size={200} />
+                    </div>
+                    <div style={{ fontSize: 12, color: T.textSecondary }}>
+                      Aperçu limité à l'image principale ici. La galerie complète (ajout, réordonnancement) reste dans la fiche complète.
+                    </div>
+                  </>
+                )}
+
+                {drawerTab === "price" && (
+                  <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 14 }}>
                     <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Prix TTC</div>
-                    <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{money(openProduct.priceShop)}</div>
+                    <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{money(openProduct.priceShop)}</div>
                   </div>
-                  <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Stock</div>
-                    <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{openProduct.stock} <span style={{ fontSize: 11, color: T.textMuted, fontWeight: 500 }}>/ min {openProduct.stockMin ?? 0}</span></div>
+                )}
+
+                {drawerTab === "stock" && (
+                  <>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                      <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
+                        <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Stock actuel</div>
+                        <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{openProduct.stock}</div>
+                      </div>
+                      <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
+                        <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Stock minimum</div>
+                        <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{openProduct.stockMin ?? 0}</div>
+                      </div>
+                    </div>
+                    {!openProduct.presta ? (
+                      <button
+                        onClick={() => syncRowToPresta(openProduct)}
+                        disabled={rowSyncState.loadingId === Number(openProduct.id)}
+                        style={{ height: 36, borderRadius: 9, border: "none", background: T.primary, color: "#fff", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                      >
+                        {rowSyncState.loadingId === Number(openProduct.id) ? "Synchronisation…" : "Synchroniser vers PrestaShop"}
+                      </button>
+                    ) : (
+                      <div style={{ fontSize: 12, color: T.textSecondary }}>Déjà lié à PrestaShop.</div>
+                    )}
+                  </>
+                )}
+
+                {drawerTab === "history" && (
+                  <div style={{ fontSize: 12.5, color: T.textSecondary, background: T.surfaceSecondary, borderRadius: 10, padding: 14 }}>
+                    Historique non disponible dans cet aperçu pour l'instant — journal complet accessible via « Ouvrir la fiche complète ».
                   </div>
-                </div>
+                )}
               </div>
 
               <div style={{ display: "flex", gap: 8, padding: "12px 14px", borderTop: `1px solid ${T.border}` }}>
@@ -390,16 +589,20 @@ export default function CatalogueBetaView({
                   onClick={() => onOpenProduct(openProduct)}
                   style={{ flex: 1, height: 36, borderRadius: 9, border: "none", background: T.primary, color: "#fff", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
                 >
-                  Ouvrir la fiche complète
+                  Modifier
                 </button>
-                {openProduct.productUrl && (
-                  <button
-                    onClick={() => window.open(openProduct.productUrl, "_blank", "noopener,noreferrer")}
-                    style={{ height: 36, padding: "0 12px", borderRadius: 9, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
-                  >
-                    PrestaShop
-                  </button>
-                )}
+                <button
+                  onClick={() => showNote("La duplication de fiche n'est pas encore disponible dans cet aperçu.")}
+                  style={{ height: 36, padding: "0 12px", borderRadius: 9, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                >
+                  Dupliquer
+                </button>
+                <button
+                  onClick={() => openProduct.productUrl ? window.open(openProduct.productUrl, "_blank", "noopener,noreferrer") : showNote("Ce produit n'est pas encore lié à PrestaShop.")}
+                  style={{ height: 36, padding: "0 12px", borderRadius: 9, border: `1px solid ${T.border}`, background: T.surface, color: openProduct.productUrl ? T.textPrimary : T.textMuted, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                >
+                  PrestaShop
+                </button>
               </div>
             </div>
           )}

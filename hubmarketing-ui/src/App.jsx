@@ -12514,6 +12514,10 @@ function ProductsModule({
     onOpenProduct: (p) => setModal(p),
     syncSelectedRowsToPresta, catalogBulkSyncState,
     syncCatalogStocksToPresta, catalogStockSyncState, catalogStockSyncScope,
+    syncRowToPresta, rowSyncState,
+    exportCatalogXlsx, catalogExportXlsxBusy, catalogXlsxSelectedCount,
+    catalogXlsxTotalColumns: CATALOG_XLSX_EXPORT_COLUMNS.length,
+    onRefreshData,
     money, mojibakeFix, ProductThumb,
     onBackToClassic: () => toggleCatalogBetaUI(false),
   };
