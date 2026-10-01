@@ -1,0 +1,947 @@
+// Page autonome "Campagnes marketing" (servie par le serveur central sur /campagnes).
+// Étape 1 : périodes et calendrier · Étape 2 : sélection des produits · Étape 3 : remises,
+// marge et création des promotions Sage + PrestaShop. Étapes 4 et 5 : à venir.
+import {
+  DEPOTS, MARGIN_ALERT_PCT, buildProducts, lineMetrics, campaignTotals, suggestProducts,
+} from './campaign-math.js';
+
+const STATUS = {
+  draft: { label: 'Brouillon', badge: 'amber', color: '#d97706' },
+  validated: { label: 'Validée', badge: 'indigo', color: '#4f46e5' },
+  published: { label: 'Publiée', badge: 'emerald', color: '#059669' },
+  done: { label: 'Terminée', badge: 'slate', color: '#94a3b8' },
+};
+const ROT = {
+  surstock: { label: 'Surstock', badge: 'amber' },
+  ok: { label: 'Équilibré', badge: 'emerald' },
+  rupture: { label: 'Rupture', badge: 'red' },
+  none: { label: '—', badge: 'slate' },
+};
+const ACTIVE_KEY = 'campagnes:active:v1';
+const VIEW_KEY = 'campagnes:view:v1';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const xpf = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'XPF', maximumFractionDigits: 0 });
+const money = (v) => (Number.isFinite(v) ? xpf.format(Math.round(v)) : '—');
+const int = (v) => (Number.isFinite(v) ? Math.round(v).toLocaleString('fr-FR') : '—');
+const pct = (v, d = 1) => (Number.isFinite(v) ? `${v.toFixed(d).replace('.', ',')} %` : '—');
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseYmd = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
+const frDate = (s) => (s ? parseYmd(s).toLocaleDateString('fr-FR') : '');
+const todayYmd = () => ymd(new Date());
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* stockage indisponible */ } },
+};
+
+const state = {
+  session: null,
+  tab: 'planner',
+  calView: store.get(VIEW_KEY) || 'grid',
+  calRef: new Date(),
+  campaigns: [],
+  activeId: store.get(ACTIVE_KEY) || '',
+  draftItems: null, // copie de travail des produits/remises de la campagne active
+  dirty: false,
+  products: null,
+  productsByRef: new Map(),
+  dataLoading: false,
+  dataError: '',
+  sales: null,
+  salesInfo: null,
+  outlook: null,
+  catalog: { q: '', family: '', filter: 'all', limit: 150 },
+  pendingServerCopy: null,
+  rev: 0,
+};
+
+// ── API ──────────────────────────────────────────────────────────────────
+class AuthError extends Error {}
+async function api(path, { method = 'GET', body, timeoutMs = 60_000 } = {}) {
+  const res = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(state.session?.username ? { 'x-hub-user': state.session.username } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new AuthError(json?.message || 'Connexion requise.');
+  if (!res.ok && res.status !== 207) {
+    const err = new Error(json?.error || json?.message || `Erreur ${res.status}`);
+    err.status = res.status;
+    err.payload = json;
+    throw err;
+  }
+  return { status: res.status, json };
+}
+
+// ── Notifications ────────────────────────────────────────────────────────
+function notify(kind, html, { sticky = false } = {}) {
+  const icons = { error: 'fa-circle-exclamation', warn: 'fa-triangle-exclamation', info: 'fa-circle-info', ok: 'fa-circle-check' };
+  const el = document.createElement('div');
+  el.className = `notice ${kind}`;
+  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  el.innerHTML = `<i class="fa-solid ${icons[kind]}" aria-hidden="true"></i><div class="grow">${html}</div><button class="icon-btn" aria-label="Fermer"><i class="fa-solid fa-xmark"></i></button>`;
+  el.querySelector('button').onclick = () => el.remove();
+  $('#notices').prepend(el);
+  if (!sticky) setTimeout(() => el.remove(), kind === 'error' ? 15000 : 6000);
+}
+
+// ── Chargement ───────────────────────────────────────────────────────────
+async function init() {
+  try {
+    const { json } = await api('/api/system/auth/session');
+    state.session = json?.session?.authenticated ? json.session : { username: '' };
+    if (json?.authRequired && !json?.session?.authenticated) return showLogin();
+    await start();
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', `Serveur injoignable : ${esc(e.message)}`, { sticky: true });
+  }
+}
+
+function showLogin() {
+  $('#login').hidden = false;
+  document.querySelectorAll('.tab').forEach((t) => { t.hidden = true; });
+  $('#steps').hidden = true;
+  $('#lgUser').focus();
+}
+
+$('#loginForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const username = $('#lgUser').value.trim();
+  const password = $('#lgPass').value;
+  $('#loginError').textContent = '';
+  if (!username) { $('#loginError').textContent = 'Saisissez votre identifiant.'; return; }
+  try {
+    const res = await fetch('/api/system/auth/login', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json?.ok === false) { $('#loginError').textContent = json?.message || 'Connexion refusée.'; return; }
+    $('#lgPass').value = '';
+    $('#login').hidden = true;
+    $('#steps').hidden = false;
+    await init();
+  } catch (e) {
+    $('#loginError').textContent = `Connexion impossible : ${e.message}`;
+  }
+});
+['lgUser', 'lgPass'].forEach((id) => $(`#${id}`).addEventListener('input', () => { $('#loginError').textContent = ''; }));
+
+async function start() {
+  $('#login').hidden = true;
+  $('#steps').hidden = false;
+  renderSession();
+  await loadCampaigns();
+  render();
+  loadOutlook();
+  loadData();
+}
+
+async function loadCampaigns() {
+  const { json } = await api('/api/campaigns');
+  state.campaigns = Array.isArray(json.campaigns) ? json.campaigns : [];
+  if (state.activeId && !getActive()) state.activeId = '';
+  if (!state.activeId) {
+    const today = todayYmd();
+    const next = state.campaigns.find((c) => c.endDate >= today) || state.campaigns[state.campaigns.length - 1];
+    state.activeId = next?.id || '';
+  }
+  resetDraft();
+}
+
+async function loadData() {
+  state.dataLoading = true;
+  state.dataError = '';
+  render();
+  try {
+    const [products, stock, taxes, sales] = await Promise.all([
+      api('/api/sage/products', { timeoutMs: 180_000 }),
+      api('/api/sage/stock', { timeoutMs: 180_000 }),
+      api('/api/sage/taxes?limit=2000', { timeoutMs: 60_000 }),
+      api('/api/campaigns/data/sales-window?days=90', { timeoutMs: 120_000 }).catch((e) => ({ error: e })),
+    ]);
+    state.products = buildProducts({
+      articles: products.json?.rows || [],
+      stockRows: stock.json?.rows || [],
+      taxMap: taxes.json?.map || {},
+    });
+    state.productsByRef = new Map(state.products.map((p) => [p.ref, p]));
+    if (sales.error) {
+      state.sales = {};
+      notify('warn', `Ventes des 3 derniers mois indisponibles : ${esc(sales.error.message)}. La rotation ne peut pas être calculée.`, { sticky: true });
+    } else {
+      state.sales = sales.json?.byRef || {};
+      state.salesInfo = { from: sales.json?.from, to: sales.json?.to };
+    }
+    if (products.json?.fromOffline) notify('warn', 'Sage injoignable : données produits issues de la dernière copie hors ligne.');
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    state.dataError = e.message;
+  } finally {
+    state.dataLoading = false;
+    render();
+  }
+}
+
+async function loadOutlook() {
+  try {
+    const { json } = await api('/api/campaigns/outlook/status');
+    state.outlook = json;
+  } catch { state.outlook = null; }
+  renderSession();
+}
+
+// ── Campagne active et brouillon ────────────────────────────────────────
+const getActive = () => state.campaigns.find((c) => c.id === state.activeId) || null;
+const promotionsCreated = (c) => (c?.promotions || []).some((p) => p.created);
+
+function resetDraft() {
+  const c = getActive();
+  state.draftItems = c ? (c.items || []).map((i) => ({ ref: i.ref, productId: i.productId || '', name: i.name || '', remisePct: Number(i.remisePct) || 0 })) : null;
+  setDirty(false);
+}
+
+function setDirty(v) {
+  state.dirty = v;
+  if (v) state.rev += 1; // révision de la saisie locale, pour ne rien perdre pendant un enregistrement
+  $('#savebar').hidden = !v;
+}
+
+function confirmDiscard() {
+  return !state.dirty || window.confirm('Des modifications ne sont pas enregistrées. Les abandonner ?');
+}
+
+function selectCampaign(id, nextTab) {
+  const changed = id !== state.activeId;
+  if (changed && !confirmDiscard()) return;
+  state.activeId = id;
+  store.set(ACTIVE_KEY, id);
+  if (changed) resetDraft();
+  if (nextTab) switchTab(nextTab); else render();
+}
+
+function salesOf(ref) { return Number(state.sales?.[ref]?.qty) || 0; }
+
+function draftLines() {
+  return (state.draftItems || []).map((item) => {
+    const product = state.productsByRef.get(item.ref) || null;
+    const m = product ? lineMetrics(product, salesOf(item.ref), item.remisePct) : null;
+    return { item, product, m };
+  });
+}
+
+async function saveDraft() {
+  const c = getActive();
+  if (!c || !state.dirty) return;
+  const items = draftLines().map(({ item, product, m }) => ({
+    ref: item.ref,
+    productId: item.productId,
+    name: product?.name || item.name,
+    remisePct: item.remisePct,
+    ...(m ? { snapshot: {
+      stock: m.stock, sales3m: m.sales3m, rotation: m.rotation ?? 0, costHt: product.costHt, priceTtc: product.priceTtc,
+      taxRate: product.taxRate, discountedTtc: m.discountedTtc, marginPct: m.marginPct ?? 0, discountedMarginPct: m.discountedMarginPct ?? 0,
+    } } : {}),
+  }));
+  const savedRev = state.rev;
+  try {
+    $('#saveBtn').disabled = true;
+    const { json } = await api(`/api/campaigns/${encodeURIComponent(c.id)}`, { method: 'PUT', body: { items, baseUpdatedAt: c.updatedAt } });
+    replaceCampaign(json.campaign);
+    // Saisie modifiée pendant l'enregistrement : on la garde (toujours à enregistrer) au lieu de l'écraser.
+    if (state.rev === savedRev) resetDraft();
+    notify('ok', 'Campagne enregistrée.');
+    render();
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    if (e.status === 409 && e.payload?.campaign) {
+      state.pendingServerCopy = e.payload.campaign;
+      notify('error', `${esc(e.message)} <button class="btn sm light" data-action="reload-campaign">Recharger la campagne</button>`, { sticky: true });
+    } else {
+      notify('error', esc(e.message));
+    }
+  } finally {
+    $('#saveBtn').disabled = false;
+  }
+}
+
+function replaceCampaign(updated) {
+  const idx = state.campaigns.findIndex((c) => c.id === updated.id);
+  if (idx >= 0) state.campaigns[idx] = updated; else state.campaigns.push(updated);
+  state.campaigns.sort((a, b) => a.startDate.localeCompare(b.startDate));
+}
+
+// ── Navigation ───────────────────────────────────────────────────────────
+function switchTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll('.step-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+$('#steps').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('.step-tab');
+  if (btn) switchTab(btn.dataset.tab);
+});
+
+function render() {
+  if (!$('#login').hidden) return;
+  document.querySelectorAll('.tab').forEach((t) => { t.hidden = t.id !== `tab-${state.tab}`; });
+  const renderers = { planner: renderPlanner, products: renderProducts, decision: renderDecision, creation: renderCreation, publish: renderPublish };
+  renderers[state.tab]?.();
+}
+
+function renderSession() {
+  const user = state.session?.username ? `<span><i class="fa-regular fa-user"></i> ${esc(state.session.username)}</span>` : '';
+  let outlook = '<span><i class="fa-regular fa-calendar"></i> Outlook non configuré</span>';
+  const o = state.outlook;
+  if (o?.configured) {
+    const when = o.at ? new Date(o.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '—';
+    const err = o.ok === false ? ` <span title="${esc(o.error)}">⚠ erreur</span>` : '';
+    outlook = `<span><i class="fa-regular fa-calendar-check"></i> Outlook « ${esc(o.calendarName)} » · synchro ${when}${err} <button data-action="outlook-sync">${o.running ? 'En cours…' : 'Synchroniser'}</button></span>`;
+  }
+  $('#session').innerHTML = `${user}${outlook}`;
+}
+
+const stepHead = (n, title, desc, actionsHtml = '') => `
+  <div class="card head-card">
+    <div>
+      <div class="title-row"><span class="badge ${n === 5 ? 'emerald' : 'indigo'}">Étape ${n} sur 5</span><h2>${title}</h2></div>
+      <p>${desc}</p>
+    </div>
+    <div class="actions">${actionsHtml}</div>
+  </div>`;
+
+const statusBadge = (c) => `<span class="badge ${STATUS[c.status]?.badge || 'slate'}">${STATUS[c.status]?.label || esc(c.status)}</span>`;
+
+function needActive(tabName) {
+  return `
+    ${stepHead(tabName === 'products' ? 2 : 3, tabName === 'products' ? 'Catalogue &amp; sélection' : 'Remises &amp; promotions', 'Choisissez d’abord une période de campagne.')}
+    <div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Aucune campagne sélectionnée. Créez ou sélectionnez une période à l’étape 1.</div>
+    <button class="btn primary sm" data-action="tab" data-tab="planner">Aller à l’étape 1</button></div>`;
+}
+
+function dataStateHtml() {
+  if (state.dataLoading) return '<div class="card pad"><span class="spin"></span> Chargement des produits Sage, du stock et des ventes des 3 derniers mois…</div>';
+  if (state.dataError) return `<div class="notice error"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Données produits indisponibles : ${esc(state.dataError)}</div><button class="btn sm light" data-action="reload-data">Réessayer</button></div>`;
+  return '';
+}
+
+// ── Étape 1 : périodes et calendrier ────────────────────────────────────
+function renderPlanner() {
+  const views = [['grid', 'fa-table-cells-large', 'Cartes'], ['list', 'fa-list', 'Liste'], ['month', 'fa-calendar-days', 'Mois'], ['week', 'fa-calendar-week', 'Semaine'], ['year', 'fa-calendar', 'Année']];
+  const seg = `<div class="seg" role="group" aria-label="Disposition du calendrier">${views.map(([k, ic, l]) => `<button class="${state.calView === k ? 'on' : ''}" data-action="cal-view" data-view="${k}"><i class="fa-solid ${ic}"></i> ${l}</button>`).join('')}</div>`;
+  const c = getActive();
+  const banner = c ? `
+    <div class="banner">
+      <div class="banner-l">
+        <div class="banner-ic"><i class="fa-solid fa-calendar-check"></i></div>
+        <div>
+          <span class="kicker">Campagne en cours de préparation</span>
+          <h3>${esc(c.name)}</h3>
+          <p><i class="fa-regular fa-clock"></i> Du ${frDate(c.startDate)} au ${frDate(c.endDate)}${c.notes ? ` · ${esc(c.notes)}` : ''} · ${statusBadge(c)}</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn soft" data-action="edit-period"><i class="fa-solid fa-pen"></i> Modifier</button>
+        <button class="btn primary" data-action="tab" data-tab="products">Étape suivante : choisir les produits <i class="fa-solid fa-arrow-right"></i></button>
+      </div>
+    </div>` : '';
+  $('#tab-planner').innerHTML = `
+    ${stepHead(1, 'Périodes de campagne &amp; calendrier marketing', 'Visualisez et pilotez vos temps forts de l’année, synchronisés avec le planning Outlook.',
+      `${seg}<button class="btn primary" data-action="new-period"><i class="fa-solid fa-plus"></i> Définir une période</button>`)}
+    ${banner}
+    <div id="calendar">${renderCalendar()}</div>`;
+}
+
+const inYear = (c, y) => c.startDate <= `${y}-12-31` && c.endDate >= `${y}-01-01`;
+const overlaps = (c, from, to) => c.startDate <= to && c.endDate >= from;
+
+function calNav(unit) {
+  return `<div class="cal-nav">
+    <button class="btn soft sm" data-action="cal-move" data-dir="-1" data-unit="${unit}" aria-label="Précédent"><i class="fa-solid fa-chevron-left"></i></button>
+    <button class="btn soft sm" data-action="cal-today">Aujourd’hui</button>
+    <button class="btn soft sm" data-action="cal-move" data-dir="1" data-unit="${unit}" aria-label="Suivant"><i class="fa-solid fa-chevron-right"></i></button>
+  </div>`;
+}
+
+function renderCalendar() {
+  const y = state.calRef.getFullYear();
+  const view = state.calView;
+  if (view === 'grid' || view === 'list') {
+    const list = state.campaigns.filter((c) => inYear(c, y));
+    const head = `<div class="cal-head"><h3>Année ${y} · ${list.length} campagne${list.length > 1 ? 's' : ''}</h3>${calNav('year')}</div>`;
+    if (!list.length) return `${head}<div class="card empty">Aucune campagne en ${y}. Cliquez sur « Définir une période » pour en créer une.</div>`;
+    if (view === 'grid') return `${head}<div class="grid-cards">${list.map(eventCard).join('')}</div>`;
+    return `${head}<div class="card table-wrap"><table class="tbl"><thead><tr>
+      <th>Campagne</th><th>Début</th><th>Fin</th><th>Objectif</th><th>Statut</th><th class="num">Produits</th><th class="num">Actions</th></tr></thead><tbody>
+      ${list.map((c) => `<tr class="${c.id === state.activeId ? 'sel' : ''}">
+        <td class="pname">${c.id === state.activeId ? '<i class="fa-solid fa-circle" style="color:#4f46e5;font-size:8px"></i> ' : ''}${esc(c.name)}</td>
+        <td>${frDate(c.startDate)}</td><td>${frDate(c.endDate)}</td><td class="small muted">${esc(c.notes)}</td>
+        <td>${statusBadge(c)}</td><td class="num">${(c.items || []).length}</td>
+        <td class="num"><button class="btn primary sm" data-action="select" data-id="${c.id}" data-next="products">Sélectionner</button>
+        <button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button></td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  if (view === 'month') {
+    const first = new Date(y, state.calRef.getMonth(), 1);
+    const label = cap(first.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }));
+    const startOffset = (first.getDay() + 6) % 7;
+    const gridStart = new Date(first); gridStart.setDate(1 - startOffset);
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(gridStart); d.setDate(gridStart.getDate() + i);
+      const ds = ymd(d);
+      const evs = state.campaigns.filter((c) => overlaps(c, ds, ds));
+      cells.push(`<div class="day ${d.getMonth() !== first.getMonth() ? 'out' : ''} ${evs.length ? 'has' : ''} ${ds === todayYmd() ? 'today' : ''}">
+        <span class="dn">${d.getDate()}</span>
+        ${evs.slice(0, 3).map((c) => `<button class="ev-chip st-${c.status}" data-action="select" data-id="${c.id}" title="${esc(c.name)}">${esc(c.name)}</button>`).join('')}
+        ${evs.length > 3 ? `<span class="small muted">+${evs.length - 3}</span>` : ''}</div>`);
+    }
+    return `<div class="card pad"><div class="cal-head"><h3>${label}</h3>${calNav('month')}</div>
+      <div class="dow"><div>Lun</div><div>Mar</div><div>Mer</div><div>Jeu</div><div>Ven</div><div>Sam</div><div>Dim</div></div>
+      <div class="month-grid">${cells.join('')}</div></div>`;
+  }
+  if (view === 'week') {
+    const ref = new Date(state.calRef);
+    const monday = new Date(ref); monday.setDate(ref.getDate() - ((ref.getDay() + 6) % 7));
+    const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday); d.setDate(monday.getDate() + i); return d; });
+    const label = `Semaine du ${days[0].toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} au ${days[6].toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+    return `<div class="card pad"><div class="cal-head"><h3>${label}</h3>${calNav('week')}</div><div class="week-grid">
+      ${days.map((d) => {
+        const ds = ymd(d);
+        const evs = state.campaigns.filter((c) => overlaps(c, ds, ds));
+        return `<div class="wday ${ds === todayYmd() ? 'today' : ''}"><span class="wd">${d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric' })}</span>
+          ${evs.length ? evs.map((c) => `<div><div class="wev" data-action="select" data-id="${c.id}">${esc(c.name)}</div><div class="wsub">${STATUS[c.status]?.label || ''} · ${(c.items || []).length} produit(s)</div></div>`).join('') : '<span class="small muted">Aucune campagne</span>'}
+        </div>`;
+      }).join('')}</div></div>`;
+  }
+  // Année : 12 mois + frise
+  const months = Array.from({ length: 12 }, (_, m) => {
+    const from = ymd(new Date(y, m, 1));
+    const to = ymd(new Date(y, m + 1, 0));
+    const evs = state.campaigns.filter((c) => overlaps(c, from, to));
+    const isCurrent = new Date().getFullYear() === y && new Date().getMonth() === m;
+    return `<div class="ymonth ${isCurrent ? 'current' : ''}">
+      <div class="mname"><span>${new Date(y, m, 1).toLocaleDateString('fr-FR', { month: 'long' })}</span>${evs.length ? `<span class="badge emerald">${evs.length} planifiée${evs.length > 1 ? 's' : ''}</span>` : '<span class="badge slate">Libre</span>'}</div>
+      ${evs.map((c) => `<div><button class="yev" data-action="select" data-id="${c.id}">${esc(c.name)}</button><div class="ydates">${frDate(c.startDate)} → ${frDate(c.endDate)}</div></div>`).join('')}
+    </div>`;
+  }).join('');
+  return `<div class="card pad"><div class="cal-head"><h3>Vue annuelle ${y}</h3>${calNav('year')}</div><div class="year-grid">${months}</div>${renderTimeline(y)}</div>`;
+}
+
+function renderTimeline(y) {
+  const list = state.campaigns.filter((c) => inYear(c, y));
+  if (!list.length) return '';
+  const yStart = new Date(y, 0, 1).getTime();
+  const span = new Date(y + 1, 0, 1).getTime() - yStart;
+  const pos = (s) => Math.min(100, Math.max(0, ((parseYmd(s).getTime() - yStart) / span) * 100));
+  const todayLine = new Date().getFullYear() === y ? `<div class="tl-today" style="left:${pos(todayYmd())}%"></div>` : '';
+  const monthsHtml = Array.from({ length: 12 }, (_, m) => `<div>${new Date(y, m, 1).toLocaleDateString('fr-FR', { month: 'short' })}</div>`).join('');
+  const rows = list.map((c) => {
+    const left = pos(c.startDate);
+    const end = parseYmd(c.endDate); end.setDate(end.getDate() + 1);
+    const right = Math.min(100, ((end.getTime() - yStart) / span) * 100);
+    return `<div class="tl-row"><button class="tl-bar" data-action="select" data-id="${c.id}" style="left:${left}%;width:${Math.max(0.6, right - left)}%;background:${STATUS[c.status]?.color || '#94a3b8'}" title="${esc(c.name)} · ${frDate(c.startDate)} → ${frDate(c.endDate)}">${esc(c.name)}</button></div>`;
+  }).join('');
+  return `<div class="timeline"><div class="tl"><div class="tl-months">${monthsHtml}</div><div class="tl-body">${todayLine}${rows}</div></div></div>`;
+}
+
+function eventCard(c) {
+  const active = c.id === state.activeId;
+  const promos = (c.promotions || []).filter((p) => p.created).length;
+  const outlook = c.outlook?.missing ? '<span class="badge red" title="L’événement a été supprimé dans Outlook"><i class="fa-regular fa-calendar-xmark"></i> Retiré d’Outlook</span>'
+    : c.outlook?.eventId ? '<span class="badge slate"><i class="fa-regular fa-calendar-check"></i> Outlook</span>' : '';
+  return `<div class="ev-card ${active ? 'active' : ''}">
+    <div>
+      <div class="ev-top"><span class="badge indigo"><i class="fa-regular fa-calendar"></i> ${frDate(c.startDate)} → ${frDate(c.endDate)}</span>
+        <button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button></div>
+      <h4>${esc(c.name)}</h4>
+      ${c.notes ? `<p class="obj">${esc(c.notes)}</p>` : ''}
+      <div class="ev-meta">${statusBadge(c)}<span class="badge slate"><i class="fa-solid fa-box"></i> ${(c.items || []).length} produit(s)</span>
+        ${promos ? `<span class="badge emerald"><i class="fa-solid fa-tags"></i> ${promos} promo Sage</span>` : ''}${outlook}</div>
+    </div>
+    <div class="ev-foot">${active ? '<span class="on"><i class="fa-solid fa-circle-check"></i> Période active</span>' : '<span class="muted">Non sélectionnée</span>'}
+      <button class="btn light sm" data-action="select" data-id="${c.id}" data-next="products">Sélectionner</button></div>
+  </div>`;
+}
+
+// Modale période (création / modification)
+let periodMode = 'create';
+function openPeriodModal(mode) {
+  periodMode = mode;
+  const c = mode === 'edit' ? getActive() : null;
+  const today = new Date();
+  $('#periodTitle').textContent = c ? 'Modifier la période de campagne' : 'Définir une nouvelle période de campagne';
+  $('#pmSubmit').textContent = c ? 'Enregistrer' : 'Enregistrer et sélectionner';
+  $('#pmName').value = c?.name || '';
+  $('#pmStart').value = c?.startDate || ymd(today);
+  $('#pmEnd').value = c?.endDate || ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 14));
+  $('#pmNotes').value = c?.notes || '';
+  $('#pmStatus').value = c?.status || 'draft';
+  $('#pmStatusWrap').hidden = !c;
+  $('#pmError').textContent = '';
+  $('#periodModal').showModal();
+  $('#pmName').focus();
+}
+['pmName', 'pmStart', 'pmEnd'].forEach((id) => $(`#${id}`).addEventListener('input', () => { $('#pmError').textContent = ''; }));
+$('#periodForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const body = { name: $('#pmName').value.trim(), startDate: $('#pmStart').value, endDate: $('#pmEnd').value, notes: $('#pmNotes').value.trim() };
+  if (!body.name) { $('#pmError').textContent = 'Donnez un nom à la campagne.'; return; }
+  if (!body.startDate || !body.endDate) { $('#pmError').textContent = 'Renseignez les dates de début et de fin.'; return; }
+  if (body.endDate < body.startDate) { $('#pmError').textContent = 'La date de fin doit être après la date de début.'; return; }
+  try {
+    $('#pmSubmit').disabled = true;
+    if (periodMode === 'edit') {
+      const c = getActive();
+      const { json } = await api(`/api/campaigns/${encodeURIComponent(c.id)}`, { method: 'PUT', body: { ...body, status: $('#pmStatus').value, baseUpdatedAt: c.updatedAt } });
+      replaceCampaign(json.campaign);
+      notify('ok', 'Période mise à jour.');
+    } else {
+      if (!confirmDiscard()) return;
+      const { json } = await api('/api/campaigns', { method: 'POST', body: { ...body, status: 'draft', items: [] } });
+      replaceCampaign(json.campaign);
+      state.activeId = json.campaign.id;
+      store.set(ACTIVE_KEY, json.campaign.id);
+      resetDraft();
+      state.calRef = parseYmd(json.campaign.startDate);
+      notify('ok', `Campagne « ${esc(json.campaign.name)} » créée.`);
+    }
+    $('#periodModal').close();
+    render();
+  } catch (e) {
+    if (e instanceof AuthError) { $('#periodModal').close(); return showLogin(); }
+    $('#pmError').textContent = e.message;
+  } finally {
+    $('#pmSubmit').disabled = false;
+  }
+});
+
+async function deleteCampaign(id) {
+  const c = state.campaigns.find((x) => x.id === id);
+  if (!c) return;
+  const promos = (c.promotions || []).filter((p) => p.created);
+  const extra = promos.length ? `\n\nAttention : ${promos.length} promotion(s) Sage déjà créée(s) ne seront PAS supprimées (à retirer dans le module Promotions).` : '';
+  if (!window.confirm(`Supprimer la campagne « ${c.name} » ?${c.outlook?.eventId ? '\nL’événement Outlook associé sera aussi supprimé.' : ''}${extra}`)) return;
+  try {
+    await api(`/api/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    state.campaigns = state.campaigns.filter((x) => x.id !== id);
+    if (state.activeId === id) { state.activeId = ''; resetDraft(); }
+    notify('ok', 'Campagne supprimée.');
+    render();
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', esc(e.message));
+  }
+}
+
+// ── Étape 2 : catalogue et sélection ────────────────────────────────────
+function renderProducts() {
+  const c = getActive();
+  if (!c) { $('#tab-products').innerHTML = needActive('products'); return; }
+  const locked = promotionsCreated(c);
+  const selected = new Set((state.draftItems || []).map((i) => i.ref));
+  const head = stepHead(2, 'Catalogue produits &amp; sélection', `Cochez les références à inclure dans « ${esc(c.name)} » et surveillez les risques de rupture.`,
+    `<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
+     <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
+     <button class="btn primary" data-action="tab" data-tab="decision">Étape suivante : remises <i class="fa-solid fa-arrow-right"></i></button>`);
+  const dataHtml = dataStateHtml();
+  if (dataHtml) { $('#tab-products').innerHTML = head + dataHtml; return; }
+
+  const all = state.products || [];
+  const statusCache = new Map(all.map((p) => [p.ref, lineMetrics(p, salesOf(p.ref), 0).status]));
+  const withStock = all.filter((p) => p.stock > 0 && !p.dormant);
+  const ruptures = withStock.filter((p) => statusCache.get(p.ref) === 'rupture').length;
+  const surstock = withStock.filter((p) => statusCache.get(p.ref) === 'surstock').length;
+  const families = [...new Set(all.map((p) => p.family).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+  const { q, family, filter, limit } = state.catalog;
+
+  let rows;
+  if (filter === 'suggest') {
+    rows = suggestProducts(all, state.sales, { limit: 60 }).map((s) => s.product);
+  } else {
+    const needle = q.trim().toLowerCase();
+    rows = all.filter((p) => {
+      if (filter === 'selected') return selected.has(p.ref);
+      if (p.dormant && !selected.has(p.ref)) return false;
+      if (family && p.family !== family) return false;
+      if (needle && !`${p.ref} ${p.name} ${p.family} ${p.supplier}`.toLowerCase().includes(needle)) return false;
+      if (filter === 'stock' && p.stock <= 0) return false;
+      if (['surstock', 'ok', 'rupture'].includes(filter) && (p.stock <= 0 || statusCache.get(p.ref) !== filter)) return false;
+      return true;
+    });
+    rows.sort((a, b) => (selected.has(b.ref) - selected.has(a.ref)) || (b.stock - a.stock));
+  }
+  const shown = rows.slice(0, limit);
+
+  $('#tab-products').innerHTML = `${head}
+    ${locked ? '<div class="notice info"><i class="fa-solid fa-lock"></i><div class="grow">Les promotions de cette campagne sont déjà créées dans Sage : la sélection est figée. Créez une nouvelle campagne pour une autre opération.</div></div>' : ''}
+    <div class="kpis">
+      ${kpi('blue', 'fa-box-open', 'Références en stock', int(withStock.length), 'Normandie + Magenta + Expo MA')}
+      ${kpi('red', 'fa-triangle-exclamation', 'Alertes rupture', int(ruptures), 'Ventes 3 mois > 1,2 × stock', 'bad-t')}
+      ${kpi('amber', 'fa-rotate', 'Produits en surstock', int(surstock), 'Ventes 3 mois < 0,5 × stock')}
+      ${kpi('purple', 'fa-calendar-days', 'Période active', esc(c.name), `${frDate(c.startDate)} → ${frDate(c.endDate)}`, '', true)}
+    </div>
+    <div class="card">
+      <div class="tbl-head">
+        <h3>Sélection des produits pour la campagne</h3>
+        <div class="actions">
+          <input type="search" class="field sm" style="width:260px" placeholder="Référence, désignation, fournisseur" value="${esc(q)}" data-input="catalog-q" aria-label="Rechercher un produit">
+          <select class="field sm" data-input="catalog-family" aria-label="Famille"><option value="">Toutes les familles</option>${families.map((f) => `<option ${f === family ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select>
+          <select class="field sm" data-input="catalog-filter" aria-label="Filtre">
+            ${[['all', 'Tous les produits'], ['stock', 'En stock'], ['suggest', 'Propositions (surstock)'], ['surstock', 'Surstock'], ['ok', 'Équilibré'], ['rupture', 'Rupture'], ['selected', 'Sélectionnés']]
+              .map(([v, l]) => `<option value="${v}" ${v === filter ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      ${filter === 'suggest' ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-lightbulb"></i><div class="grow">Produits en surstock (ventes 3 mois inférieures à la moitié du stock), classés par valeur de stock immobilisée. Bons candidats à remiser.</div></div>' : ''}
+      <div class="table-wrap"><table class="tbl"><thead><tr>
+        <th class="ctr">Sélec.</th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
+      </tr></thead><tbody>
+      ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked)).join('') : '<tr><td colspan="8" class="empty">Aucun produit ne correspond.</td></tr>'}
+      </tbody></table></div>
+      ${rows.length > shown.length ? `<div class="more"><button class="btn soft sm" data-action="more">Afficher plus (${int(rows.length - shown.length)} restants)</button></div>` : ''}
+    </div>`;
+}
+
+function kpi(color, icon, label, value, hint = '', valueClass = '', small = false) {
+  return `<div class="kpi"><div class="kpi-ic ${color}"><i class="fa-solid ${icon}"></i></div><div style="min-width:0">
+    <p class="k-label">${label}</p><p class="k-value ${small ? 'sm' : ''} ${valueClass}" ${small ? `title="${value}"` : ''}>${value}</p>${hint ? `<p class="k-hint">${hint}</p>` : ''}</div></div>`;
+}
+
+const depotDetail = (p) => DEPOTS.map((d) => `<span class="dep">${d.label} ${p.stockByDepot[d.key] || 0}</span>`).join(' ');
+
+function rotationCell(m) {
+  const r = ROT[m.status] || ROT.none;
+  const value = m.rotation === null ? '' : ` ${m.rotation.toFixed(2).replace('.', ',')}`;
+  const cover = m.coverageDays !== null ? `<div class="psub">${int(m.coverageDays)} j de stock</div>` : (m.stock > 0 ? '<div class="psub">aucune vente</div>' : '');
+  return `<span class="badge ${r.badge}">${r.label}${value}</span>${cover}`;
+}
+
+function catalogRow(p, isSel, locked) {
+  const m = lineMetrics(p, salesOf(p.ref), 0);
+  return `<tr class="${isSel ? 'sel' : ''}">
+    <td class="ctr"><input type="checkbox" class="chk" data-action="toggle" data-ref="${esc(p.ref)}" ${isSel ? 'checked' : ''} ${locked ? 'disabled' : ''} aria-label="Sélectionner ${esc(p.name)}"></td>
+    <td><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.supplier ? ` · ${esc(p.supplier)}` : ''}</div></td>
+    <td>${p.family ? `<span class="chip">${esc(p.family)}</span>` : ''}</td>
+    <td class="num">${money(p.priceTtc)}</td>
+    <td><div><b>${int(p.stock)} u.</b> ${m.status === 'rupture' ? '<span class="badge red"><i class="fa-solid fa-triangle-exclamation"></i> Risque</span>' : ''}</div><div class="psub" title="Stock par dépôt">${depotDetail(p)}</div></td>
+    <td>${rotationCell(m)}</td>
+    <td class="num"><b style="color:#4f46e5">${int(m.sales3m)}</b></td>
+    <td class="num ${m.marginPct === null ? 'muted' : 'ok-t'}">${m.marginPct === null ? 'coût inconnu' : pct(m.marginPct)}</td>
+  </tr>`;
+}
+
+function toggleProduct(ref) {
+  const c = getActive();
+  if (!c || promotionsCreated(c)) return;
+  const items = state.draftItems || (state.draftItems = []);
+  const idx = items.findIndex((i) => i.ref === ref);
+  if (idx >= 0) items.splice(idx, 1);
+  else {
+    const p = state.productsByRef.get(ref);
+    items.push({ ref, productId: '', name: p?.name || ref, remisePct: 0 });
+  }
+  setDirty(true);
+  renderProducts();
+}
+
+// ── Étape 3 : remises, marge et promotions ──────────────────────────────
+function renderDecision() {
+  const c = getActive();
+  if (!c) { $('#tab-decision').innerHTML = needActive('decision'); return; }
+  const locked = promotionsCreated(c);
+  const head = stepHead(3, 'Remises, simulation de marge &amp; promotions', 'Ajustez la remise de chaque produit, vérifiez la marge puis créez les promotions dans Sage et PrestaShop.',
+    `<button class="btn soft" data-action="export-decision"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
+     <button class="btn primary" data-action="tab" data-tab="creation">Étape suivante : création IA <i class="fa-solid fa-arrow-right"></i></button>`);
+  const dataHtml = dataStateHtml();
+  if (dataHtml) { $('#tab-decision').innerHTML = head + dataHtml; return; }
+
+  const lines = draftLines();
+  const known = lines.filter((l) => l.m);
+  const totals = campaignTotals(known.map((l) => l.m));
+  const missing = lines.filter((l) => !l.m);
+  const noRemise = known.filter((l) => !(l.item.remisePct > 0)).length;
+
+  $('#tab-decision').innerHTML = `${head}
+    <div class="kpis">
+      ${kpi('indigo', 'fa-sack-dollar', 'CA prévisionnel TTC', money(totals.potentialTtc), 'Si le stock sélectionné est écoulé au prix remisé')}
+      ${kpi('emerald', 'fa-coins', 'Marge nette prévue (HT)', money(totals.potentialMarginHt), totals.missingCost ? `${totals.missingCost} produit(s) sans coût exclus` : 'Prix remisé HT − coût (CMUP)', 'ok-t')}
+      ${kpi('purple', 'fa-percent', 'Taux de marge moyen', pct(totals.avgDiscountedMarginPct), 'Pondéré par le CA HT prévu')}
+      ${kpi('red', 'fa-triangle-exclamation', `Marges < ${MARGIN_ALERT_PCT} %`, int(totals.alerts), 'Produits à revoir', totals.alerts ? 'bad-t' : '')}
+    </div>
+    ${missing.length ? `<div class="notice warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">${missing.length} référence(s) introuvable(s) dans Sage : ${missing.map((l) => esc(l.item.ref)).join(', ')}.</div></div>` : ''}
+    ${!lines.length ? `<div class="notice warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">Aucun produit sélectionné. Retournez à l’étape 2 pour cocher des produits.</div><button class="btn sm light" data-action="tab" data-tab="products">Étape 2</button></div>` : ''}
+    <div class="card">
+      <div class="tbl-head">
+        <h3>Tableau de décision tarifaire &amp; remises</h3>
+        <div class="actions">
+          ${locked ? '<span class="badge emerald"><i class="fa-solid fa-lock"></i> Figé : promotions créées</span>' : `
+          <label class="small muted" for="globalRemise">Remise globale</label>
+          <input id="globalRemise" type="number" class="remise-in" min="0" max="90" step="1" placeholder="%">
+          <button class="btn light sm" data-action="apply-global">Appliquer à tous</button>`}
+          <span class="small muted">${lines.length} produit(s) en analyse</span>
+        </div>
+      </div>
+      <div class="table-wrap"><table class="tbl"><thead><tr>
+        <th>Produit</th><th class="num">Prix actuel TTC</th><th>Stock</th><th class="num">Ventes 3 m</th><th>Rotation</th><th class="num">Marge init.</th>
+        <th class="num">Remise</th><th class="num">Prix remisé TTC</th><th class="num">Marge remisée</th><th class="num">Action</th>
+      </tr></thead><tbody>
+        ${lines.map((l) => decisionRow(l, locked)).join('') || '<tr><td colspan="10" class="empty">Aucun produit.</td></tr>'}
+      </tbody>
+      ${known.length ? `<tfoot><tr><td>Total</td><td></td><td>${int(known.reduce((a, l) => a + l.m.stock, 0))} u.</td><td class="num">${int(known.reduce((a, l) => a + l.m.sales3m, 0))}</td><td></td><td></td><td></td>
+        <td class="num">${money(totals.potentialTtc)}</td><td class="num">${pct(totals.avgDiscountedMarginPct)}</td><td></td></tr></tfoot>` : ''}
+      </table></div>
+    </div>
+    <p class="small muted">Rotation = ventes des 3 derniers mois ÷ stock (Normandie + Magenta + Expo MA)${state.salesInfo ? `, ventes du ${frDate(state.salesInfo.from)} au ${frDate(state.salesInfo.to)}` : ''}. Prix remisé arrondi au franc. Marge calculée sur le prix HT (TGC déduite) et le CMUP.</p>
+    ${renderPromotionsPanel(c, noRemise)}`;
+}
+
+function decisionRow({ item, product: p, m }, locked) {
+  if (!p) {
+    return `<tr><td><div class="pname">${esc(item.name || item.ref)}</div><div class="psub">${esc(item.ref)} · introuvable dans Sage</div></td><td colspan="8"></td>
+      <td class="num">${locked ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>`}</td></tr>`;
+  }
+  const alert = m.marginAlert && item.remisePct > 0;
+  return `<tr>
+    <td><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.taxKnown ? ` · TGC ${int(p.taxRate)} %` : ' · <span class="bad-t">TGC inconnue</span>'}</div></td>
+    <td class="num">${money(p.priceTtc)}</td>
+    <td><b>${int(p.stock)} u.</b><div class="psub">${depotDetail(p)}</div></td>
+    <td class="num">${int(m.sales3m)}</td>
+    <td>${rotationCell(m)}</td>
+    <td class="num">${m.marginPct === null ? '<span class="muted">—</span>' : pct(m.marginPct)}</td>
+    <td class="num">${locked ? `<b>${pct(item.remisePct, 0)}</b>` : `<input type="number" class="remise-in" min="0" max="90" step="1" value="${item.remisePct || 0}" data-input="remise" data-ref="${esc(item.ref)}" aria-label="Remise ${esc(p.name)} en pourcentage">`}</td>
+    <td class="num price-new">${money(m.discountedTtc)}</td>
+    <td class="num ${m.discountedMarginPct === null ? 'muted' : alert ? 'bad-t' : 'ok-t'}">${alert ? '<i class="fa-solid fa-triangle-exclamation"></i> ' : ''}${pct(m.discountedMarginPct)}
+      <div class="psub">${m.unitMarginHt === null ? 'coût inconnu' : `${money(m.unitMarginHt)} / u. HT`}</div></td>
+    <td class="num">${locked ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer ${esc(p.name)}"><i class="fa-solid fa-trash"></i></button>`}</td>
+  </tr>`;
+}
+
+function renderPromotionsPanel(c, noRemise) {
+  const promos = c.promotions || [];
+  const failed = promos.filter((p) => !p.created);
+  const created = promos.filter((p) => p.created);
+  const groups = new Map();
+  (state.draftItems || []).forEach((i) => { if (i.remisePct > 0) groups.set(i.remisePct, (groups.get(i.remisePct) || 0) + 1); });
+  const canApply = !state.dirty && groups.size > 0 && (created.length === 0 || failed.length > 0);
+  const list = promos.length ? `<div class="promo-list">${promos.map((p) => `
+    <div class="promo-row"><span class="pct">−${String(p.remisePct).replace('.', ',')} %</span>
+      <div class="grow"><b>${esc(p.intitule)}</b><div class="psub">${p.refs.length} référence(s)${p.promoId ? ` · promotion Sage n° ${p.promoId}` : ''} · ${new Date(p.at).toLocaleString('fr-FR')}</div>
+      ${p.blockedRefs?.length ? `<div class="psub bad-t">Déjà en promotion sur la période : ${p.blockedRefs.map(esc).join(', ')}</div>` : ''}
+      ${p.droppedRefs?.length ? `<div class="psub">Ignorées (hors Sage) : ${p.droppedRefs.map(esc).join(', ')}</div>` : ''}
+      ${!p.created ? `<div class="psub bad-t">${esc(p.message)}</div>` : ''}</div>
+      <span class="badge ${p.created ? 'emerald' : 'red'}"><i class="fa-solid ${p.created ? 'fa-check' : 'fa-xmark'}"></i> Sage</span>
+      <span class="badge ${p.prestaOk ? 'emerald' : p.created ? 'amber' : 'slate'}"><i class="fa-solid fa-globe"></i> PrestaShop ${p.prestaOk ? 'OK' : p.created ? 'à vérifier' : '—'}</span>
+    </div>`).join('')}</div>` : '';
+  return `<div class="card pad">
+    <div class="tbl-head" style="padding:0 0 14px;border:0">
+      <div><h3><i class="fa-solid fa-tags" style="color:#4f46e5"></i> Promotions Sage &amp; PrestaShop</h3>
+      <p class="small muted">Une promotion Sage est créée par taux de remise, du ${frDate(c.startDate)} au ${frDate(c.endDate)}, puis répercutée en prix spécifiques sur le site.</p></div>
+      <button class="btn success" data-action="apply-promos" ${canApply ? '' : 'disabled'}><i class="fa-solid fa-rocket"></i> ${failed.length && created.length ? 'Relancer les promotions en échec' : 'Créer les promotions dans Sage et PrestaShop'}</button>
+    </div>
+    ${state.dirty ? '<div class="notice warn"><i class="fa-solid fa-floppy-disk"></i><div class="grow">Enregistrez la campagne avant de créer les promotions.</div></div>' : ''}
+    ${!promos.length && groups.size ? `<p class="small muted">${groups.size} promotion(s) à créer : ${[...groups.entries()].sort((a, b) => a[0] - b[0]).map(([r, n]) => `−${r} % (${n} produit${n > 1 ? 's' : ''})`).join(' · ')}${noRemise ? ` · ${noRemise} produit(s) sans remise ne seront pas mis en promotion` : ''}.</p>` : ''}
+    ${!groups.size && !promos.length ? '<p class="small muted">Saisissez au moins une remise pour préparer les promotions.</p>' : ''}
+    ${list}
+  </div>`;
+}
+
+async function applyPromotions() {
+  const c = getActive();
+  if (!c || state.dirty) return;
+  let plan;
+  try {
+    ({ json: plan } = await api(`/api/campaigns/${encodeURIComponent(c.id)}/promotions/plan`));
+  } catch (e) { notify('error', esc(e.message)); return; }
+  if (!plan.toCreate?.length) { notify('info', 'Aucune nouvelle promotion à créer.'); return; }
+  const lines = draftLines();
+  const alerts = lines.filter((l) => l.m?.marginAlert && l.item.remisePct > 0).length;
+  const body = `
+    <p class="muted" style="margin-bottom:12px">Les promotions suivantes vont être <b>créées réellement dans Sage</b>, puis appliquées en prix spécifiques sur <b>PrestaShop</b>. Elles seront actives en caisse et sur le site pendant la période.</p>
+    <div class="promo-list">${plan.toCreate.map((p) => `<div class="promo-row"><span class="pct">−${String(p.remisePct).replace('.', ',')} %</span>
+      <div class="grow"><b>${esc(p.intitule)}</b><div class="psub">${p.refs.length} référence(s) · du ${frDate(p.dateDebut)} au ${frDate(p.dateFin)}</div></div></div>`).join('')}</div>
+    ${alerts ? `<div class="notice warn" style="margin-top:12px"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">${alerts} produit(s) ont une marge remisée inférieure à ${MARGIN_ALERT_PCT} %.</div></div>` : ''}`;
+  const ok = await confirmModal('Créer les promotions ?', body, 'Créer les promotions');
+  if (!ok) return;
+  const btn = document.querySelector('[data-action="apply-promos"]');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Création en cours (Sage puis PrestaShop)…'; }
+  try {
+    const { status, json } = await api(`/api/campaigns/${encodeURIComponent(c.id)}/promotions/apply`, { method: 'POST', body: { baseUpdatedAt: c.updatedAt }, timeoutMs: 16 * 60_000 });
+    if (json.campaign) { replaceCampaign(json.campaign); resetDraft(); }
+    notify(status === 200 ? 'ok' : 'warn', esc(json.message || (status === 200 ? 'Promotions créées.' : 'Création partielle : voir le détail.')), { sticky: status !== 200 });
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', esc(e.message), { sticky: true });
+  }
+  render();
+}
+
+function confirmModal(title, bodyHtml, okLabel) {
+  return new Promise((resolve) => {
+    const dlg = $('#confirmModal');
+    $('#cfTitle').textContent = title;
+    $('#cfBody').innerHTML = bodyHtml;
+    $('#cfOk').textContent = okLabel;
+    const done = (v) => { dlg.close(); resolve(v); };
+    $('#cfOk').onclick = () => done(true);
+    dlg.querySelector('[data-close]').onclick = () => done(false);
+    dlg.oncancel = () => resolve(false);
+    dlg.showModal();
+  });
+}
+
+// ── Étapes 4 et 5 (à venir) ─────────────────────────────────────────────
+function renderCreation() {
+  $('#tab-creation').innerHTML = `${stepHead(4, 'Studio de création IA', 'Textes et visuels de la campagne générés par Claude à partir des remises validées.')}
+    <div class="card soon-card"><div class="big-ic"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+      <h3>Bientôt disponible</h3><p class="muted">Cette étape est conçue et sera développée après validation des étapes 1 à 3.</p>
+      <div class="soon-list">
+        <div><i class="fa-solid fa-photo-film"></i> Exemples de visuels à fournir pour guider le style (mise en page, couleurs, typographie, prix)</div>
+        <div><i class="fa-solid fa-pen-nib"></i> Concept, accroche et textes par canal (Instagram/Facebook, story, bannière site, affiche, newsletter)</div>
+        <div><i class="fa-solid fa-image"></i> Visuels montés avec les vraies photos produits et la charte House Store</div>
+        <div><i class="fa-solid fa-shield-halved"></i> Prix toujours repris du tableau validé, contrôle automatique avant publication</div>
+      </div></div>`;
+}
+function renderPublish() {
+  $('#tab-publish').innerHTML = `${stepHead(5, 'Diffusion multicanale &amp; reporting', 'Publication planifiée sur les canaux, puis suivi des ventes de la campagne.')}
+    <div class="card soon-card"><div class="big-ic" style="background:#ecfdf5;color:#059669"><i class="fa-solid fa-rocket"></i></div>
+      <h3>Bientôt disponible</h3><p class="muted">Les promotions Sage et PrestaShop sont déjà créées à l’étape 3.</p>
+      <div class="soon-list">
+        <div><i class="fa-brands fa-instagram"></i> Programmation des publications (Metricool / Postiz) selon le planning de la campagne</div>
+        <div><i class="fa-solid fa-print"></i> Étiquettes promo magasin (prix barré / prix remisé)</div>
+        <div><i class="fa-solid fa-chart-column"></i> Reporting : ventes et marge pendant la campagne comparées à la période précédente</div>
+      </div></div>`;
+}
+
+// ── Exports CSV ─────────────────────────────────────────────────────────
+function downloadCsv(filename, header, rows) {
+  const cell = (v) => { const s = String(v ?? ''); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const csv = [header, ...rows].map((r) => r.map(cell).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff) + csv], { type: 'text/csv;charset=utf-8' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const slug = (s) => String(s || 'campagne').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+const num2 = (v) => (Number.isFinite(v) ? v.toFixed(2).replace('.', ',') : '');
+
+function exportDecision() {
+  const c = getActive();
+  const rows = draftLines().filter((l) => l.m).map(({ item, product: p, m }) => [
+    p.ref, p.name, p.family, p.priceTtc, p.stock, ...DEPOTS.map((d) => p.stockByDepot[d.key] || 0), m.sales3m, num2(m.rotation), m.coverageDays ?? '',
+    num2(m.marginPct), item.remisePct, m.discountedTtc, num2(m.discountedMarginPct), m.unitMarginHt === null ? '' : Math.round(m.unitMarginHt),
+  ]);
+  downloadCsv(`decision-${slug(c?.name)}.csv`,
+    ['Référence', 'Désignation', 'Famille', 'Prix TTC', 'Stock total', ...DEPOTS.map((d) => `Stock ${d.label}`), 'Ventes 3 mois', 'Rotation', 'Couverture (j)', 'Marge %', 'Remise %', 'Prix remisé TTC', 'Marge remisée %', 'Marge / u HT'], rows);
+}
+function exportCatalog() {
+  const rows = (state.products || []).filter((p) => p.stock > 0).map((p) => {
+    const m = lineMetrics(p, salesOf(p.ref), 0);
+    return [p.ref, p.name, p.family, p.supplier, p.priceTtc, p.stock, ...DEPOTS.map((d) => p.stockByDepot[d.key] || 0), m.sales3m, num2(m.rotation), ROT[m.status]?.label, num2(m.marginPct)];
+  });
+  downloadCsv('catalogue-campagnes.csv', ['Référence', 'Désignation', 'Famille', 'Fournisseur', 'Prix TTC', 'Stock total', ...DEPOTS.map((d) => `Stock ${d.label}`), 'Ventes 3 mois', 'Rotation', 'Statut', 'Marge %'], rows);
+}
+
+// ── Événements ───────────────────────────────────────────────────────────
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-action]');
+  if (!el) return;
+  const { action } = el.dataset;
+  if (action === 'tab') switchTab(el.dataset.tab);
+  else if (action === 'cal-view') { state.calView = el.dataset.view; store.set(VIEW_KEY, state.calView); renderPlanner(); }
+  else if (action === 'cal-today') { state.calRef = new Date(); renderPlanner(); }
+  else if (action === 'cal-move') {
+    const d = new Date(state.calRef); const dir = Number(el.dataset.dir);
+    if (el.dataset.unit === 'month') d.setMonth(d.getMonth() + dir, 1);
+    else if (el.dataset.unit === 'week') d.setDate(d.getDate() + 7 * dir);
+    else d.setFullYear(d.getFullYear() + dir);
+    state.calRef = d; renderPlanner();
+  }
+  else if (action === 'new-period') openPeriodModal('create');
+  else if (action === 'edit-period') openPeriodModal('edit');
+  else if (action === 'select') selectCampaign(el.dataset.id, el.dataset.next || '');
+  else if (action === 'delete') deleteCampaign(el.dataset.id);
+  else if (action === 'toggle') toggleProduct(el.dataset.ref);
+  else if (action === 'more') { state.catalog.limit += 150; renderProducts(); }
+  else if (action === 'remove') {
+    state.draftItems = (state.draftItems || []).filter((i) => i.ref !== el.dataset.ref);
+    setDirty(true); renderDecision();
+  }
+  else if (action === 'apply-global') {
+    const v = Number($('#globalRemise')?.value);
+    if ($('#globalRemise')?.value === '' || !Number.isFinite(v) || v < 0 || v > 90) { notify('warn', 'Saisissez une remise globale entre 0 et 90 %.'); return; }
+    (state.draftItems || []).forEach((i) => { i.remisePct = Math.round(v); });
+    setDirty(true); renderDecision();
+  }
+  else if (action === 'apply-promos') applyPromotions();
+  else if (action === 'export-decision') exportDecision();
+  else if (action === 'export-catalog') exportCatalog();
+  else if (action === 'reload-data') loadData();
+  else if (action === 'reload-campaign' && state.pendingServerCopy) {
+    replaceCampaign(state.pendingServerCopy); state.pendingServerCopy = null; resetDraft(); el.closest('.notice')?.remove(); render();
+  }
+  else if (action === 'outlook-sync') syncOutlook();
+});
+
+let searchTimer = null;
+document.addEventListener('input', (ev) => {
+  const el = ev.target.closest('[data-input="catalog-q"]');
+  if (!el) return;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.catalog.q = el.value; state.catalog.limit = 150; renderProducts();
+    const input = document.querySelector('[data-input="catalog-q"]');
+    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  }, 250);
+});
+document.addEventListener('change', (ev) => {
+  const el = ev.target.closest('[data-input]');
+  if (!el) return;
+  const kind = el.dataset.input;
+  if (kind === 'catalog-family') { state.catalog.family = el.value; state.catalog.limit = 150; renderProducts(); }
+  else if (kind === 'catalog-filter') { state.catalog.filter = el.value; state.catalog.limit = 150; renderProducts(); }
+  else if (kind === 'remise') {
+    const item = (state.draftItems || []).find((i) => i.ref === el.dataset.ref);
+    if (!item) return;
+    const v = Number(el.value);
+    item.remisePct = Number.isFinite(v) ? Math.min(90, Math.max(0, Math.round(v))) : 0;
+    setDirty(true);
+    renderDecision();
+    document.querySelector(`[data-input="remise"][data-ref="${CSS.escape(item.ref)}"]`)?.focus();
+  }
+});
+
+$('#saveBtn').addEventListener('click', saveDraft);
+$('#discardBtn').addEventListener('click', () => { resetDraft(); render(); });
+document.querySelectorAll('#periodModal [data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
+window.addEventListener('beforeunload', (ev) => { if (state.dirty) { ev.preventDefault(); ev.returnValue = ''; } });
+
+async function syncOutlook() {
+  if (state.outlook?.running) return;
+  state.outlook = { ...state.outlook, running: true }; renderSession();
+  try {
+    const { json } = await api('/api/campaigns/outlook/sync', { method: 'POST', timeoutMs: 180_000 });
+    const s = json.summary || {};
+    notify('ok', `Synchronisation Outlook terminée : ${s.imported || 0} importée(s), ${s.pulled || 0} mise(s) à jour depuis Outlook, ${(s.pushedNew || 0) + (s.pushedUpdates || 0)} envoyée(s).`);
+    if (!state.dirty) { await loadCampaigns(); render(); }
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', `Synchronisation Outlook : ${esc(e.message)}`);
+  }
+  loadOutlook();
+}
+
+init();

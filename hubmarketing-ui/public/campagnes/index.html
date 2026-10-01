@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Campagnes marketing · House Store</title>
+  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/campagnes/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-in">
+      <div class="brand">
+        <div class="brand-ic"><i class="fa-solid fa-chart-line" aria-hidden="true"></i></div>
+        <div>
+          <h1>House Store · Campagnes marketing</h1>
+          <p>Période → Produits → Remises → Création → Diffusion</p>
+        </div>
+      </div>
+      <nav class="steps" id="steps" aria-label="Étapes de la campagne">
+        <button class="step-tab active" data-tab="planner"><span class="n">1</span> Période &amp; calendrier</button>
+        <button class="step-tab" data-tab="products"><span class="n">2</span> Produits</button>
+        <button class="step-tab" data-tab="decision"><span class="n">3</span> Remises &amp; promotions</button>
+        <button class="step-tab" data-tab="creation"><span class="n">4</span> Création IA <span class="soon">bientôt</span></button>
+        <button class="step-tab" data-tab="publish"><span class="n">5</span> Diffusion &amp; reporting <span class="soon">bientôt</span></button>
+      </nav>
+      <div class="session" id="session"></div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div id="notices"></div>
+
+    <section id="login" class="card login-card" hidden>
+      <h2>Connexion</h2>
+      <p class="muted">Identifiez-vous avec votre compte Windows House Store.</p>
+      <form id="loginForm" class="modal-in" style="padding:0">
+        <div><label class="lbl" for="lgUser">Identifiant</label><input id="lgUser" class="field" name="username" autocomplete="username" required></div>
+        <div><label class="lbl" for="lgPass">Mot de passe</label><input id="lgPass" class="field" name="password" type="password" autocomplete="current-password"></div>
+        <div class="field-error" id="loginError" role="alert"></div>
+        <button type="submit" class="btn primary">Se connecter</button>
+      </form>
+    </section>
+
+    <section id="tab-planner" class="tab" hidden></section>
+    <section id="tab-products" class="tab" hidden></section>
+    <section id="tab-decision" class="tab" hidden></section>
+    <section id="tab-creation" class="tab" hidden></section>
+    <section id="tab-publish" class="tab" hidden></section>
+
+    <div id="savebar" class="savebar" hidden>
+      <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+      <div class="grow" id="savebarText">Modifications non enregistrées</div>
+      <button class="btn soft sm" id="discardBtn">Annuler</button>
+      <button class="btn primary sm" id="saveBtn">Enregistrer</button>
+    </div>
+  </main>
+
+  <dialog id="periodModal" class="modal">
+    <form class="modal-in" id="periodForm" novalidate>
+      <h3 id="periodTitle">Définir une nouvelle période de campagne</h3>
+      <div><label class="lbl" for="pmName">Nom de la campagne</label><input id="pmName" class="field" maxlength="160" placeholder="Soldes d'hiver 2027" required></div>
+      <div class="two">
+        <div><label class="lbl" for="pmStart">Date de début</label><input id="pmStart" class="field" type="date" required></div>
+        <div><label class="lbl" for="pmEnd">Date de fin</label><input id="pmEnd" class="field" type="date" required></div>
+      </div>
+      <div><label class="lbl" for="pmNotes">Objectif</label><input id="pmNotes" class="field" maxlength="2000" placeholder="Déstockage textile et nouveautés"></div>
+      <div id="pmStatusWrap"><label class="lbl" for="pmStatus">Statut</label>
+        <select id="pmStatus" class="field">
+          <option value="draft">Brouillon</option><option value="validated">Validée</option>
+          <option value="published">Publiée</option><option value="done">Terminée</option>
+        </select>
+      </div>
+      <div class="field-error" id="pmError" role="alert"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn soft" data-close>Annuler</button>
+        <button type="submit" class="btn primary" id="pmSubmit">Enregistrer et sélectionner</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirmModal" class="modal wide">
+    <div class="modal-in">
+      <h3 id="cfTitle"></h3>
+      <div id="cfBody"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn soft" data-close>Annuler</button>
+        <button type="button" class="btn primary" id="cfOk"></button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/campagnes/app.js"></script>
+</body>
+</html>
