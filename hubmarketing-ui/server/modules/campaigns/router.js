@@ -365,5 +365,14 @@ export function createCampaignsRouter({
     } catch (e) { res.status(500).json({ error: `Suppression impossible : ${e.message}` }); }
   });
 
+  // Pour le contrôle global de l'API : identifiant de la session Campagnes (compte House Insight) si elle
+  // est valide et que l'utilisateur a toujours accès à la page, sinon ''.
+  router.sessionUser = (req) => {
+    const s = verifySession(readCookie(req, SESSION_COOKIE), sessionSecret);
+    if (!s) return '';
+    const who = resolveAccess(accessStore.get(), s.u, { envAdmins });
+    return who?.permissions.has('view') ? who.username : '';
+  };
+
   return router;
 }
