@@ -18,13 +18,14 @@ h1, h2, h3, h4, p { margin: 0; }
 
 /* En-tête et parcours */
 .topbar { background: var(--i900); color: #fff; box-shadow: 0 4px 12px #0f172a33; position: sticky; top: 0; z-index: 40; }
-.topbar-in { max-width: 1280px; margin: 0 auto; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.topbar-in { max-width: 1280px; margin: 0 auto; padding: 12px 16px 10px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; }
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .brand-ic { background: var(--i700); color: var(--i200); padding: 9px 10px; border-radius: 12px; font-size: 18px; }
 .brand h1 { font-size: 17px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
 .brand p { font-size: 12px; color: var(--i300); }
-.steps { display: flex; gap: 4px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
-.steps::-webkit-scrollbar { display: none; }
+/* Onglets sur leur propre ligne, avec retour à la ligne : tous restent visibles quelle que soit la largeur. */
+.steps { order: 3; width: 100%; display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0; border-top: 1px solid #ffffff1a; padding-top: 8px; }
+.step-tab[data-tab="admin"] { margin-left: auto; background: #ffffff14; }
 .step-tab { display: flex; align-items: center; gap: 6px; padding: 8px 11px; border-radius: 10px; border: 0; background: transparent; color: var(--i200); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .step-tab:hover { background: var(--i800); color: #fff; }
 .step-tab.active { background: var(--i800); color: #fff; box-shadow: 0 1px 2px #0003; }
@@ -216,10 +217,6 @@ table.tbl { width: 100%; border-collapse: collapse; text-align: left; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 
-@media (max-width: 1180px) {
-  .topbar-in { flex-wrap: wrap; row-gap: 10px; }
-  .steps { order: 3; width: 100%; }
-}
 @media (max-width: 900px) {
   .session { align-items: flex-start; }
   .week-grid { grid-template-columns: 1fr; }
