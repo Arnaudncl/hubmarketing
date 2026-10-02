@@ -164,7 +164,7 @@ test('dossier ZIP : images nommées par désignation + Excel des prix et remises
 
   // Produits tout juste sélectionnés (pas encore enregistrés dans le tableau) : prix Sage actuel.
   const draft = { name: 'Brouillon', items: [{ ref: 'C', name: 'PLAID', remisePct: 25 }] };
-  const out2 = await buildCampaignZip(draft, { fetchImage: async () => null, fetchPrice: async (ref) => (ref === 'C' ? 4000 : null) });
+  const out2 = await buildCampaignZip(draft, { fetchImage: async () => null, fetchInfo: async (ref) => (ref === "C" ? { price: 4000, family: "" } : null) });
   const wb2 = new ExcelJS.Workbook();
   const zip2 = await JSZip.loadAsync(out2.buffer);
   await wb2.xlsx.load(await zip2.file('Campagne Brouillon/Produits - Brouillon.xlsx').async('nodebuffer'));

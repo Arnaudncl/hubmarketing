@@ -1,6 +1,7 @@
 // Dossier de campagne (une fois les remises validées, téléchargé par l'administrateur) : un ZIP contenant
 //   <Campagne>/Images/<désignation>.<ext>   photos produits (PrestaShop), nommées par la désignation
-//   <Campagne>/Produits - <Campagne>.xlsx    désignation, prix public TTC, remise, prix remisé
+//   <Campagne>/Produits - <Campagne>.xlsx    désignation, prix public TTC, remise, prix remisé (+ feuille « Canva »)
+//   <Campagne>/Canva - <Campagne>.csv        données pour la « Création groupée » de Canva (un visuel par ligne)
 // Prix : instantané du dernier enregistrement du tableau des remises ; à défaut (produits tout juste
 // sélectionnés), prix public TTC actuel de Sage fourni par fetchPrice.
 import JSZip from 'jszip';
@@ -9,6 +10,29 @@ import { Buffer } from 'node:buffer';
 
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
 const IMAGE_CONCURRENCY = 4;
+
+// 143920 -> « 143 920 F » (même présentation que sur les visuels).
+export const formatPriceF = (n) => (Number.isFinite(n) ? `${Math.round(n).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ')} F` : '');
+const sentenceCase = (v) => { const t = String(v || '').trim().toLowerCase(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ''; };
+const csvCell = (v) => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+
+// Ligne de données Canva (colonnes en majuscules, sans accent : faciles à relier aux champs du modèle).
+export function canvaRow(row, image) {
+  const promo = row.remisePct > 0 && Number.isFinite(row.discountedTtc) && row.discountedTtc < row.priceTtc;
+  return {
+    NOM: row.name,
+    SOUS_TITRE: sentenceCase(row.family),
+    PRIX: formatPriceF(promo ? row.discountedTtc : row.priceTtc),
+    ANCIEN_PRIX: promo ? formatPriceF(row.priceTtc) : '',
+    REMISE: promo ? `-${String(row.remisePct).replace('.', ',')} %` : '',
+    REFERENCE: row.ref,
+    IMAGE: image?.file || '', // nom de fichier attendu : y déposer l'image d'ambiance générée
+  };
+}
+export function canvaCsv(rows) {
+  const header = ['NOM', 'SOUS_TITRE', 'PRIX', 'ANCIEN_PRIX', 'REMISE', 'REFERENCE', 'IMAGE'];
+  return [header.join(','), ...rows.map((r) => header.map((h) => csvCell(r[h])).join(','))].join('\r\n');
+}
 
 // Nom de fichier Windows valide et lisible, sans doublon.
 export function safeFileName(name, used = new Set(), max = 100) {
@@ -25,14 +49,14 @@ export function safeFileName(name, used = new Set(), max = 100) {
   return candidate;
 }
 
-export function exportRows(campaign, currentPrices = {}) {
+export function exportRows(campaign, currentPrices = {}, families = {}) {
   return (campaign?.items || []).map((i) => {
     const s = i.snapshot || {};
     const fallback = Number(currentPrices[i.ref]);
     const price = Number.isFinite(s.priceTtc) ? s.priceTtc : (fallback > 0 ? fallback : null);
     const remise = Number(i.remisePct) || 0;
     const discounted = Number.isFinite(s.discountedTtc) ? s.discountedTtc : (price !== null ? Math.round(price * (1 - remise / 100)) : null);
-    return { ref: i.ref, name: i.name || i.ref, priceTtc: price, remisePct: remise, discountedTtc: discounted };
+    return { ref: i.ref, name: i.name || i.ref, family: families[i.ref] || '', priceTtc: price, remisePct: remise, discountedTtc: discounted };
   });
 }
 
@@ -45,11 +69,17 @@ async function mapLimit(list, limit, fn) {
 }
 
 // fetchImage(ref) -> { buffer, contentType } | null
-export async function buildCampaignZip(campaign, { fetchImage, fetchPrice = async () => null }) {
-  const missing = (campaign?.items || []).filter((i) => !Number.isFinite(i.snapshot?.priceTtc)).map((i) => i.ref);
+// fetchInfo(ref) -> { price, family } | null : prix Sage actuel (si non enregistré) et famille (sous-titre Canva).
+export async function buildCampaignZip(campaign, { fetchImage, fetchInfo = async () => null }) {
   const prices = {};
-  await mapLimit(missing, IMAGE_CONCURRENCY, async (ref) => { try { prices[ref] = await fetchPrice(ref); } catch { prices[ref] = null; } });
-  const rows = exportRows(campaign, prices);
+  const families = {};
+  await mapLimit((campaign?.items || []).map((i) => i.ref), IMAGE_CONCURRENCY, async (ref) => {
+    let info = null;
+    try { info = await fetchInfo(ref); } catch { info = null; }
+    prices[ref] = info?.price ?? null;
+    families[ref] = info?.family || '';
+  });
+  const rows = exportRows(campaign, prices, families);
   const folder = safeFileName(`Campagne ${campaign.name}`);
   const zip = new JSZip();
   const root = zip.folder(folder);
@@ -59,10 +89,10 @@ export async function buildCampaignZip(campaign, { fetchImage, fetchPrice = asyn
     let img = null;
     try { img = await fetchImage(row.ref); } catch { img = null; }
     const ext = img && EXT[String(img.contentType || '').split(';')[0].trim()];
-    if (!img?.buffer?.length || !ext) return '';
+    if (!img?.buffer?.length || !ext) return { file: '' };
     const file = `${safeFileName(row.name, used)}.${ext}`;
     images.file(file, img.buffer);
-    return file;
+    return { file };
   });
 
   const wb = new ExcelJS.Workbook();
@@ -82,14 +112,21 @@ export async function buildCampaignZip(campaign, { fetchImage, fetchPrice = asyn
     priceTtc: r.priceTtc,
     remise: r.remisePct / 100,
     discountedTtc: r.discountedTtc,
-    image: imageNames[i] ? `Images/${imageNames[i]}` : 'pas de photo sur le site',
+    image: imageNames[i].file ? `Images/${imageNames[i].file}` : 'pas de photo sur le site',
   }));
   ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF312E81' } };
   ws.autoFilter = { from: 'A1', to: 'F1' };
-  const xlsx = Buffer.from(await wb.xlsx.writeBuffer());
-  root.file(`${safeFileName(`Produits - ${campaign.name}`)}.xlsx`, xlsx);
+  // Feuille « Canva » = même contenu que le CSV, pour relire/corriger avant l'import.
+  const canva = rows.map((r, i) => canvaRow(r, imageNames[i]));
+  const wc = wb.addWorksheet('Canva', { views: [{ state: 'frozen', ySplit: 1 }] });
+  wc.columns = Object.keys(canvaRow({})).map((k) => ({ header: k, key: k, width: k === 'NOM' || k === 'IMAGE' ? 40 : 18 }));
+  canva.forEach((r) => wc.addRow(r));
+  wc.getRow(1).font = { bold: true };
+  const xlsxFinal = Buffer.from(await wb.xlsx.writeBuffer());
+  root.file(`${safeFileName(`Produits - ${campaign.name}`)}.xlsx`, xlsxFinal);
+  root.file(`${safeFileName(`Canva - ${campaign.name}`)}.csv`, canvaCsv(canva));
 
   const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  return { buffer, fileName: `${folder}.zip`, products: rows.length, images: imageNames.filter(Boolean).length };
+  return { buffer, fileName: `${folder}.zip`, products: rows.length, images: imageNames.filter((x) => x.file).length };
 }
