@@ -21,6 +21,7 @@ import {
 } from './access.js';
 import { buildDashboard } from './dashboard.js';
 import { createVisualStore, VISUAL_MAX_BYTES } from './visuals.js';
+import { buildCampaignZip } from './export.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
 const SESSION_COOKIE = 'hi_campaigns';
@@ -54,6 +55,8 @@ export function createCampaignsRouter({
   salesDateColumn,
   salesFilterSql,
   createPromotionsBatch = null,
+  // API locale (photos PrestaShop pour le dossier ZIP), appelée depuis le serveur lui-même.
+  internalApiBase = `http://127.0.0.1:${process.env.PORT || 4000}`,
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
@@ -403,6 +406,31 @@ export function createCampaignsRouter({
     // Chemin construit par le serveur (jamais par le client) : le dossier de données peut s'appeler
     // « .offline-cache », que sendFile refuserait par défaut.
     res.sendFile(file.path, { dotfiles: 'allow' });
+  });
+
+  // ── Dossier de campagne (ZIP : photos + Excel), réservé à l'administrateur ──
+  const fetchProductImage = async (ref) => {
+    const r1 = await fetch(`${internalApiBase}/api/prestashop/url-by-reference?ref=${encodeURIComponent(ref)}`, { signal: AbortSignal.timeout(20_000) });
+    if (!r1.ok) return null;
+    const id = Number((await r1.json().catch(() => ({})))?.productId || 0);
+    if (!id) return null;
+    const r2 = await fetch(`${internalApiBase}/api/prestashop/product-cover/${id}`, { signal: AbortSignal.timeout(30_000) });
+    if (!r2.ok) return null;
+    return { buffer: Buffer.from(await r2.arrayBuffer()), contentType: r2.headers.get('content-type') || '' };
+  };
+  router.get('/:id/export.zip', need('admin', 'Le dossier de campagne est réservé à l’administrateur.'), async (req, res) => {
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    if (!(campaign.items || []).length) return res.status(400).json({ error: 'Aucun produit dans cette campagne.' });
+    try {
+      const zip = await buildCampaignZip(campaign, { fetchImage: fetchProductImage });
+      log(req, 'Dossier ZIP téléchargé', campaign, `${zip.products} produit(s), ${zip.images} photo(s)`);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="campagne.zip"; filename*=UTF-8''${encodeURIComponent(zip.fileName)}`);
+      res.send(zip.buffer);
+    } catch (e) {
+      res.status(500).json({ error: `Création du dossier impossible : ${e.message}` });
+    }
   });
 
   router.delete('/:id', need('planning.edit', 'Vous n’avez pas le droit de supprimer une campagne.'), (req, res) => {

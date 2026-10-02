@@ -80,6 +80,8 @@ test('API : compte gérant House Insight connecté, sans droit de créer les pro
     // Étape 5 réservée : un gérant ne peut pas déposer de visuel, mais peut les lister.
     assert.equal((await call(`/${c.campaign.id}/visuals`, { method: 'POST', cookie, body: {} })).status, 403);
     assert.equal((await call(`/${c.campaign.id}/visuals`, { cookie })).status, 200);
+    // Dossier ZIP : administrateur uniquement.
+    assert.equal((await call(`/${c.campaign.id}/export.zip`, { cookie })).status, 403);
     for (let i = 0; i < 5; i++) await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: 'mauvais' } });
     assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: secretPwd } })).status, 429);
     assert.equal((await call('/me', { cookie: `${cookie}x` })).status, 401);
@@ -128,6 +130,37 @@ test('visuels : formats reconnus par signature, chemins protégés', async () =>
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('dossier ZIP : images nommées par désignation + Excel des prix et remises', async () => {
+  const { buildCampaignZip, safeFileName } = await import('./export.js');
+  const { default: JSZip } = await import('jszip');
+  const { default: ExcelJS } = await import('exceljs');
+  const used = new Set();
+  assert.equal(safeFileName('SALON D\'EXTERIEUR GIULIA 5P', used), 'SALON D\'EXTERIEUR GIULIA 5P');
+  assert.equal(safeFileName('SALON D\'EXTERIEUR GIULIA 5P', used), 'SALON D\'EXTERIEUR GIULIA 5P (2)');
+  assert.equal(safeFileName('PLAID 130/170 : "velours"?'), 'PLAID 130 170 velours');
+  const campaign = {
+    name: 'Outdoor promo', items: [
+      { ref: 'A', name: 'SALON GIULIA', remisePct: 20, snapshot: { priceTtc: 179900, discountedTtc: 143920 } },
+      { ref: 'B', name: 'HOUSSE COUETTE', remisePct: 0, snapshot: { priceTtc: 7500, discountedTtc: 7500 } },
+    ],
+  };
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const out = await buildCampaignZip(campaign, { fetchImage: async (ref) => (ref === 'A' ? { buffer: jpeg, contentType: 'image/jpeg' } : null) });
+  assert.equal(out.fileName, 'Campagne Outdoor promo.zip');
+  assert.equal(out.images, 1);
+  const zip = await JSZip.loadAsync(out.buffer);
+  const names = Object.keys(zip.files);
+  assert.ok(names.includes('Campagne Outdoor promo/Images/SALON GIULIA.jpg'));
+  const xlsxName = names.find((n) => n.endsWith('.xlsx'));
+  assert.equal(xlsxName, 'Campagne Outdoor promo/Produits - Outdoor promo.xlsx');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(await zip.file(xlsxName).async('nodebuffer'));
+  const ws = wb.getWorksheet('Produits');
+  assert.deepEqual(ws.getRow(1).values.slice(1), ['Référence', 'Désignation', 'Prix public TTC', 'Remise', 'Prix remisé TTC', 'Image']);
+  assert.deepEqual(ws.getRow(2).values.slice(1), ['A', 'SALON GIULIA', 179900, 0.2, 143920, 'Images/SALON GIULIA.jpg']);
+  assert.equal(ws.getRow(3).getCell(6).value, 'pas de photo sur le site');
 });
 
 test('sessions House Insight : signature et expiration', () => {
