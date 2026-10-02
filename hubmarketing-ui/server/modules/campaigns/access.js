@@ -1,0 +1,117 @@
+// Droits d'accès à la page Campagnes et journal d'activité.
+// - Rôles = ensembles de permissions, modifiables par l'administrateur (fichier access.json).
+// - Utilisateurs = comptes Windows (nom court, ex. "amat.arnaud") rattachés à un rôle.
+// - CAMPAIGNS_ADMINS (server.env) : comptes toujours administrateurs (évite de se retrouver bloqué).
+// - Le serveur lui-même (loopback / IP de service) est administrateur.
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+
+export const PERMISSIONS = [
+  { key: 'view', label: 'Voir les campagnes' },
+  { key: 'planning.edit', label: 'Étape 1 · créer, modifier, supprimer des campagnes' },
+  { key: 'products.edit', label: 'Étape 2 · sélectionner les produits' },
+  { key: 'discounts.edit', label: 'Étape 3 · saisir les remises' },
+  { key: 'promotions.apply', label: 'Étape 3 · créer les promotions Sage et PrestaShop' },
+  { key: 'creation.ai', label: 'Étape 4 · création IA' },
+  { key: 'publish', label: 'Étape 5 · diffusion et reporting' },
+  { key: 'outlook.sync', label: 'Lancer la synchronisation Outlook' },
+  { key: 'admin', label: 'Administration (droits, tableau de bord)' },
+];
+const PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
+
+export const DEFAULT_ROLES = {
+  admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
+  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync'] },
+  lecture: { label: 'Lecture seule', permissions: ['view'] },
+};
+
+const ACTIVITY_MAX = 2000;
+const str = (v, max = 80) => String(v ?? '').trim().slice(0, max);
+// "HOUSE\amat.arnaud" ou "amat.arnaud@house-store.com" -> "amat.arnaud"
+export const normalizeUser = (v) => str(v, 120).toLowerCase().replace(/\//g, '\\').split('\\').pop().split('@')[0];
+
+export function sanitizeAccess(raw) {
+  const roles = {};
+  const srcRoles = raw?.roles && typeof raw.roles === 'object' ? raw.roles : {};
+  for (const [id, r] of Object.entries(srcRoles)) {
+    const key = str(id, 30).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (!key) continue;
+    roles[key] = {
+      label: str(r?.label, 60) || key,
+      permissions: [...new Set((Array.isArray(r?.permissions) ? r.permissions : []).filter((p) => PERMISSION_KEYS.includes(p)))],
+    };
+  }
+  // Le rôle admin garde toujours toutes les permissions ; le rôle lecture existe toujours.
+  roles.admin = { label: roles.admin?.label || DEFAULT_ROLES.admin.label, permissions: [...PERMISSION_KEYS] };
+  if (!roles.lecture) roles.lecture = { ...DEFAULT_ROLES.lecture };
+  const seen = new Set();
+  const users = [];
+  for (const u of Array.isArray(raw?.users) ? raw.users : []) {
+    const username = normalizeUser(u?.username);
+    if (!username || seen.has(username)) continue;
+    seen.add(username);
+    const role = roles[str(u?.role, 30)] ? str(u.role, 30) : 'lecture';
+    users.push({ username, displayName: str(u?.displayName, 80), role, active: u?.active !== false });
+  }
+  return { roles, users };
+}
+
+export function resolveAccess(access, username, { serverLocal = false, envAdmins = [] } = {}) {
+  const all = new Set(PERMISSION_KEYS);
+  if (serverLocal) return { username: normalizeUser(username) || 'serveur', role: 'admin', roleLabel: 'Administrateur (poste serveur)', permissions: all };
+  const name = normalizeUser(username);
+  if (!name) return null;
+  if (envAdmins.map(normalizeUser).includes(name)) return { username: name, role: 'admin', roleLabel: 'Administrateur', permissions: all };
+  const user = (access.users || []).find((u) => u.username === name && u.active);
+  const role = user && access.roles[user.role];
+  if (!role) return null;
+  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, permissions: new Set(role.permissions) };
+}
+
+// Contrôle d'une modification des produits/remises selon les droits.
+export function checkItemsChange(before = [], after = [], permissions) {
+  const prev = new Map(before.map((i) => [i.ref, Number(i.remisePct) || 0]));
+  const next = new Map(after.map((i) => [i.ref, Number(i.remisePct) || 0]));
+  const refsChanged = prev.size !== next.size || [...next.keys()].some((r) => !prev.has(r));
+  const remiseChanged = [...next.entries()].some(([r, v]) => (prev.has(r) ? prev.get(r) !== v : v !== 0));
+  if (refsChanged && !permissions.has('products.edit')) return 'Vous n’avez pas le droit de modifier la sélection de produits.';
+  if (remiseChanged && !permissions.has('discounts.edit')) return 'Vous n’avez pas le droit de modifier les remises.';
+  return '';
+}
+
+export function createAccessStore({ dataDir }) {
+  const dir = path.join(dataDir, 'campaigns');
+  const accessFile = path.join(dir, 'access.json');
+  const activityFile = path.join(dir, 'activity.json');
+  const writeJson = (file, data) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmp, file);
+  };
+  const readJson = (file, fallback) => {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e?.code === 'ENOENT') return fallback; throw e; }
+  };
+  return {
+    get() {
+      const raw = readJson(accessFile, null);
+      return { ...sanitizeAccess(raw || { roles: DEFAULT_ROLES, users: [] }), updatedAt: raw?.updatedAt || null, updatedBy: raw?.updatedBy || '' };
+    },
+    save(raw, by) {
+      const clean = { ...sanitizeAccess(raw), updatedAt: new Date().toISOString(), updatedBy: by };
+      writeJson(accessFile, clean);
+      return clean;
+    },
+    log(entry) {
+      try {
+        const list = readJson(activityFile, []);
+        list.unshift({ at: new Date().toISOString(), ...entry });
+        writeJson(activityFile, list.slice(0, ACTIVITY_MAX));
+      } catch { /* le journal ne doit jamais bloquer une action */ }
+    },
+    activity(limit = 50) {
+      return readJson(activityFile, []).slice(0, limit);
+    },
+  };
+}

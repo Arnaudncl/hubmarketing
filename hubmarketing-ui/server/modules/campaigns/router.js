@@ -1,18 +1,26 @@
 // API des campagnes marketing (/api/campaigns).
+//  - Droits : chaque route exige une permission (voir access.js). Connexion Windows avec mot de passe
+//    obligatoire (le mode "identifiant seul" du réseau local ne suffit pas à prouver l'identité).
 //  - CRUD des campagnes (fichier partagé sur le serveur central, voir store.js)
 //  - /data/sales-window : quantités vendues par référence sur N jours, lues dans HOUSE_REPORTING
 //    (base de reporting en lecture seule ; jamais de repli sur la base de production HOUSE)
 //  - /outlook/* : synchronisation avec le calendrier Outlook (voir outlook-sync.js)
+//  - /admin/* : gestion des droits et tableau de bord administrateur
 import express from 'express';
+import process from 'node:process';
 import { createCampaignStore, sanitizeCampaignInput } from './store.js';
 import { readOutlookConfig, createGraphClient, createOutlookSync } from './outlook-sync.js';
 import { buildPromotionPlan, mergePromotionResults } from './promotions.js';
+import { PERMISSIONS, createAccessStore, resolveAccess, checkItemsChange } from './access.js';
+import { buildDashboard } from './dashboard.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
+const STATUS_LABELS = { draft: 'Brouillon', validated: 'Validée', published: 'Publiée', done: 'Terminée' };
 
 export function createCampaignsRouter({
   dataDir,
-  resolveSessionUser = () => '',
+  resolveSession = () => null, // -> { username, mode } ou null
+  isServerLocal = () => false, // requête émise depuis le serveur lui-même
   runReportingQuery,
   isReportingEnabled,
   salesLinesTable,
@@ -22,16 +30,48 @@ export function createCampaignsRouter({
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
-  // Auteur : la session web fait foi ; en local (poste serveur, sans session) on prend le nom saisi dans la page.
-  const userFrom = (req) =>
-    String(resolveSessionUser(req) || req.get('x-hub-user') || '').trim().slice(0, 80) || 'Inconnu';
   const store = createCampaignStore({ dataDir });
+  const accessStore = createAccessStore({ dataDir });
+  const envAdmins = String(process.env.CAMPAIGNS_ADMINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 
   const outlookCfg = readOutlookConfig();
   const outlook = outlookCfg.enabled
     ? createOutlookSync({ store, cfg: outlookCfg, graph: createGraphClient(outlookCfg) })
     : null;
   outlook?.start();
+
+  // ── Identification et droits ───────────────────────────────────────────────
+  router.use((req, res, next) => {
+    const serverLocal = isServerLocal(req);
+    const session = resolveSession(req);
+    if (!serverLocal && (!session?.username || session.mode !== 'password')) {
+      return res.status(401).json({
+        code: 'CAMPAIGNS_LOGIN_REQUIRED',
+        error: 'Connectez-vous avec votre identifiant et votre mot de passe Windows.',
+      });
+    }
+    const who = resolveAccess(accessStore.get(), session?.username, { serverLocal, envAdmins });
+    if (!who || !who.permissions.has('view')) {
+      return res.status(403).json({
+        code: 'CAMPAIGNS_FORBIDDEN',
+        error: `Le compte « ${session?.username || ''} » n’a pas accès aux campagnes. Demandez l’accès à l’administrateur.`,
+      });
+    }
+    req.campaignUser = who;
+    next();
+  });
+  const can = (req, perm) => req.campaignUser.permissions.has(perm);
+  const need = (perm, message) => (req, res, next) =>
+    (can(req, perm) ? next() : res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: message || 'Action non autorisée pour votre profil.' }));
+  const userFrom = (req) => req.campaignUser.displayName || req.campaignUser.username;
+  const log = (req, action, campaign, detail = '') => accessStore.log({
+    user: userFrom(req), action, campaignId: campaign?.id || '', campaignName: campaign?.name || '', detail,
+  });
+
+  router.get('/me', (req, res) => {
+    const u = req.campaignUser;
+    res.json({ username: u.username, displayName: u.displayName || '', role: u.role, roleLabel: u.roleLabel, permissions: [...u.permissions] });
+  });
 
   // ── Ventes sur une fenêtre glissante (défaut 90 jours = délai de réapprovisionnement) ──
   const salesCache = new Map();
@@ -78,19 +118,42 @@ export function createCampaignsRouter({
   });
 
   // ── Outlook ────────────────────────────────────────────────────────────────
-  router.get('/outlook/status', (_req, res) => {
-    res.json({
-      configured: !!outlook,
-      calendarName: outlookCfg.calendarName,
-      mailbox: outlook ? outlookCfg.user : '',
-      intervalMin: outlookCfg.intervalMin,
-      ...(outlook ? outlook.status() : {}),
-    });
+  const outlookStatus = () => ({
+    configured: !!outlook,
+    calendarName: outlookCfg.calendarName,
+    mailbox: outlook ? outlookCfg.user : '',
+    intervalMin: outlookCfg.intervalMin,
+    ...(outlook ? outlook.status() : {}),
   });
-  router.post('/outlook/sync', async (_req, res) => {
+  router.get('/outlook/status', (_req, res) => res.json(outlookStatus()));
+  router.post('/outlook/sync', need('outlook.sync'), async (req, res) => {
     if (!outlook) return res.status(503).json({ error: 'La synchronisation Outlook n’est pas encore configurée sur le serveur.' });
     const result = await outlook.run();
+    const s = result.summary || {};
+    log(req, 'Synchronisation Outlook', null, result.ok ? `${s.imported || 0} importée(s), ${s.pulled || 0} reçue(s), ${(s.pushedNew || 0) + (s.pushedUpdates || 0)} envoyée(s)` : `Erreur : ${result.error}`);
     res.status(result.ok ? 200 : 502).json(result);
+  });
+
+  // ── Administration ─────────────────────────────────────────────────────────
+  router.get('/admin/access', need('admin'), (_req, res) => {
+    res.json({ ...accessStore.get(), permissions: PERMISSIONS, envAdmins });
+  });
+  router.put('/admin/access', need('admin'), (req, res) => {
+    try {
+      const saved = accessStore.save(req.body, userFrom(req));
+      log(req, 'Droits modifiés', null, `${saved.users.length} utilisateur(s), ${Object.keys(saved.roles).length} rôle(s)`);
+      res.json({ ...saved, permissions: PERMISSIONS, envAdmins });
+    } catch (e) { res.status(500).json({ error: `Enregistrement des droits impossible : ${e.message}` }); }
+  });
+  router.get('/admin/dashboard', need('admin'), (_req, res) => {
+    try {
+      res.json(buildDashboard({
+        campaigns: store.list(),
+        activity: accessStore.activity(40),
+        access: accessStore.get(),
+        outlook: outlookStatus(),
+      }));
+    } catch (e) { res.status(500).json({ error: `Tableau de bord indisponible : ${e.message}` }); }
   });
 
   // ── Campagnes ──────────────────────────────────────────────────────────────
@@ -105,11 +168,14 @@ export function createCampaignsRouter({
     res.json({ campaign });
   });
 
-  router.post('/', (req, res) => {
+  router.post('/', need('planning.edit', 'Vous n’avez pas le droit de créer une campagne.'), (req, res) => {
     try {
       const { campaign: input, error } = sanitizeCampaignInput(req.body);
       if (error) return res.status(400).json({ error });
+      if (input.items.length && !can(req, 'products.edit')) return res.status(403).json({ error: 'Vous n’avez pas le droit d’ajouter des produits.' });
+      if (input.items.some((i) => i.remisePct > 0) && !can(req, 'discounts.edit')) return res.status(403).json({ error: 'Vous n’avez pas le droit de saisir des remises.' });
       const campaign = store.create(input, userFrom(req));
+      log(req, 'Campagne créée', campaign, `${campaign.startDate} → ${campaign.endDate}`);
       outlook?.pushOne(campaign.id);
       res.status(201).json({ campaign });
     } catch (e) { res.status(500).json({ error: `Création impossible : ${e.message}` }); }
@@ -117,10 +183,19 @@ export function createCampaignsRouter({
 
   router.put('/:id', (req, res) => {
     try {
+      const current = store.get(req.params.id);
+      if (!current) return res.status(404).json({ error: 'Campagne introuvable.' });
       const { campaign: patch, error } = sanitizeCampaignInput(req.body, { partial: true });
       if (error) return res.status(400).json({ error });
+      const planningKeys = ['name', 'startDate', 'endDate', 'status', 'notes'];
+      const planningChanged = planningKeys.some((k) => patch[k] !== undefined && patch[k] !== current[k]);
+      if (planningChanged && !can(req, 'planning.edit')) return res.status(403).json({ error: 'Vous n’avez pas le droit de modifier la période ou le statut.' });
+      if (patch.items) {
+        if ((current.promotions || []).some((p) => p.created)) return res.status(409).json({ error: 'Les promotions sont déjà créées dans Sage : produits et remises sont figés.' });
+        const denied = checkItemsChange(current.items || [], patch.items, req.campaignUser.permissions);
+        if (denied) return res.status(403).json({ error: denied });
+      }
       const result = store.update(req.params.id, patch, userFrom(req), String(req.body?.baseUpdatedAt || ''));
-      if (result.notFound) return res.status(404).json({ error: 'Campagne introuvable.' });
       if (result.conflict) {
         return res.status(409).json({
           error: `${result.campaign.updatedBy || 'Quelqu’un'} a modifié cette campagne entre-temps. Rechargez-la avant d’enregistrer.`,
@@ -128,13 +203,17 @@ export function createCampaignsRouter({
         });
       }
       if (result.error) return res.status(400).json({ error: result.error });
+      const parts = [];
+      if (planningChanged) parts.push(planningKeys.filter((k) => patch[k] !== undefined && patch[k] !== current[k]).map((k) => (k === 'status' ? `statut ${STATUS_LABELS[patch.status] || patch.status}` : k)).join(', '));
+      if (patch.items) parts.push(`${patch.items.length} produit(s), ${patch.items.filter((i) => i.remisePct > 0).length} remisé(s)`);
+      log(req, 'Campagne modifiée', result.campaign, parts.join(' · '));
       outlook?.pushOne(result.campaign.id);
       res.json({ campaign: result.campaign });
     } catch (e) { res.status(500).json({ error: `Enregistrement impossible : ${e.message}` }); }
   });
 
   // ── Ajout de produits depuis le catalogue House Insight (sans remise, sans écraser l'existant) ──
-  router.post('/:id/items/add', (req, res) => {
+  router.post('/:id/items/add', need('products.edit', 'Vous n’avez pas le droit d’ajouter des produits aux campagnes.'), (req, res) => {
     try {
       const campaign = store.get(req.params.id);
       if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
@@ -151,7 +230,10 @@ export function createCampaignsRouter({
       const added = patch.items.length - (campaign.items || []).length;
       const saved = store.update(campaign.id, patch, userFrom(req));
       if (saved.error) return res.status(400).json({ error: saved.error });
-      if (added > 0) outlook?.pushOne(campaign.id);
+      if (added > 0) {
+        log(req, 'Produits ajoutés depuis le catalogue', saved.campaign, `${added} référence(s)`);
+        outlook?.pushOne(campaign.id);
+      }
       res.json({ campaign: saved.campaign, added, alreadyPresent: incoming.length - added });
     } catch (e) { res.status(500).json({ error: `Ajout impossible : ${e.message}` }); }
   });
@@ -164,7 +246,7 @@ export function createCampaignsRouter({
   });
 
   const applying = new Set();
-  router.post('/:id/promotions/apply', async (req, res) => {
+  router.post('/:id/promotions/apply', need('promotions.apply', 'La création des promotions dans Sage et PrestaShop est réservée à l’administrateur.'), async (req, res) => {
     const campaign = store.get(req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
     if (!createPromotionsBatch) return res.status(503).json({ error: 'Création de promotions indisponible sur ce serveur.' });
@@ -180,6 +262,7 @@ export function createCampaignsRouter({
       const { status, json } = await createPromotionsBatch(toCreate);
       const results = Array.isArray(json?.results) ? json.results : [];
       if (!results.length) {
+        log(req, 'Échec création promotions', campaign, json?.message || `HTTP ${status}`);
         return res.status(502).json({ error: json?.message || `Création des promotions impossible (HTTP ${status}).` });
       }
       const promotions = mergePromotionResults(campaign.promotions, toCreate, results);
@@ -187,6 +270,8 @@ export function createCampaignsRouter({
       const patch = { promotions };
       if (allCreated && campaign.status === 'draft') patch.status = 'validated';
       const saved = store.update(campaign.id, patch, userFrom(req));
+      log(req, 'Promotions Sage et PrestaShop', saved.campaign || campaign,
+        promotions.map((p) => `−${p.remisePct} % : ${p.created ? `Sage n° ${p.promoId}` : 'échec'}${p.created ? (p.prestaOk ? ', Presta OK' : ', Presta à vérifier') : ''}`).join(' · '));
       if (saved.campaign) outlook?.pushOne(saved.campaign.id);
       res.status(allCreated && promotions.every((p) => p.prestaOk) ? 200 : 207).json({
         campaign: saved.campaign,
@@ -200,11 +285,12 @@ export function createCampaignsRouter({
     }
   });
 
-  router.delete('/:id', (req, res) => {
+  router.delete('/:id', need('planning.edit', 'Vous n’avez pas le droit de supprimer une campagne.'), (req, res) => {
     try {
       const campaign = store.get(req.params.id);
       if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
       store.remove(campaign.id);
+      log(req, 'Campagne supprimée', campaign, `${campaign.startDate} → ${campaign.endDate}`);
       outlook?.deleteOne(campaign);
       res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: `Suppression impossible : ${e.message}` }); }

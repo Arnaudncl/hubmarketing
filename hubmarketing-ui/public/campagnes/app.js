@@ -55,7 +55,10 @@ const state = {
   catalog: { q: '', family: '', filter: 'all', limit: 150 },
   pendingServerCopy: null,
   rev: 0,
+  me: null, // { username, role, roleLabel, permissions[] }
+  admin: { access: null, dashboard: null, loading: false, error: '', dirty: false },
 };
+const can = (perm) => !!state.me?.permissions?.includes(perm);
 
 // ── API ──────────────────────────────────────────────────────────────────
 class AuthError extends Error {}
@@ -98,12 +101,13 @@ function notify(kind, html, { sticky = false } = {}) {
 // ── Chargement ───────────────────────────────────────────────────────────
 async function init() {
   try {
-    const { json } = await api('/api/system/auth/session');
-    state.session = json?.session?.authenticated ? json.session : { username: '' };
-    if (json?.authRequired && !json?.session?.authenticated) return showLogin();
+    const { json } = await api('/api/campaigns/me');
+    state.me = json;
+    state.session = { username: json.username };
     await start();
   } catch (e) {
     if (e instanceof AuthError) return showLogin();
+    if (e.status === 403) return showForbidden(e.message);
     notify('error', `Serveur injoignable : ${esc(e.message)}`, { sticky: true });
   }
 }
@@ -112,7 +116,33 @@ function showLogin() {
   $('#login').hidden = false;
   document.querySelectorAll('.tab').forEach((t) => { t.hidden = true; });
   $('#steps').hidden = true;
+  $('#session').innerHTML = '';
   $('#lgUser').focus();
+}
+
+function showForbidden(message) {
+  document.querySelectorAll('.tab').forEach((t) => { t.hidden = true; });
+  $('#steps').hidden = true;
+  $('#session').innerHTML = '<button data-action="logout">Changer de compte</button>';
+  notify('error', `${esc(message)} <button class="btn sm light" data-action="logout">Changer de compte</button>`, { sticky: true });
+}
+
+async function logout() {
+  if (!confirmDiscard()) return;
+  try { await fetch('/api/system/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* déjà déconnecté */ }
+  state.me = null;
+  $('#notices').innerHTML = '';
+  setDirty(false);
+  showLogin();
+}
+
+// Onglets visibles selon les droits.
+function applyPermissions() {
+  const show = { creation: can('creation.ai'), publish: can('publish'), admin: can('admin') };
+  document.querySelectorAll('.step-tab').forEach((b) => {
+    if (b.dataset.tab in show) b.hidden = !show[b.dataset.tab];
+  });
+  if (state.tab in show && !show[state.tab]) state.tab = 'planner';
 }
 
 $('#loginForm').addEventListener('submit', async (ev) => {
@@ -121,6 +151,7 @@ $('#loginForm').addEventListener('submit', async (ev) => {
   const password = $('#lgPass').value;
   $('#loginError').textContent = '';
   if (!username) { $('#loginError').textContent = 'Saisissez votre identifiant.'; return; }
+  if (!password) { $('#loginError').textContent = 'Saisissez votre mot de passe Windows.'; return; }
   try {
     const res = await fetch('/api/system/auth/login', {
       method: 'POST', credentials: 'same-origin',
@@ -142,6 +173,7 @@ $('#loginForm').addEventListener('submit', async (ev) => {
 async function start() {
   $('#login').hidden = true;
   $('#steps').hidden = false;
+  applyPermissions();
   renderSession();
   // Lien direct depuis House Insight : /campagnes?campaign=<id>&tab=decision
   const params = new URLSearchParams(window.location.search);
@@ -149,7 +181,7 @@ async function start() {
   if (linkedId) { state.activeId = linkedId; store.set(ACTIVE_KEY, linkedId); }
   await loadCampaigns();
   const linkedTab = params.get('tab');
-  if (linkedTab && document.querySelector(`.step-tab[data-tab="${CSS.escape(linkedTab)}"]`)) switchTab(linkedTab);
+  if (linkedTab && document.querySelector(`.step-tab[data-tab="${CSS.escape(linkedTab)}"]:not([hidden])`)) switchTab(linkedTab);
   if (linkedId || linkedTab) history.replaceState(null, '', window.location.pathname);
   render();
   loadOutlook();
@@ -305,18 +337,20 @@ $('#steps').addEventListener('click', (ev) => {
 function render() {
   if (!$('#login').hidden) return;
   document.querySelectorAll('.tab').forEach((t) => { t.hidden = t.id !== `tab-${state.tab}`; });
-  const renderers = { planner: renderPlanner, products: renderProducts, decision: renderDecision, creation: renderCreation, publish: renderPublish };
+  const renderers = { planner: renderPlanner, products: renderProducts, decision: renderDecision, creation: renderCreation, publish: renderPublish, admin: renderAdmin };
   renderers[state.tab]?.();
 }
 
 function renderSession() {
-  const user = state.session?.username ? `<span><i class="fa-regular fa-user"></i> ${esc(state.session.username)}</span>` : '';
+  const me = state.me;
+  const user = me ? `<span><i class="fa-regular fa-user"></i> ${esc(me.displayName || me.username)} · ${esc(me.roleLabel)} <button data-action="logout">Se déconnecter</button></span>` : '';
   let outlook = '<span><i class="fa-regular fa-calendar"></i> Outlook non configuré</span>';
   const o = state.outlook;
   if (o?.configured) {
     const when = o.at ? new Date(o.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '—';
     const err = o.ok === false ? ` <span title="${esc(o.error)}">⚠ erreur</span>` : '';
-    outlook = `<span><i class="fa-regular fa-calendar-check"></i> Outlook « ${esc(o.calendarName)} » · synchro ${when}${err} <button data-action="outlook-sync">${o.running ? 'En cours…' : 'Synchroniser'}</button></span>`;
+    const syncBtn = can('outlook.sync') ? ` <button data-action="outlook-sync">${o.running ? 'En cours…' : 'Synchroniser'}</button>` : '';
+    outlook = `<span><i class="fa-regular fa-calendar-check"></i> Outlook « ${esc(o.calendarName)} » · synchro ${when}${err}${syncBtn}</span>`;
   }
   $('#session').innerHTML = `${user}${outlook}`;
 }
@@ -361,13 +395,13 @@ function renderPlanner() {
         </div>
       </div>
       <div class="actions">
-        <button class="btn soft" data-action="edit-period"><i class="fa-solid fa-pen"></i> Modifier</button>
+        ${can('planning.edit') ? '<button class="btn soft" data-action="edit-period"><i class="fa-solid fa-pen"></i> Modifier</button>' : ''}
         <button class="btn primary" data-action="tab" data-tab="products">Étape suivante : choisir les produits <i class="fa-solid fa-arrow-right"></i></button>
       </div>
     </div>` : '';
   $('#tab-planner').innerHTML = `
     ${stepHead(1, 'Périodes de campagne &amp; calendrier marketing', 'Visualisez et pilotez vos temps forts de l’année, synchronisés avec le planning Outlook.',
-      `${seg}<button class="btn primary" data-action="new-period"><i class="fa-solid fa-plus"></i> Définir une période</button>`)}
+      `${seg}${can('planning.edit') ? '<button class="btn primary" data-action="new-period"><i class="fa-solid fa-plus"></i> Définir une période</button>' : ''}`)}
     ${banner}
     <div id="calendar">${renderCalendar()}</div>`;
 }
@@ -398,7 +432,7 @@ function renderCalendar() {
         <td>${frDate(c.startDate)}</td><td>${frDate(c.endDate)}</td><td class="small muted">${esc(c.notes)}</td>
         <td>${statusBadge(c)}</td><td class="num">${(c.items || []).length}</td>
         <td class="num"><button class="btn primary sm" data-action="select" data-id="${c.id}" data-next="products">Sélectionner</button>
-        <button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button></td></tr>`).join('')}
+        ${can('planning.edit') ? `<button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>`;
   }
   if (view === 'month') {
@@ -473,7 +507,7 @@ function eventCard(c) {
   return `<div class="ev-card ${active ? 'active' : ''}">
     <div>
       <div class="ev-top"><span class="badge indigo"><i class="fa-regular fa-calendar"></i> ${frDate(c.startDate)} → ${frDate(c.endDate)}</span>
-        <button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button></div>
+        ${can('planning.edit') ? `<button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button>` : ''}</div>
       <h4>${esc(c.name)}</h4>
       ${c.notes ? `<p class="obj">${esc(c.notes)}</p>` : ''}
       <div class="ev-meta">${statusBadge(c)}<span class="badge slate"><i class="fa-solid fa-box"></i> ${(c.items || []).length} produit(s)</span>
@@ -559,6 +593,7 @@ function renderProducts() {
   const c = getActive();
   if (!c) { $('#tab-products').innerHTML = needActive('products'); return; }
   const locked = promotionsCreated(c);
+  const readOnly = !can('products.edit');
   const selected = new Set((state.draftItems || []).map((i) => i.ref));
   const head = stepHead(2, 'Catalogue produits &amp; sélection', `Cochez les références à inclure dans « ${esc(c.name)} » et surveillez les risques de rupture.`,
     `<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
@@ -617,7 +652,7 @@ function renderProducts() {
       <div class="table-wrap"><table class="tbl"><thead><tr>
         <th class="ctr">Sélec.</th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
       </tr></thead><tbody>
-      ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked)).join('') : '<tr><td colspan="8" class="empty">Aucun produit ne correspond.</td></tr>'}
+      ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked || readOnly)).join('') : '<tr><td colspan="8" class="empty">Aucun produit ne correspond.</td></tr>'}
       </tbody></table></div>
       ${rows.length > shown.length ? `<div class="more"><button class="btn soft sm" data-action="more">Afficher plus (${int(rows.length - shown.length)} restants)</button></div>` : ''}
     </div>`;
@@ -653,7 +688,7 @@ function catalogRow(p, isSel, locked) {
 
 function toggleProduct(ref) {
   const c = getActive();
-  if (!c || promotionsCreated(c)) return;
+  if (!c || promotionsCreated(c) || !can('products.edit')) return;
   const items = state.draftItems || (state.draftItems = []);
   const idx = items.findIndex((i) => i.ref === ref);
   if (idx >= 0) items.splice(idx, 1);
@@ -670,6 +705,7 @@ function renderDecision() {
   const c = getActive();
   if (!c) { $('#tab-decision').innerHTML = needActive('decision'); return; }
   const locked = promotionsCreated(c);
+  const rights = { remise: !locked && can('discounts.edit'), remove: !locked && can('products.edit') };
   const head = stepHead(3, 'Remises, simulation de marge &amp; promotions', 'Ajustez la remise de chaque produit, vérifiez la marge puis créez les promotions dans Sage et PrestaShop.',
     `<button class="btn soft" data-action="export-decision"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
      <button class="btn primary" data-action="tab" data-tab="creation">Étape suivante : création IA <i class="fa-solid fa-arrow-right"></i></button>`);
@@ -695,7 +731,7 @@ function renderDecision() {
       <div class="tbl-head">
         <h3>Tableau de décision tarifaire &amp; remises</h3>
         <div class="actions">
-          ${locked ? '<span class="badge emerald"><i class="fa-solid fa-lock"></i> Figé : promotions créées</span>' : `
+          ${locked ? '<span class="badge emerald"><i class="fa-solid fa-lock"></i> Figé : promotions créées</span>' : !rights.remise ? '<span class="badge slate"><i class="fa-solid fa-eye"></i> Consultation</span>' : `
           <label class="small muted" for="globalRemise">Remise globale</label>
           <input id="globalRemise" type="number" class="remise-in" min="0" max="90" step="1" placeholder="%">
           <button class="btn light sm" data-action="apply-global">Appliquer à tous</button>`}
@@ -706,7 +742,7 @@ function renderDecision() {
         <th>Produit</th><th class="num">Prix actuel TTC</th><th>Stock</th><th class="num">Ventes 3 m</th><th>Rotation</th><th class="num">Marge init.</th>
         <th class="num">Remise</th><th class="num">Prix remisé TTC</th><th class="num">Marge remisée</th><th class="num">Action</th>
       </tr></thead><tbody>
-        ${lines.map((l) => decisionRow(l, locked)).join('') || '<tr><td colspan="10" class="empty">Aucun produit.</td></tr>'}
+        ${lines.map((l) => decisionRow(l, rights)).join('') || '<tr><td colspan="10" class="empty">Aucun produit.</td></tr>'}
       </tbody>
       ${known.length ? `<tfoot><tr><td>Total</td><td></td><td>${int(known.reduce((a, l) => a + l.m.stock, 0))} u.</td><td class="num">${int(known.reduce((a, l) => a + l.m.sales3m, 0))}</td><td></td><td></td><td></td>
         <td class="num">${money(totals.potentialTtc)}</td><td class="num">${pct(totals.avgDiscountedMarginPct)}</td><td></td></tr></tfoot>` : ''}
@@ -716,10 +752,10 @@ function renderDecision() {
     ${renderPromotionsPanel(c, noRemise)}`;
 }
 
-function decisionRow({ item, product: p, m }, locked) {
+function decisionRow({ item, product: p, m }, rights) {
   if (!p) {
     return `<tr><td><div class="pname">${esc(item.name || item.ref)}</div><div class="psub">${esc(item.ref)} · introuvable dans Sage</div></td><td colspan="8"></td>
-      <td class="num">${locked ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>`}</td></tr>`;
+      <td class="num">${!rights.remove ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>`}</td></tr>`;
   }
   const alert = m.marginAlert && item.remisePct > 0;
   return `<tr>
@@ -729,11 +765,11 @@ function decisionRow({ item, product: p, m }, locked) {
     <td class="num">${int(m.sales3m)}</td>
     <td>${rotationCell(m)}</td>
     <td class="num">${m.marginPct === null ? '<span class="muted">—</span>' : pct(m.marginPct)}</td>
-    <td class="num">${locked ? `<b>${pct(item.remisePct, 0)}</b>` : `<input type="number" class="remise-in" min="0" max="90" step="1" value="${item.remisePct || 0}" data-input="remise" data-ref="${esc(item.ref)}" aria-label="Remise ${esc(p.name)} en pourcentage">`}</td>
+    <td class="num">${!rights.remise ? `<b>${pct(item.remisePct, 0)}</b>` : `<input type="number" class="remise-in" min="0" max="90" step="1" value="${item.remisePct || 0}" data-input="remise" data-ref="${esc(item.ref)}" aria-label="Remise ${esc(p.name)} en pourcentage">`}</td>
     <td class="num price-new">${money(m.discountedTtc)}</td>
     <td class="num ${m.discountedMarginPct === null ? 'muted' : alert ? 'bad-t' : 'ok-t'}">${alert ? '<i class="fa-solid fa-triangle-exclamation"></i> ' : ''}${pct(m.discountedMarginPct)}
       <div class="psub">${m.unitMarginHt === null ? 'coût inconnu' : `${money(m.unitMarginHt)} / u. HT`}</div></td>
-    <td class="num">${locked ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer ${esc(p.name)}"><i class="fa-solid fa-trash"></i></button>`}</td>
+    <td class="num">${!rights.remove ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer ${esc(p.name)}"><i class="fa-solid fa-trash"></i></button>`}</td>
   </tr>`;
 }
 
@@ -757,9 +793,12 @@ function renderPromotionsPanel(c, noRemise) {
     <div class="tbl-head" style="padding:0 0 14px;border:0">
       <div><h3><i class="fa-solid fa-tags" style="color:#4f46e5"></i> Promotions Sage &amp; PrestaShop</h3>
       <p class="small muted">Une promotion Sage est créée par taux de remise, du ${frDate(c.startDate)} au ${frDate(c.endDate)}, puis répercutée en prix spécifiques sur le site.</p></div>
-      <button class="btn success" data-action="apply-promos" ${canApply ? '' : 'disabled'}><i class="fa-solid fa-rocket"></i> ${failed.length && created.length ? 'Relancer les promotions en échec' : 'Créer les promotions dans Sage et PrestaShop'}</button>
+      ${can('promotions.apply')
+        ? `<button class="btn success" data-action="apply-promos" ${canApply ? '' : 'disabled'}><i class="fa-solid fa-rocket"></i> ${failed.length && created.length ? 'Relancer les promotions en échec' : 'Créer les promotions dans Sage et PrestaShop'}</button>`
+        : '<span class="badge slate"><i class="fa-solid fa-lock"></i> Réservé à l’administrateur</span>'}
     </div>
-    ${state.dirty ? '<div class="notice warn"><i class="fa-solid fa-floppy-disk"></i><div class="grow">Enregistrez la campagne avant de créer les promotions.</div></div>' : ''}
+    ${state.dirty && can('promotions.apply') ? '<div class="notice warn"><i class="fa-solid fa-floppy-disk"></i><div class="grow">Enregistrez la campagne avant de créer les promotions.</div></div>' : ''}
+    ${!can('promotions.apply') && groups.size && !created.length ? '<div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Une fois les remises enregistrées, l’administrateur crée les promotions dans Sage et PrestaShop depuis cette page.</div></div>' : ''}
     ${!promos.length && groups.size ? `<p class="small muted">${groups.size} promotion(s) à créer : ${[...groups.entries()].sort((a, b) => a[0] - b[0]).map(([r, n]) => `−${r} % (${n} produit${n > 1 ? 's' : ''})`).join(' · ')}${noRemise ? ` · ${noRemise} produit(s) sans remise ne seront pas mis en promotion` : ''}.</p>` : ''}
     ${!groups.size && !promos.length ? '<p class="small muted">Saisissez au moins une remise pour préparer les promotions.</p>' : ''}
     ${list}
@@ -833,6 +872,119 @@ function renderPublish() {
       </div></div>`;
 }
 
+// ── Administration : tableau de bord et droits ──────────────────────────
+async function loadAdmin() {
+  state.admin.loading = true; state.admin.error = '';
+  renderAdmin();
+  try {
+    const [dash, access] = await Promise.all([api('/api/campaigns/admin/dashboard'), state.admin.dirty ? null : api('/api/campaigns/admin/access')]);
+    state.admin.dashboard = dash.json;
+    if (access) state.admin.access = access.json;
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    state.admin.error = e.message;
+  } finally {
+    state.admin.loading = false;
+    if (state.tab === 'admin') renderAdmin();
+  }
+}
+
+function renderAdmin() {
+  const el = $('#tab-admin');
+  if (!can('admin')) { el.innerHTML = ''; return; }
+  const { dashboard: d, access: a, loading, error } = state.admin;
+  if (!d && !loading && !error) { loadAdmin(); return; }
+  const head = `<div class="card head-card"><div><div class="title-row"><span class="badge indigo"><i class="fa-solid fa-shield-halved"></i> Administrateur</span><h2>Tableau de bord &amp; droits</h2></div>
+    <p>Vue d’ensemble des campagnes, points à traiter, activité et gestion des accès.</p></div>
+    <div class="actions"><button class="btn soft" data-action="admin-refresh"><i class="fa-solid fa-rotate"></i> Actualiser</button></div></div>`;
+  if (error) { el.innerHTML = `${head}<div class="notice error"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">${esc(error)}</div></div>`; return; }
+  if (!d) { el.innerHTML = `${head}<div class="card pad"><span class="spin"></span> Chargement…</div>`; return; }
+  const k = d.kpis;
+  const levelIcon = { error: ['red', 'fa-circle-exclamation'], warn: ['amber', 'fa-triangle-exclamation'], info: ['indigo', 'fa-circle-info'] };
+  const o = d.outlook || {};
+  el.innerHTML = `${head}
+    <div class="kpis">
+      ${kpi('indigo', 'fa-play', 'Campagnes en cours', int(k.running), `${int(k.upcoming30)} à venir sous 30 jours`)}
+      ${kpi('blue', 'fa-box-open', 'Produits en campagne', int(k.activeProducts), 'Campagnes en cours et à venir')}
+      ${kpi('emerald', 'fa-sack-dollar', 'CA TTC prévisionnel', money(k.activePotentialTtc), 'Stock remisé, dernières sauvegardes')}
+      ${kpi('purple', 'fa-tags', 'Promotions Sage', int(k.promosCreated), k.promosFailed ? `${k.promosFailed} en échec` : 'Aucun échec', '', false)}
+      ${kpi('red', 'fa-triangle-exclamation', 'Alertes marge', int(k.marginAlerts), `Marges remisées < ${MARGIN_ALERT_PCT} %`, k.marginAlerts ? 'bad-t' : '')}
+      ${kpi('amber', 'fa-users', 'Utilisateurs actifs', int(k.users), `${int(k.byStatus.draft || 0)} brouillon(s) · ${int(k.byStatus.validated || 0)} validée(s)`)}
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px">
+      <div class="card pad"><h3 style="font-weight:700;margin-bottom:12px"><i class="fa-solid fa-list-check" style="color:#4f46e5"></i> Points à traiter</h3>
+        ${d.todo.length ? `<div class="promo-list" style="margin:0">${d.todo.map((t) => `<div class="promo-row"><span class="badge ${levelIcon[t.level][0]}"><i class="fa-solid ${levelIcon[t.level][1]}"></i></span>
+          <div class="grow"><b>${esc(t.name)}</b><div class="psub">${esc(t.text)}</div></div>
+          <button class="btn light sm" data-action="select" data-id="${esc(t.campaignId)}" data-next="decision">Ouvrir</button></div>`).join('')}</div>` : '<p class="muted">Rien à signaler sur les 45 prochains jours.</p>'}
+      </div>
+      <div class="card pad"><h3 style="font-weight:700;margin-bottom:12px"><i class="fa-regular fa-calendar-check" style="color:#4f46e5"></i> Synchronisation Outlook</h3>
+        ${o.configured ? `<p><b>${esc(o.calendarName)}</b> · ${esc(o.mailbox)}</p>
+          <p class="small muted">Toutes les ${int(o.intervalMin)} min · dernière synchro ${o.at ? new Date(o.at).toLocaleString('fr-FR') : 'pas encore'}</p>
+          ${o.ok === false ? `<div class="notice error" style="margin-top:10px"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">${esc(o.error)}</div></div>` : o.ok ? '<p class="small ok-t" style="margin-top:8px"><i class="fa-solid fa-check"></i> Dernière synchro réussie</p>' : ''}`
+          : '<p class="muted">Non configurée.</p>'}
+      </div>
+    </div>
+    <div class="card"><div class="tbl-head"><h3>Campagnes en cours et à venir (30 jours)</h3></div>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>Campagne</th><th>Période</th><th>Statut</th><th class="num">Produits</th><th class="num">Remisés</th><th class="num">CA TTC prévu</th><th>Promotions</th><th class="num"></th></tr></thead><tbody>
+      ${d.next.length ? d.next.map((c) => `<tr><td class="pname">${c.running ? '<span class="badge emerald">En cours</span> ' : ''}${esc(c.name)}</td>
+        <td class="small">${frDate(c.startDate)} → ${frDate(c.endDate)}</td><td>${statusBadge(c)}</td>
+        <td class="num">${int(c.products)}</td><td class="num">${int(c.discounted)}</td><td class="num">${money(c.potentialTtc)}</td>
+        <td>${c.promosCreated ? `<span class="badge emerald">${c.promosCreated} créée(s)</span>` : c.promosFailed ? `<span class="badge red">${c.promosFailed} échec(s)</span>` : '<span class="badge slate">À créer</span>'}</td>
+        <td class="num"><button class="btn light sm" data-action="select" data-id="${esc(c.id)}" data-next="decision">Ouvrir</button></td></tr>`).join('') : '<tr><td colspan="8" class="empty">Aucune campagne en cours ou à venir.</td></tr>'}
+      </tbody></table></div></div>
+    ${renderAccessEditor(a)}
+    <div class="card"><div class="tbl-head"><h3>Activité récente</h3></div>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Campagne</th><th>Détail</th></tr></thead><tbody>
+      ${d.activity.length ? d.activity.map((x) => `<tr><td class="small" style="white-space:nowrap">${new Date(x.at).toLocaleString('fr-FR')}</td><td>${esc(x.user)}</td><td>${esc(x.action)}</td>
+        <td>${esc(x.campaignName)}</td><td class="small muted">${esc(x.detail)}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Aucune activité enregistrée.</td></tr>'}
+      </tbody></table></div></div>`;
+}
+
+function renderAccessEditor(a) {
+  if (!a) return '';
+  const roleIds = Object.keys(a.roles);
+  const roleOptions = (sel) => roleIds.map((r) => `<option value="${esc(r)}" ${r === sel ? 'selected' : ''}>${esc(a.roles[r].label)}</option>`).join('');
+  return `<div class="card">
+    <div class="tbl-head"><div><h3><i class="fa-solid fa-user-lock" style="color:#4f46e5"></i> Utilisateurs &amp; droits</h3>
+      <p class="small muted">Comptes Windows autorisés sur la page Campagnes. Connexion avec mot de passe obligatoire.${a.envAdmins?.length ? ` Toujours administrateur (server.env) : ${a.envAdmins.map(esc).join(', ')}.` : ''}</p></div>
+      <div class="actions">${state.admin.dirty ? '<span class="badge amber">Non enregistré</span>' : a.updatedAt ? `<span class="small muted">Modifié le ${new Date(a.updatedAt).toLocaleString('fr-FR')} par ${esc(a.updatedBy)}</span>` : ''}
+        <button class="btn primary sm" data-action="admin-save-access" ${state.admin.dirty ? '' : 'disabled'}>Enregistrer les droits</button></div></div>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>Identifiant Windows</th><th>Nom affiché</th><th>Rôle</th><th class="ctr">Actif</th><th class="num"></th></tr></thead><tbody>
+      ${a.users.map((u, i) => `<tr>
+        <td><input class="field sm" value="${esc(u.username)}" data-input="admin-user" data-idx="${i}" data-field="username" aria-label="Identifiant Windows" placeholder="prenom.nom"></td>
+        <td><input class="field sm" value="${esc(u.displayName)}" data-input="admin-user" data-idx="${i}" data-field="displayName" aria-label="Nom affiché" placeholder="Prénom Nom"></td>
+        <td><select class="field sm" data-input="admin-user" data-idx="${i}" data-field="role" aria-label="Rôle">${roleOptions(u.role)}</select></td>
+        <td class="ctr"><input type="checkbox" class="chk" ${u.active ? 'checked' : ''} data-input="admin-user" data-idx="${i}" data-field="active" aria-label="Compte actif"></td>
+        <td class="num"><button class="icon-btn" data-action="admin-remove-user" data-idx="${i}" aria-label="Retirer ${esc(u.username)}"><i class="fa-solid fa-trash"></i></button></td></tr>`).join('')}
+      <tr><td colspan="5"><button class="btn light sm" data-action="admin-add-user"><i class="fa-solid fa-user-plus"></i> Ajouter un utilisateur</button></td></tr>
+    </tbody></table></div>
+    <div class="tbl-head" style="border-top:1px solid var(--s100)"><h3>Rôles et permissions</h3>
+      <div class="actions"><input class="field sm" id="newRoleName" placeholder="Nom du nouveau rôle" maxlength="60" aria-label="Nom du nouveau rôle"><button class="btn light sm" data-action="admin-add-role"><i class="fa-solid fa-plus"></i> Ajouter le rôle</button></div></div>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>Permission</th>${roleIds.map((r) => `<th class="ctr">${esc(a.roles[r].label)}${r !== 'admin' && r !== 'lecture' ? ` <button class="icon-btn" data-action="admin-remove-role" data-role="${esc(r)}" aria-label="Supprimer le rôle ${esc(a.roles[r].label)}"><i class="fa-solid fa-xmark"></i></button>` : ''}</th>`).join('')}</tr></thead><tbody>
+      ${a.permissions.map((p) => `<tr><td>${esc(p.label)}</td>${roleIds.map((r) => `<td class="ctr"><input type="checkbox" class="chk" data-input="admin-perm" data-role="${esc(r)}" data-perm="${esc(p.key)}" ${a.roles[r].permissions.includes(p.key) ? 'checked' : ''} ${r === 'admin' ? 'disabled' : ''} aria-label="${esc(p.label)} pour ${esc(a.roles[r].label)}"></td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>
+  </div>`;
+}
+
+function setAdminDirty() { state.admin.dirty = true; renderAdmin(); }
+
+async function saveAccess() {
+  const a = state.admin.access;
+  const users = a.users.filter((u) => u.username.trim());
+  const dup = users.map((u) => u.username.trim().toLowerCase()).find((n, i, arr) => arr.indexOf(n) !== i);
+  if (dup) { notify('warn', `L’identifiant « ${esc(dup)} » apparaît deux fois.`); return; }
+  try {
+    const { json } = await api('/api/campaigns/admin/access', { method: 'PUT', body: { roles: a.roles, users } });
+    state.admin.access = json;
+    state.admin.dirty = false;
+    notify('ok', 'Droits enregistrés. Ils s’appliquent dès la prochaine action des utilisateurs.');
+    loadAdmin();
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', esc(e.message));
+  }
+}
+
 // ── Exports CSV ─────────────────────────────────────────────────────────
 function downloadCsv(filename, header, rows) {
   const cell = (v) => { const s = String(v ?? ''); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -901,6 +1053,26 @@ document.addEventListener('click', (ev) => {
     replaceCampaign(state.pendingServerCopy); state.pendingServerCopy = null; resetDraft(); el.closest('.notice')?.remove(); render();
   }
   else if (action === 'outlook-sync') syncOutlook();
+  else if (action === 'logout') logout();
+  else if (action === 'admin-refresh') loadAdmin();
+  else if (action === 'admin-save-access') saveAccess();
+  else if (action === 'admin-add-user') { state.admin.access.users.push({ username: '', displayName: '', role: 'gerant' in state.admin.access.roles ? 'gerant' : 'lecture', active: true }); setAdminDirty(); }
+  else if (action === 'admin-remove-user') { state.admin.access.users.splice(Number(el.dataset.idx), 1); setAdminDirty(); }
+  else if (action === 'admin-add-role') {
+    const label = ($('#newRoleName')?.value || '').trim();
+    if (!label) { notify('warn', 'Donnez un nom au nouveau rôle.'); return; }
+    const id = slug(label).slice(0, 30) || `role-${Date.now()}`;
+    if (state.admin.access.roles[id]) { notify('warn', 'Ce rôle existe déjà.'); return; }
+    state.admin.access.roles[id] = { label, permissions: ['view'] };
+    setAdminDirty();
+  }
+  else if (action === 'admin-remove-role') {
+    const r = el.dataset.role;
+    const used = state.admin.access.users.filter((u) => u.role === r).length;
+    if (used) { notify('warn', `Ce rôle est attribué à ${used} utilisateur(s) : changez-leur de rôle d’abord.`); return; }
+    delete state.admin.access.roles[r];
+    setAdminDirty();
+  }
 });
 
 let searchTimer = null;
@@ -918,6 +1090,22 @@ document.addEventListener('change', (ev) => {
   const el = ev.target.closest('[data-input]');
   if (!el) return;
   const kind = el.dataset.input;
+  if (kind === 'admin-user') {
+    const u = state.admin.access.users[Number(el.dataset.idx)];
+    if (!u) return;
+    u[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.value;
+    setAdminDirty();
+    return;
+  }
+  if (kind === 'admin-perm') {
+    const role = state.admin.access.roles[el.dataset.role];
+    if (!role) return;
+    const set = new Set(role.permissions);
+    if (el.checked) set.add(el.dataset.perm); else set.delete(el.dataset.perm);
+    role.permissions = [...set];
+    setAdminDirty();
+    return;
+  }
   if (kind === 'catalog-family') { state.catalog.family = el.value; state.catalog.limit = 150; renderProducts(); }
   else if (kind === 'catalog-filter') { state.catalog.filter = el.value; state.catalog.limit = 150; renderProducts(); }
   else if (kind === 'remise') {

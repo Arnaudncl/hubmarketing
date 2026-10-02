@@ -9,6 +9,58 @@ import {
 import { createCampaignStore, sanitizeCampaignInput } from './store.js';
 import { campaignToEvent, eventToCampaignFields, decideSync } from './outlook-sync.js';
 import { buildPromotionIntitule, buildPromotionPlan, mergePromotionResults } from './promotions.js';
+import { DEFAULT_ROLES, sanitizeAccess, resolveAccess, checkItemsChange, normalizeUser } from './access.js';
+import { buildDashboard } from './dashboard.js';
+
+test('droits : gérant sans création de promotions, admin forcé, compte inconnu refusé', () => {
+  const access = sanitizeAccess({ roles: DEFAULT_ROLES, users: [{ username: 'HOUSE\\Gerant.Un', role: 'gerant' }, { username: 'ancien', role: 'gerant', active: false }] });
+  assert.equal(access.users[0].username, 'gerant.un');
+  const g = resolveAccess(access, 'gerant.un@house-store.com');
+  assert.ok(g.permissions.has('discounts.edit'));
+  assert.ok(!g.permissions.has('promotions.apply'));
+  assert.ok(!g.permissions.has('admin'));
+  assert.equal(resolveAccess(access, 'inconnu'), null);
+  assert.equal(resolveAccess(access, 'ancien'), null);
+  assert.ok(resolveAccess(access, 'Amat.Arnaud', { envAdmins: ['amat.arnaud'] }).permissions.has('promotions.apply'));
+  assert.ok(resolveAccess(access, '', { serverLocal: true }).permissions.has('admin'));
+  assert.equal(normalizeUser('HOUSE/Amat.Arnaud'), 'amat.arnaud');
+});
+
+test('droits : le rôle admin garde toutes les permissions, permissions inconnues ignorées', () => {
+  const access = sanitizeAccess({ roles: { admin: { permissions: ['view'] }, x: { label: 'X', permissions: ['view', 'pirate'] } }, users: [{ username: 'a', role: 'nexiste-pas' }] });
+  assert.ok(access.roles.admin.permissions.includes('promotions.apply'));
+  assert.deepEqual(access.roles.x.permissions, ['view']);
+  assert.equal(access.users[0].role, 'lecture');
+});
+
+test('droits : remises et sélection contrôlées séparément', () => {
+  const before = [{ ref: 'A', remisePct: 0 }];
+  const remisesOnly = new Set(['view', 'discounts.edit']);
+  assert.equal(checkItemsChange(before, [{ ref: 'A', remisePct: 20 }], remisesOnly), '');
+  assert.ok(checkItemsChange(before, [{ ref: 'A', remisePct: 0 }, { ref: 'B', remisePct: 0 }], remisesOnly));
+  const productsOnly = new Set(['view', 'products.edit']);
+  assert.equal(checkItemsChange(before, [{ ref: 'A', remisePct: 0 }, { ref: 'B', remisePct: 0 }], productsOnly), '');
+  assert.ok(checkItemsChange(before, [{ ref: 'A', remisePct: 10 }], productsOnly));
+});
+
+test('tableau de bord : en cours, à venir, points à traiter', () => {
+  const d = buildDashboard({
+    today: '2026-10-10',
+    campaigns: [
+      { id: '1', name: 'Outdoor', startDate: '2026-10-10', endDate: '2026-10-25', status: 'draft', items: [{ ref: 'A', remisePct: 20, snapshot: { discountedTtc: 1000, stock: 5, discountedMarginPct: 25 } }] },
+      { id: '2', name: 'Black Friday', startDate: '2026-10-27', endDate: '2026-10-29', status: 'draft', items: [] },
+      { id: '3', name: 'Passée', startDate: '2026-01-01', endDate: '2026-01-31', status: 'done', items: [], promotions: [{ remisePct: 10, created: true, promoId: 4, prestaOk: true }] },
+    ],
+  });
+  assert.equal(d.kpis.running, 1);
+  assert.equal(d.kpis.upcoming30, 1);
+  assert.equal(d.kpis.activePotentialTtc, 5000);
+  assert.equal(d.kpis.marginAlerts, 1);
+  assert.equal(d.kpis.promosCreated, 1);
+  assert.deepEqual(d.next.map((c) => c.name), ['Outdoor', 'Black Friday']);
+  assert.ok(d.todo.some((t) => t.campaignId === '2' && /Aucun produit/.test(t.text)));
+  assert.ok(d.todo.some((t) => t.campaignId === '1' && /Promotions Sage à créer/.test(t.text)));
+});
 
 test('promotions : une promotion Sage par taux, intitulé ≤ 35 caractères', () => {
   const campaign = {

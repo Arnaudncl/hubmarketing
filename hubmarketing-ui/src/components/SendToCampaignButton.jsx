@@ -29,6 +29,10 @@ export default function SendToCampaignButton({ rows = [], apiBase = "/api", T })
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  // Les campagnes exigent une connexion Windows avec mot de passe (droits par utilisateur).
+  const [needLogin, setNeedLogin] = useState(false);
+  const [login, setLogin] = useState({ username: "", password: "" });
+  const [reloadKey, setReloadKey] = useState(0);
 
   const items = useMemo(() => {
     const seen = new Set();
@@ -47,10 +51,11 @@ export default function SendToCampaignButton({ rows = [], apiBase = "/api", T })
 
   useEffect(() => {
     if (!open) return;
-    setLoadError(""); setError(""); setResult(null); setCampaigns(null);
+    setLoadError(""); setError(""); setResult(null); setCampaigns(null); setNeedLogin(false);
     fetch(`${apiBase}/campaigns`, { credentials: "include" })
       .then(async (r) => {
         const json = await r.json().catch(() => ({}));
+        if (r.status === 401) { setNeedLogin(true); setCampaigns([]); return; }
         if (!r.ok) throw new Error(json?.error || json?.message || `Erreur ${r.status}`);
         const today = todayYmd();
         const list = (json.campaigns || [])
@@ -60,7 +65,27 @@ export default function SendToCampaignButton({ rows = [], apiBase = "/api", T })
         setChoice(list[0]?.id || "new");
       })
       .catch((e) => { setCampaigns([]); setChoice("new"); setLoadError(e.message); });
-  }, [open, apiBase]);
+  }, [open, apiBase, reloadKey]);
+
+  const doLogin = async () => {
+    setError("");
+    if (!login.username.trim() || !login.password) { setError("Saisissez votre identifiant et votre mot de passe Windows."); return; }
+    setBusy(true);
+    try {
+      const r = await fetch(`${apiBase}/system/auth/login`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: login.username.trim(), password: login.password }),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok || json?.ok === false) throw new Error(json?.message || "Connexion refusée.");
+      setLogin((l) => ({ ...l, password: "" }));
+      setReloadKey((k) => k + 1);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const send = async () => {
     setError("");
@@ -87,6 +112,7 @@ export default function SendToCampaignButton({ rows = [], apiBase = "/api", T })
         body: JSON.stringify({ items }),
       });
       const json = await r.json().catch(() => ({}));
+      if (r.status === 401) { setNeedLogin(true); return; }
       if (!r.ok) throw new Error(json?.error || `Erreur ${r.status}`);
       setResult({ campaign: json.campaign, added: json.added, already: json.alreadyPresent });
     } catch (e) {
@@ -121,7 +147,18 @@ export default function SendToCampaignButton({ rows = [], apiBase = "/api", T })
         >
           <div style={{ background: T.surface, borderRadius: 14, width: "min(480px, 100%)", padding: 20, display: "grid", gap: 12, boxShadow: "0 25px 60px rgba(15,23,42,.25)" }}>
             <strong style={{ fontSize: 16, color: T.textPrimary }}>Envoyer vers une campagne marketing</strong>
-            {result ? (
+            {needLogin && !result ? (
+              <>
+                <span style={{ fontSize: 12.5, color: T.textSecondary }}>Connectez-vous avec votre compte Windows (mot de passe obligatoire) pour accéder aux campagnes.</span>
+                <input value={login.username} onChange={(e) => { setLogin({ ...login, username: e.target.value }); setError(""); }} placeholder="Identifiant (prenom.nom)" autoComplete="username" style={field} aria-label="Identifiant Windows" />
+                <input type="password" value={login.password} onChange={(e) => { setLogin({ ...login, password: e.target.value }); setError(""); }} onKeyDown={(e) => { if (e.key === "Enter") doLogin(); }} placeholder="Mot de passe" autoComplete="current-password" style={field} aria-label="Mot de passe Windows" />
+                {error && <span role="alert" style={{ fontSize: 12.5, color: T.danger }}>{error}</span>}
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button onClick={() => setOpen(false)} disabled={busy} style={{ ...btn, border: `1px solid ${T.border}`, background: T.surface, color: T.textPrimary }}>Annuler</button>
+                  <button onClick={doLogin} disabled={busy} style={{ ...btn, border: "none", background: T.primary, color: "#fff", opacity: busy ? 0.6 : 1 }}>{busy ? "Connexion…" : "Se connecter"}</button>
+                </div>
+              </>
+            ) : result ? (
               <>
                 <div role="status" style={{ fontSize: 13, color: T.success, background: T.successSoft, borderRadius: 8, padding: 10 }}>
                   {result.added} référence{result.added > 1 ? "s" : ""} ajoutée{result.added > 1 ? "s" : ""} à « {result.campaign.name} »

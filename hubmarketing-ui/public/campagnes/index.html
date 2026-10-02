@@ -23,6 +23,7 @@
         <button class="step-tab" data-tab="decision"><span class="n">3</span> Remises &amp; promotions</button>
         <button class="step-tab" data-tab="creation"><span class="n">4</span> Création IA <span class="soon">bientôt</span></button>
         <button class="step-tab" data-tab="publish"><span class="n">5</span> Diffusion &amp; reporting <span class="soon">bientôt</span></button>
+        <button class="step-tab" data-tab="admin" hidden><span class="n"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></span> Administration</button>
       </nav>
       <div class="session" id="session"></div>
     </div>
@@ -33,10 +34,10 @@
 
     <section id="login" class="card login-card" hidden>
       <h2>Connexion</h2>
-      <p class="muted">Identifiez-vous avec votre compte Windows House Store.</p>
-      <form id="loginForm" class="modal-in" style="padding:0">
-        <div><label class="lbl" for="lgUser">Identifiant</label><input id="lgUser" class="field" name="username" autocomplete="username" required></div>
-        <div><label class="lbl" for="lgPass">Mot de passe</label><input id="lgPass" class="field" name="password" type="password" autocomplete="current-password"></div>
+      <p class="muted">Identifiez-vous avec votre compte Windows House Store (identifiant et mot de passe de session).</p>
+      <form id="loginForm" class="modal-in" style="padding:0" novalidate>
+        <div><label class="lbl" for="lgUser">Identifiant</label><input id="lgUser" class="field" name="username" autocomplete="username" placeholder="prenom.nom" required></div>
+        <div><label class="lbl" for="lgPass">Mot de passe</label><input id="lgPass" class="field" name="password" type="password" autocomplete="current-password" required></div>
         <div class="field-error" id="loginError" role="alert"></div>
         <button type="submit" class="btn primary">Se connecter</button>
       </form>
@@ -47,6 +48,7 @@
     <section id="tab-decision" class="tab" hidden></section>
     <section id="tab-creation" class="tab" hidden></section>
     <section id="tab-publish" class="tab" hidden></section>
+    <section id="tab-admin" class="tab" hidden></section>
 
     <div id="savebar" class="savebar" hidden>
       <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
