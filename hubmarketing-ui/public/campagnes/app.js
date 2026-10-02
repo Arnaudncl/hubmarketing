@@ -4,6 +4,7 @@
 import {
   DEPOTS, MARGIN_ALERT_PCT, buildProducts, lineMetrics, campaignTotals, suggestProducts,
 } from './campaign-math.js';
+import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
 
 const STATUS = {
   draft: { label: 'Brouillon', badge: 'amber', color: '#d97706' },
@@ -54,6 +55,9 @@ const state = {
   outlook: null,
   catalog: { q: '', family: '', filter: 'all', limit: 150 },
   decision: { q: '', sortKey: '', sortDir: 1 }, // recherche et tri du tableau des remises
+  creative: { format: 'square', ambiance: 'auto', custom: '', showOld: true, onlyDiscounted: true, overrides: {} },
+  covers: new Map(), // réf. Sage -> { status: 'loading' | 'ok' | 'none', url }
+  visuals: { campaignId: '', list: null, loading: false, error: '' },
   pendingServerCopy: null,
   rev: 0,
   me: null, // { username, role, roleLabel, permissions[] }
@@ -892,27 +896,243 @@ function confirmModal(title, bodyHtml, okLabel) {
   });
 }
 
-// ── Étapes 4 et 5 (à venir) ─────────────────────────────────────────────
-function renderCreation() {
-  $('#tab-creation').innerHTML = `${stepHead(4, 'Studio de création IA', 'Textes et visuels de la campagne générés par Claude à partir des remises validées.')}
-    <div class="card soon-card"><div class="big-ic"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
-      <h3>Bientôt disponible</h3><p class="muted">Cette étape est conçue et sera développée après validation des étapes 1 à 3.</p>
-      <div class="soon-list">
-        <div><i class="fa-solid fa-photo-film"></i> Exemples de visuels à fournir pour guider le style (mise en page, couleurs, typographie, prix)</div>
-        <div><i class="fa-solid fa-pen-nib"></i> Concept, accroche et textes par canal (Instagram/Facebook, story, bannière site, affiche, newsletter)</div>
-        <div><i class="fa-solid fa-image"></i> Visuels montés avec les vraies photos produits et la charte House Store</div>
-        <div><i class="fa-solid fa-shield-halved"></i> Prix toujours repris du tableau validé, contrôle automatique avant publication</div>
-      </div></div>`;
+// ── Étape 4 : consignes pour ChatGPT Plus ───────────────────────────────
+const CREATIVE_KEY = 'campagnes:creative:v1';
+function loadCreativePrefs() {
+  try { Object.assign(state.creative, JSON.parse(store.get(CREATIVE_KEY) || '{}')); } catch { /* réglages par défaut */ }
 }
+function saveCreativePrefs() {
+  const { format, ambiance, custom, showOld, onlyDiscounted, overrides } = state.creative;
+  store.set(CREATIVE_KEY, JSON.stringify({ format, ambiance, custom, showOld, onlyDiscounted, overrides }));
+}
+loadCreativePrefs();
+
+// Photo produit PrestaShop (même origine : téléchargeable et affichable).
+async function loadCover(ref) {
+  if (state.covers.has(ref)) return;
+  state.covers.set(ref, { status: 'loading' });
+  try {
+    const { json } = await api(`/api/prestashop/url-by-reference?ref=${encodeURIComponent(ref)}`);
+    const id = Number(json?.productId || 0);
+    state.covers.set(ref, id ? { status: 'ok', url: `/api/prestashop/product-cover/${id}` } : { status: 'none' });
+  } catch {
+    state.covers.set(ref, { status: 'none' });
+  }
+  if (state.tab === 'creation') renderCreation();
+}
+function coverHtml(ref) {
+  const c = state.covers.get(ref);
+  const inner = c?.status === 'ok' ? `<img src="${c.url}" alt="" loading="lazy">`
+    : c?.status === 'none' ? '<i class="fa-regular fa-image" title="Pas de photo sur le site"></i>'
+      : '<span class="spin"></span>';
+  return `<div class="thumb" data-cover="${esc(ref)}">${inner}</div>`;
+}
+
+// Copie dans le presse-papiers, y compris en HTTP (http://house n'est pas un « contexte sécurisé »).
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* repli ci-dessous */ }
+  const ta = Object.assign(document.createElement('textarea'), { value: text });
+  ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+function creativeProducts() {
+  return draftLines()
+    .filter((l) => l.product && (!state.creative.onlyDiscounted || l.item.remisePct > 0))
+    .map((l) => {
+      const o = state.creative.overrides[l.item.ref] || {};
+      return {
+        ref: l.item.ref,
+        name: o.name ?? l.product.name,
+        subtitle: o.subtitle ?? sentenceCase(l.product.family),
+        priceTtc: l.product.priceTtc,
+        discountedTtc: l.m.discountedTtc,
+        remisePct: l.item.remisePct,
+      };
+    });
+}
+function imagePromptFor(p) {
+  const { format, ambiance, custom, showOld } = state.creative;
+  return buildImagePrompt({ ...p, format, ambiance, customAmbiance: custom, showOldPrice: showOld });
+}
+
+function renderCreation() {
+  const el = $('#tab-creation');
+  const c = getActive();
+  const head = stepHead(4, 'Création des visuels avec ChatGPT', 'Consignes prêtes à coller dans ChatGPT Plus, avec la photo du produit et le logo House en pièces jointes. Les prix viennent du tableau validé.',
+    `<a class="btn soft" href="/campagnes/logo-house.png" download="logo-house.png"><i class="fa-solid fa-download"></i> Logo House</a>
+     <button class="btn primary" data-action="tab" data-tab="publish">Étape suivante : déposer les visuels <i class="fa-solid fa-arrow-right"></i></button>`);
+  if (!c) { el.innerHTML = `${head}<div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Sélectionnez d’abord une campagne à l’étape 1.</div></div>`; return; }
+  const dataHtml = dataStateHtml();
+  if (dataHtml) { el.innerHTML = head + dataHtml; return; }
+  const cr = state.creative;
+  const products = creativeProducts();
+  products.forEach((p) => loadCover(p.ref));
+  const captions = buildCaptionsPrompt({ campaignName: c.name, startDate: c.startDate, endDate: c.endDate, products });
+  el.innerHTML = `${head}
+    <div class="card pad">
+      <div class="howto">
+        <div><b>1. Photo + logo</b>Téléchargez la photo du produit et le logo House (bouton en haut).</div>
+        <div><b>2. Consigne</b>Cliquez sur « Copier la consigne » du produit.</div>
+        <div><b>3. ChatGPT</b>Nouvelle conversation : joignez la photo et le logo, collez la consigne, envoyez.</div>
+        <div><b>4. Vérifiez</b>Nom, prix et ancien prix doivent être exacts. Sinon, demandez la correction à ChatGPT.</div>
+        <div><b>5. Déposez</b>Téléchargez l’image et déposez-la à l’étape 5.</div>
+      </div>
+    </div>
+    <div class="card pad" style="display:grid;gap:14px">
+      <div><label class="lbl">Format</label><div class="chips">${Object.entries(FORMATS).map(([k, v]) => `<button class="chip-btn ${cr.format === k ? 'on' : ''}" data-action="creative-format" data-format="${k}">${v.label} · ${v.size}</button>`).join('')}</div></div>
+      <div class="two" style="grid-template-columns:minmax(0,1fr) minmax(0,2fr)">
+        <div><label class="lbl" for="crAmb">Ambiance</label><select id="crAmb" class="field" data-input="creative-setting" data-key="ambiance">${AMBIANCES.map((a) => `<option value="${a.id}" ${cr.ambiance === a.id ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}</select></div>
+        <div><label class="lbl" for="crCustom">Ambiance personnalisée (remplace la liste)</label><input id="crCustom" class="field" value="${esc(cr.custom)}" placeholder="un jardin tropical au coucher du soleil, piscine en arrière-plan" data-input="creative-setting" data-key="custom"></div>
+      </div>
+      <div class="chips">
+        <label class="chip-btn ${cr.showOld ? 'on' : ''}"><input type="checkbox" class="chk" ${cr.showOld ? 'checked' : ''} data-input="creative-setting" data-key="showOld"> Afficher l’ancien prix barré et le % de remise</label>
+        <label class="chip-btn ${cr.onlyDiscounted ? 'on' : ''}"><input type="checkbox" class="chk" ${cr.onlyDiscounted ? 'checked' : ''} data-input="creative-setting" data-key="onlyDiscounted"> Seulement les produits remisés</label>
+      </div>
+    </div>
+    ${products.length ? `<div class="prompt-grid">${products.map((p) => `
+      <div class="card prompt-card">
+        <div class="prompt-head">
+          ${coverHtml(p.ref)}
+          <div style="flex:1;min-width:0;display:grid;gap:6px">
+            <input class="field sm" style="width:100%" value="${esc(p.name)}" data-input="creative-override" data-ref="${esc(p.ref)}" data-field="name" aria-label="Nom affiché sur le visuel">
+            <input class="field sm" style="width:100%" value="${esc(p.subtitle)}" data-input="creative-override" data-ref="${esc(p.ref)}" data-field="subtitle" placeholder="Sous-titre (ex. Salon extérieur)" aria-label="Sous-titre">
+            <div class="small"><b class="price-new">${formatPriceF(p.remisePct > 0 ? p.discountedTtc : p.priceTtc)}</b>${p.remisePct > 0 ? ` <s class="muted">${formatPriceF(p.priceTtc)}</s> <span class="badge red">-${p.remisePct} %</span>` : ''} <span class="psub">· ${esc(p.ref)}</span></div>
+          </div>
+        </div>
+        <textarea class="prompt-text" readonly aria-label="Consigne pour ChatGPT">${esc(imagePromptFor(p))}</textarea>
+        <div class="actions">
+          <button class="btn primary sm" data-action="copy-prompt" data-ref="${esc(p.ref)}"><i class="fa-regular fa-copy"></i> Copier la consigne</button>
+          ${state.covers.get(p.ref)?.status === 'ok' ? `<a class="btn soft sm" href="${state.covers.get(p.ref).url}" download="${esc(p.ref)}.jpg"><i class="fa-solid fa-download"></i> Photo produit</a>` : ''}
+        </div>
+      </div>`).join('')}</div>`
+      : `<div class="notice warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">Aucun produit ${cr.onlyDiscounted ? 'remisé ' : ''}dans cette campagne. Saisissez des remises à l’étape 3${cr.onlyDiscounted ? ' ou décochez « Seulement les produits remisés »' : ''}.</div></div>`}
+    ${products.length ? `<div class="card pad" style="display:grid;gap:10px">
+      <h3 style="font-weight:700"><i class="fa-solid fa-pen-nib" style="color:#4f46e5"></i> Textes des publications</h3>
+      <p class="small muted">Légendes Instagram/Facebook et hashtags pour tous les produits. Collez-les ensuite dans chaque visuel à l’étape 5.</p>
+      <textarea class="prompt-text" readonly aria-label="Consigne pour les textes">${esc(captions)}</textarea>
+      <div><button class="btn primary sm" data-action="copy-captions"><i class="fa-regular fa-copy"></i> Copier la consigne des textes</button></div>
+    </div>` : ''}`;
+}
+
+// ── Étape 5 : visuels et diffusion ──────────────────────────────────────
+const CHANNEL_LABELS = { instagram: 'Instagram', 'instagram-story': 'Story Instagram', facebook: 'Facebook', site: 'Site', magasin: 'Magasin' };
+const VISUAL_STATUS = { draft: ['slate', 'À publier'], scheduled: ['indigo', 'Programmé'], published: ['emerald', 'Publié'] };
+
+async function loadVisuals(campaignId) {
+  state.visuals = { campaignId, list: null, loading: true, error: '' };
+  try {
+    const { json } = await api(`/api/campaigns/${encodeURIComponent(campaignId)}/visuals`);
+    if (state.visuals.campaignId === campaignId) state.visuals.list = json.visuals || [];
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    state.visuals.error = e.message;
+  } finally {
+    state.visuals.loading = false;
+    if (state.tab === 'publish') renderPublish();
+  }
+}
+
+async function uploadVisuals(files) {
+  const c = getActive();
+  if (!c || !files?.length) return;
+  for (const file of files) {
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { notify('warn', `« ${esc(file.name)} » ignoré : PNG, JPEG ou WEBP uniquement.`); continue; }
+    try {
+      const res = await fetch(`/api/campaigns/${encodeURIComponent(c.id)}/visuals`, {
+        method: 'POST', credentials: 'same-origin', body: file,
+        headers: { 'Content-Type': file.type, 'x-filename': encodeURIComponent(file.name) },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 401) return showLogin();
+      if (!res.ok) throw new Error(json?.error || `Erreur ${res.status}`);
+      (state.visuals.list ||= []).push(json.visual);
+    } catch (e) {
+      notify('error', `« ${esc(file.name)} » : ${esc(e.message)}`);
+    }
+  }
+  renderPublish();
+}
+
+const visualTimers = new Map();
+function saveVisual(vid, patch, delay = 0) {
+  const c = getActive();
+  const v = (state.visuals.list || []).find((x) => x.id === vid);
+  if (!c || !v) return;
+  Object.assign(v, patch);
+  clearTimeout(visualTimers.get(vid));
+  visualTimers.set(vid, setTimeout(async () => {
+    try {
+      const { json } = await api(`/api/campaigns/${encodeURIComponent(c.id)}/visuals/${encodeURIComponent(vid)}`, { method: 'PUT', body: patch });
+      Object.assign(v, json.visual);
+    } catch (e) {
+      if (e instanceof AuthError) return showLogin();
+      notify('error', `Visuel non enregistré : ${esc(e.message)}`);
+    }
+  }, delay));
+}
+
 function renderPublish() {
-  $('#tab-publish').innerHTML = `${stepHead(5, 'Diffusion multicanale &amp; reporting', 'Publication planifiée sur les canaux, puis suivi des ventes de la campagne.')}
-    <div class="card soon-card"><div class="big-ic" style="background:#ecfdf5;color:#059669"><i class="fa-solid fa-rocket"></i></div>
-      <h3>Bientôt disponible</h3><p class="muted">Les promotions Sage et PrestaShop sont déjà créées à l’étape 3.</p>
-      <div class="soon-list">
-        <div><i class="fa-brands fa-instagram"></i> Programmation des publications (Metricool / Postiz) selon le planning de la campagne</div>
-        <div><i class="fa-solid fa-print"></i> Étiquettes promo magasin (prix barré / prix remisé)</div>
-        <div><i class="fa-solid fa-chart-column"></i> Reporting : ventes et marge pendant la campagne comparées à la période précédente</div>
-      </div></div>`;
+  const el = $('#tab-publish');
+  const c = getActive();
+  const head = stepHead(5, 'Visuels & diffusion', 'Déposez les visuels créés avec ChatGPT, ajoutez la légende, les canaux et la date de publication.');
+  if (!c) { el.innerHTML = `${head}<div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Sélectionnez d’abord une campagne à l’étape 1.</div></div>`; return; }
+  if (state.visuals.campaignId !== c.id) { loadVisuals(c.id); el.innerHTML = `${head}<div class="card pad"><span class="spin"></span> Chargement des visuels…</div>`; return; }
+  if (state.visuals.error) { el.innerHTML = `${head}<div class="notice error"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">${esc(state.visuals.error)}</div></div>`; return; }
+  const list = state.visuals.list || [];
+  const items = state.draftItems || [];
+  const nameOf = (ref) => state.productsByRef.get(ref)?.name || items.find((i) => i.ref === ref)?.name || ref;
+  const fileUrl = (v, dl) => `/api/campaigns/${encodeURIComponent(c.id)}/visuals/${encodeURIComponent(v.id)}/file${dl ? '?download=1' : ''}`;
+  const planned = [...list].filter((v) => v.scheduledAt).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+  const toCheck = list.filter((v) => !v.checked).length;
+  el.innerHTML = `${head}
+    <label class="dropzone" data-dropzone>
+      <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+      <b>Déposez ici les visuels créés dans ChatGPT</b>
+      <span class="small">ou cliquez pour les choisir · PNG, JPEG ou WEBP · 15 Mo maximum par image</span>
+      <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden data-input="visual-upload">
+    </label>
+    ${toCheck ? `<div class="notice warn"><i class="fa-solid fa-spell-check"></i><div class="grow">${toCheck} visuel(s) à vérifier : relisez le nom, le prix et l’ancien prix avant publication, puis cochez « Prix et textes vérifiés ».</div></div>` : ''}
+    ${list.length ? `<div class="visual-grid">${list.map((v) => {
+      const [badge, label] = VISUAL_STATUS[v.status] || VISUAL_STATUS.draft;
+      return `<div class="card visual-card">
+        <div class="visual-img"><img src="${fileUrl(v)}" alt="${esc(v.originalName)}" loading="lazy"></div>
+        <div class="visual-body">
+          <div class="ev-top"><span class="badge ${badge}">${label}</span><span class="small muted" title="${esc(v.originalName)}">${esc((v.originalName || '').slice(0, 32))}</span></div>
+          <select class="field sm" style="width:100%" data-input="visual-field" data-vid="${v.id}" data-field="ref" aria-label="Produit du visuel">
+            <option value="">Produit : aucun / plusieurs</option>
+            ${items.map((i) => `<option value="${esc(i.ref)}" ${v.ref === i.ref ? 'selected' : ''}>${esc(nameOf(i.ref))} · ${esc(i.ref)}</option>`).join('')}
+          </select>
+          <textarea class="field" placeholder="Légende de la publication (collez le texte obtenu dans ChatGPT)" data-input="visual-caption" data-vid="${v.id}" aria-label="Légende">${esc(v.caption)}</textarea>
+          <div class="chips">${Object.entries(CHANNEL_LABELS).map(([k, lbl]) => `<label class="chip-btn ${v.channels.includes(k) ? 'on' : ''}"><input type="checkbox" class="chk" ${v.channels.includes(k) ? 'checked' : ''} data-input="visual-channel" data-vid="${v.id}" data-channel="${k}"> ${lbl}</label>`).join('')}</div>
+          <div class="two">
+            <div><label class="lbl">Publication prévue</label><input type="datetime-local" class="field sm" style="width:100%" value="${esc(v.scheduledAt)}" data-input="visual-field" data-vid="${v.id}" data-field="scheduledAt"></div>
+            <div><label class="lbl">Statut</label><select class="field sm" style="width:100%" data-input="visual-field" data-vid="${v.id}" data-field="status">${Object.entries(VISUAL_STATUS).map(([k, [, l]]) => `<option value="${k}" ${v.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          </div>
+          <label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="chk" ${v.checked ? 'checked' : ''} data-input="visual-field" data-vid="${v.id}" data-field="checked"> Prix et textes vérifiés</label>
+          <div class="actions">
+            <a class="btn soft sm" href="${fileUrl(v, true)}"><i class="fa-solid fa-download"></i> Télécharger</a>
+            <button class="btn soft sm" data-action="visual-copy-caption" data-vid="${v.id}"><i class="fa-regular fa-copy"></i> Copier la légende</button>
+            <button class="icon-btn" data-action="visual-delete" data-vid="${v.id}" aria-label="Supprimer le visuel"><i class="fa-solid fa-trash"></i></button>
+          </div>
+        </div>
+      </div>`;
+    }).join('')}</div>` : '<div class="card empty">Aucun visuel déposé pour cette campagne.</div>'}
+    ${planned.length ? `<div class="card"><div class="tbl-head"><h3><i class="fa-regular fa-calendar" style="color:#4f46e5"></i> Planning de diffusion</h3></div>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Canaux</th><th>Produit</th><th>Statut</th><th>Vérifié</th></tr></thead><tbody>
+      ${planned.map((v) => `<tr><td>${new Date(v.scheduledAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</td>
+        <td>${v.channels.map((k) => `<span class="chip">${CHANNEL_LABELS[k]}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
+        <td>${v.ref ? esc(nameOf(v.ref)) : '<span class="muted">—</span>'}</td>
+        <td><span class="badge ${(VISUAL_STATUS[v.status] || VISUAL_STATUS.draft)[0]}">${(VISUAL_STATUS[v.status] || VISUAL_STATUS.draft)[1]}</span></td>
+        <td>${v.checked ? '<span class="ok-t"><i class="fa-solid fa-check"></i></span>' : '<span class="bad-t">à vérifier</span>'}</td></tr>`).join('')}
+      </tbody></table></div></div>` : ''}
+    <p class="small muted">Publication sur les réseaux : pour l’instant, téléchargez le visuel et copiez la légende, puis publiez-les (ou programmez-les dans Metricool). La publication automatique pourra être branchée plus tard.</p>`;
 }
 
 // ── Administration : tableau de bord et droits ──────────────────────────
@@ -1148,6 +1368,28 @@ document.addEventListener('click', (ev) => {
   }
   else if (action === 'outlook-sync') syncOutlook();
   else if (action === 'logout') logout();
+  else if (action === 'creative-format') { state.creative.format = el.dataset.format; saveCreativePrefs(); renderCreation(); }
+  else if (action === 'copy-prompt') {
+    const p = creativeProducts().find((x) => x.ref === el.dataset.ref);
+    if (p) copyText(imagePromptFor(p)).then((ok) => notify(ok ? 'ok' : 'warn', ok ? 'Consigne copiée : collez-la dans ChatGPT avec la photo et le logo.' : 'Copie impossible : sélectionnez le texte et faites Ctrl+C.'));
+  }
+  else if (action === 'copy-captions') {
+    const c = getActive();
+    copyText(buildCaptionsPrompt({ campaignName: c.name, startDate: c.startDate, endDate: c.endDate, products: creativeProducts() }))
+      .then((ok) => notify(ok ? 'ok' : 'warn', ok ? 'Consigne des textes copiée.' : 'Copie impossible : sélectionnez le texte et faites Ctrl+C.'));
+  }
+  else if (action === 'visual-copy-caption') {
+    const v = (state.visuals.list || []).find((x) => x.id === el.dataset.vid);
+    if (v?.caption) copyText(v.caption).then((ok) => notify(ok ? 'ok' : 'warn', ok ? 'Légende copiée.' : 'Copie impossible : sélectionnez le texte et faites Ctrl+C.'));
+    else notify('info', 'Aucune légende pour ce visuel.');
+  }
+  else if (action === 'visual-delete') {
+    const c = getActive();
+    if (!window.confirm('Supprimer ce visuel ?')) return;
+    api(`/api/campaigns/${encodeURIComponent(c.id)}/visuals/${encodeURIComponent(el.dataset.vid)}`, { method: 'DELETE' })
+      .then(() => { state.visuals.list = (state.visuals.list || []).filter((x) => x.id !== el.dataset.vid); renderPublish(); })
+      .catch((e) => notify('error', esc(e.message)));
+  }
   else if (action === 'admin-refresh') loadAdmin();
   else if (action === 'admin-set-password') openPasswordModal(state.admin.access.users[Number(el.dataset.idx)]);
   else if (action === 'admin-save-access') saveAccess();
@@ -1173,6 +1415,21 @@ document.addEventListener('click', (ev) => {
 let searchTimer = null;
 let decisionTimer = null;
 document.addEventListener('input', (ev) => {
+  const t = ev.target.closest('[data-input="visual-caption"]');
+  if (t) saveVisual(t.dataset.vid, { caption: t.value }, 700);
+});
+document.addEventListener('dragover', (ev) => {
+  const z = ev.target.closest?.('[data-dropzone]');
+  if (z) { ev.preventDefault(); z.classList.add('over'); }
+});
+document.addEventListener('dragleave', (ev) => { ev.target.closest?.('[data-dropzone]')?.classList.remove('over'); });
+document.addEventListener('drop', (ev) => {
+  const z = ev.target.closest?.('[data-dropzone]');
+  if (!z) return;
+  ev.preventDefault(); z.classList.remove('over');
+  uploadVisuals([...(ev.dataTransfer?.files || [])]);
+});
+document.addEventListener('input', (ev) => {
   const d = ev.target.closest('[data-input="decision-q"]');
   if (!d) return;
   clearTimeout(decisionTimer);
@@ -1196,6 +1453,31 @@ document.addEventListener('change', (ev) => {
   const el = ev.target.closest('[data-input]');
   if (!el) return;
   const kind = el.dataset.input;
+  if (kind === 'creative-setting') {
+    const key = el.dataset.key;
+    state.creative[key] = el.type === 'checkbox' ? el.checked : el.value;
+    saveCreativePrefs(); renderCreation(); return;
+  }
+  if (kind === 'creative-override') {
+    const ref = el.dataset.ref;
+    state.creative.overrides[ref] = { ...(state.creative.overrides[ref] || {}), [el.dataset.field]: el.value };
+    saveCreativePrefs(); renderCreation(); return;
+  }
+  if (kind === 'visual-upload') { uploadVisuals([...el.files]); el.value = ''; return; }
+  if (kind === 'visual-field') {
+    const value = el.type === 'checkbox' ? el.checked : el.value;
+    saveVisual(el.dataset.vid, { [el.dataset.field]: value });
+    if (el.dataset.field !== 'ref') renderPublish();
+    return;
+  }
+  if (kind === 'visual-channel') {
+    const v = (state.visuals.list || []).find((x) => x.id === el.dataset.vid);
+    if (!v) return;
+    const set = new Set(v.channels);
+    if (el.checked) set.add(el.dataset.channel); else set.delete(el.dataset.channel);
+    saveVisual(v.id, { channels: [...set] });
+    renderPublish(); return;
+  }
   if (kind === 'admin-user') {
     const u = state.admin.access.users[Number(el.dataset.idx)];
     if (!u) return;

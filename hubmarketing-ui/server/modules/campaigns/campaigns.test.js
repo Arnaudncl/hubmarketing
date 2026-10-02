@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { Buffer } from 'node:buffer';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -72,11 +73,55 @@ test('API : compte gérant House Insight connecté, sans droit de créer les pro
     assert.ok(c.campaign?.id);
     assert.equal((await call(`/${c.campaign.id}/promotions/apply`, { method: 'POST', cookie, body: {} })).status, 403);
     assert.equal((await call('/admin/access', { cookie })).status, 403);
+    // Étape 5 réservée : un gérant ne peut pas déposer de visuel, mais peut les lister.
+    assert.equal((await call(`/${c.campaign.id}/visuals`, { method: 'POST', cookie, body: {} })).status, 403);
+    assert.equal((await call(`/${c.campaign.id}/visuals`, { cookie })).status, 200);
     for (let i = 0; i < 5; i++) await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: 'mauvais' } });
     assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: secretPwd } })).status, 429);
     assert.equal((await call('/me', { cookie: `${cookie}x` })).status, 401);
   } finally {
     server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('consignes ChatGPT : prix exacts au format « 189 900 F », ancien prix et remise', async () => {
+  const { buildImagePrompt, buildCaptionsPrompt, formatPriceF } = await import('../../../public/campagnes/prompts.js');
+  assert.equal(formatPriceF(189900), '189 900 F');
+  const p = buildImagePrompt({ name: 'Ailsa', subtitle: 'Salon extérieur', priceTtc: 189900, discountedTtc: 151920, remisePct: 20, format: 'story', ambiance: 'patio' });
+  assert.match(p, /« AILSA »/);
+  assert.match(p, /« 151 920 F »/);
+  assert.match(p, /barré.*« 189 900 F »/);
+  assert.match(p, /« -20 % »/);
+  assert.match(p, /9:16/);
+  assert.match(p, /patio méditerranéen/);
+  const sansAncien = buildImagePrompt({ name: 'X', priceTtc: 1000, discountedTtc: 800, remisePct: 20, showOldPrice: false });
+  assert.doesNotMatch(sansAncien, /barré/);
+  assert.match(sansAncien, /« 800 F »/);
+  const t = buildCaptionsPrompt({ campaignName: 'Outdoor', startDate: '2026-10-10', endDate: '2026-10-25', products: [{ name: 'Ailsa', priceTtc: 189900, discountedTtc: 151920, remisePct: 20 }] });
+  assert.match(t, /151 920 F au lieu de 189 900 F \(-20 %\)/);
+  assert.match(t, /du 10\/10\/2026 au 25\/10\/2026/);
+});
+
+test('visuels : formats reconnus par signature, chemins protégés', async () => {
+  const { detectImageType, createVisualStore, sanitizeVisualPatch } = await import('./visuals.js');
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+  assert.equal(detectImageType(png).mime, 'image/png');
+  assert.equal(detectImageType(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null);
+  assert.deepEqual(sanitizeVisualPatch({ channels: ['instagram', 'pirate'], scheduledAt: '2026-10-12T09:30', status: 'nimporte' }), { channels: ['instagram'], scheduledAt: '2026-10-12T09:30' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'visuals-'));
+  try {
+    const vs = createVisualStore({ dataDir: dir });
+    const cid = '11111111-2222-3333-4444-555555555555';
+    assert.ok(vs.add(cid, Buffer.from('pas une image du tout')).error);
+    const { visual } = vs.add(cid, png, { originalName: 'ailsa.png', user: 'test' });
+    assert.equal(vs.list(cid).length, 1);
+    assert.equal(vs.update(cid, visual.id, { caption: 'Hello', checked: true }, 'test').visual.checked, true);
+    assert.ok(fs.existsSync(vs.filePath(cid, visual.id).path));
+    assert.throws(() => vs.list('../../etc'));
+    assert.equal(vs.remove(cid, visual.id), true);
+    assert.equal(vs.list(cid).length, 0);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

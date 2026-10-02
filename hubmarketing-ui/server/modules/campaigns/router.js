@@ -11,6 +11,7 @@ import process from 'node:process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import { createCampaignStore, sanitizeCampaignInput } from './store.js';
 import { readOutlookConfig, createGraphClient, createOutlookSync } from './outlook-sync.js';
 import { buildPromotionPlan, mergePromotionResults } from './promotions.js';
@@ -19,6 +20,7 @@ import {
   normalizeUser, verifyPassword, signSession, verifySession,
 } from './access.js';
 import { buildDashboard } from './dashboard.js';
+import { createVisualStore, VISUAL_MAX_BYTES } from './visuals.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
 const SESSION_COOKIE = 'hi_campaigns';
@@ -57,6 +59,7 @@ export function createCampaignsRouter({
   router.use(express.json({ limit: '2mb' }));
   const store = createCampaignStore({ dataDir });
   const accessStore = createAccessStore({ dataDir });
+  const visualStore = createVisualStore({ dataDir });
   const envAdmins = String(process.env.CAMPAIGNS_ADMINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const sessionSecret = loadSessionSecret(dataDir);
   const failures = new Map(); // identifiant -> { count, until }
@@ -354,11 +357,60 @@ export function createCampaignsRouter({
     }
   });
 
+  // ── Visuels finaux (étape 5) ───────────────────────────────────────────────
+  const withCampaign = (req, res) => {
+    const campaign = store.get(req.params.id);
+    if (!campaign) { res.status(404).json({ error: 'Campagne introuvable.' }); return null; }
+    return campaign;
+  };
+  router.get('/:id/visuals', (req, res) => {
+    if (!withCampaign(req, res)) return;
+    res.json({ visuals: visualStore.list(req.params.id) });
+  });
+  router.post('/:id/visuals', need('publish', 'Vous n’avez pas le droit de déposer des visuels.'),
+    express.raw({ type: () => true, limit: VISUAL_MAX_BYTES + 1024 }), (req, res) => {
+      const campaign = withCampaign(req, res);
+      if (!campaign) return;
+      let name = '';
+      try { name = decodeURIComponent(String(req.get('x-filename') || '')); } catch { name = ''; }
+      const result = visualStore.add(campaign.id, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), { originalName: name, user: userFrom(req) });
+      if (result.error) return res.status(400).json({ error: result.error });
+      log(req, 'Visuel déposé', campaign, name);
+      res.status(201).json({ visual: result.visual });
+    });
+  router.put('/:id/visuals/:vid', need('publish', 'Vous n’avez pas le droit de modifier les visuels.'), (req, res) => {
+    const campaign = withCampaign(req, res);
+    if (!campaign) return;
+    const result = visualStore.update(campaign.id, req.params.vid, req.body || {}, userFrom(req));
+    if (result.notFound) return res.status(404).json({ error: 'Visuel introuvable.' });
+    if (req.body?.status === 'published') log(req, 'Visuel publié', campaign, result.visual.originalName);
+    res.json({ visual: result.visual });
+  });
+  router.delete('/:id/visuals/:vid', need('publish', 'Vous n’avez pas le droit de supprimer les visuels.'), (req, res) => {
+    const campaign = withCampaign(req, res);
+    if (!campaign) return;
+    if (!visualStore.remove(campaign.id, req.params.vid)) return res.status(404).json({ error: 'Visuel introuvable.' });
+    log(req, 'Visuel supprimé', campaign);
+    res.json({ ok: true });
+  });
+  router.get('/:id/visuals/:vid/file', (req, res) => {
+    const campaign = withCampaign(req, res);
+    if (!campaign) return;
+    const file = visualStore.filePath(campaign.id, req.params.vid);
+    if (!file) return res.status(404).json({ error: 'Visuel introuvable.' });
+    res.type(file.mime);
+    if (req.query.download === '1') res.attachment(file.name);
+    // Chemin construit par le serveur (jamais par le client) : le dossier de données peut s'appeler
+    // « .offline-cache », que sendFile refuserait par défaut.
+    res.sendFile(file.path, { dotfiles: 'allow' });
+  });
+
   router.delete('/:id', need('planning.edit', 'Vous n’avez pas le droit de supprimer une campagne.'), (req, res) => {
     try {
       const campaign = store.get(req.params.id);
       if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
       store.remove(campaign.id);
+      visualStore.removeCampaign(campaign.id);
       log(req, 'Campagne supprimée', campaign, `${campaign.startDate} → ${campaign.endDate}`);
       outlook?.deleteOne(campaign);
       res.json({ ok: true });

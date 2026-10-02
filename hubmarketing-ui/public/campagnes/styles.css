@@ -207,6 +207,30 @@ table.tbl { width: 100%; border-collapse: collapse; text-align: left; }
 .soon-list { text-align: left; max-width: 640px; margin: 16px auto 0; display: grid; gap: 8px; color: var(--s600); font-size: 14px; }
 .soon-list i { color: var(--i600); width: 18px; }
 
+/* Étape 4 : consignes ChatGPT */
+.howto { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.howto div { background: var(--s50); border: 1px solid var(--s200); border-radius: 12px; padding: 12px; font-size: 13px; color: var(--s600); }
+.howto b { display: block; color: var(--s900); margin-bottom: 4px; }
+.prompt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+.prompt-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
+.prompt-head { display: flex; gap: 12px; align-items: flex-start; }
+.thumb { width: 92px; height: 92px; border-radius: 12px; background: var(--s100); flex: none; overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--s400); font-size: 22px; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; }
+.prompt-text { width: 100%; min-height: 150px; font: 12px/1.45 ui-monospace, Consolas, monospace; color: var(--s700); background: var(--s50); border: 1px solid var(--s200); border-radius: 10px; padding: 10px; resize: vertical; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip-btn { border: 1px solid var(--s200); background: #fff; border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; color: var(--s600); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; text-transform: none; }
+.chip-btn.on { background: var(--i50); border-color: var(--i300); color: var(--i700); }
+/* Étape 5 : visuels */
+.dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 2px dashed var(--s300); border-radius: var(--radius); padding: 28px; text-align: center; color: var(--s500); cursor: pointer; background: #fff; text-transform: none; font-weight: 500; }
+.dropzone.over { border-color: var(--i600); background: var(--i50); color: var(--i700); }
+.dropzone i { font-size: 26px; color: var(--i600); }
+.visual-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.visual-card { display: flex; flex-direction: column; overflow: hidden; }
+.visual-img { background: var(--s100); aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center; }
+.visual-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.visual-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.visual-body textarea { min-height: 90px; height: auto; padding: 9px 11px; }
+
 /* Modales */
 .modal { border: 0; padding: 0; border-radius: var(--radius); width: min(460px, 94vw); box-shadow: 0 25px 60px #0f172a40; }
 .modal.wide { width: min(720px, 94vw); }
