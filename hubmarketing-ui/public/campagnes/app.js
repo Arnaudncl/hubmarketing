@@ -149,6 +149,30 @@ function applyPermissions() {
     if (b.dataset.tab in show) b.hidden = !show[b.dataset.tab];
   });
   if (state.tab in show && !show[state.tab]) state.tab = 'planner';
+  // Sous-titre : seulement les étapes accessibles (un gérant s'arrête aux remises).
+  $('#brandSteps').textContent = ['Période', 'Produits', 'Remises', ...(show.creation ? ['Création'] : []), ...(show.publish ? ['Diffusion'] : [])].join(' → ');
+}
+
+// Gérant (sans création IA) : « Valider les remises » enregistre puis passe la campagne en « Validée »,
+// ce qui la signale à l'administrateur (tableau de bord) pour la création des promotions.
+async function validateRemises() {
+  const c = getActive();
+  if (!c) return;
+  if (!(state.draftItems || []).some((i) => i.remisePct > 0)) { notify('warn', 'Saisissez au moins une remise avant de valider.'); return; }
+  if (state.dirty) {
+    await saveDraft();
+    if (state.dirty) return; // enregistrement refusé (conflit, droits…) : le message est déjà affiché
+  }
+  const current = getActive();
+  try {
+    const { json } = await api(`/api/campaigns/${encodeURIComponent(current.id)}`, { method: 'PUT', body: { status: 'validated', baseUpdatedAt: current.updatedAt } });
+    replaceCampaign(json.campaign);
+    notify('ok', 'Remises validées. L’administrateur est prévenu et peut créer les promotions dans Sage et PrestaShop.');
+    render();
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', esc(e.message));
+  }
 }
 
 $('#loginForm').addEventListener('submit', async (ev) => {
@@ -714,9 +738,20 @@ function renderDecision() {
   if (!c) { $('#tab-decision').innerHTML = needActive('decision'); return; }
   const locked = promotionsCreated(c);
   const rights = { remise: !locked && can('discounts.edit'), remove: !locked && can('products.edit') };
-  const head = stepHead(3, 'Remises, simulation de marge &amp; promotions', 'Ajustez la remise de chaque produit, vérifiez la marge puis créez les promotions dans Sage et PrestaShop.',
+  const validated = c.status === 'validated' && !state.dirty;
+  const nextAction = can('creation.ai')
+    ? '<button class="btn primary" data-action="tab" data-tab="creation">Étape suivante : création <i class="fa-solid fa-arrow-right"></i></button>'
+    : locked
+      ? '<span class="badge emerald"><i class="fa-solid fa-check"></i> Promotions créées</span>'
+      : validated
+        ? '<span class="badge emerald"><i class="fa-solid fa-check"></i> Remises validées</span>'
+        : (can('planning.edit') && rights.remise ? '<button class="btn success" data-action="validate-remises"><i class="fa-solid fa-check"></i> Valider les remises</button>' : '');
+  const head = stepHead(3, 'Remises, simulation de marge &amp; promotions',
+    can('promotions.apply')
+      ? 'Ajustez la remise de chaque produit, vérifiez la marge puis créez les promotions dans Sage et PrestaShop.'
+      : 'Ajustez la remise de chaque produit, vérifiez la marge puis validez les remises : l’administrateur créera les promotions.',
     `<button class="btn soft" data-action="export-decision"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
-     <button class="btn primary" data-action="tab" data-tab="creation">Étape suivante : création IA <i class="fa-solid fa-arrow-right"></i></button>`);
+     ${nextAction}`);
   const dataHtml = dataStateHtml();
   if (dataHtml) { $('#tab-decision').innerHTML = head + dataHtml; return; }
 
@@ -1360,6 +1395,7 @@ document.addEventListener('click', (ev) => {
     renderDecision();
   }
   else if (action === 'apply-promos') applyPromotions();
+  else if (action === 'validate-remises') validateRemises();
   else if (action === 'export-decision') exportDecision();
   else if (action === 'export-catalog') exportCatalog();
   else if (action === 'reload-data') loadData();

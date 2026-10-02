@@ -46,7 +46,11 @@ export function buildDashboard({ campaigns = [], activity = [], access = { users
     const when = c.startDate <= today ? 'en cours' : `démarre le ${c.startDate.split('-').reverse().join('/')}`;
     if (!f.products) todo.push({ campaignId: c.id, name: c.name, level: 'warn', text: `Aucun produit (${when})` });
     else if (!f.discounted) todo.push({ campaignId: c.id, name: c.name, level: 'warn', text: `Aucune remise saisie (${when})` });
-    else if (!f.promosCreated && !f.promosFailed) todo.push({ campaignId: c.id, name: c.name, level: 'info', text: `Promotions Sage à créer (${when})` });
+    else if (!f.promosCreated && !f.promosFailed) {
+      todo.push(c.status === 'validated'
+        ? { campaignId: c.id, name: c.name, level: 'warn', text: `Remises validées${c.updatedBy ? ` par ${c.updatedBy}` : ''} : promotions Sage à créer (${when})` }
+        : { campaignId: c.id, name: c.name, level: 'info', text: `Promotions Sage à créer (${when})` });
+    }
     if (f.promosFailed) todo.push({ campaignId: c.id, name: c.name, level: 'error', text: `${f.promosFailed} promotion(s) en échec` });
     if (f.prestaPending) todo.push({ campaignId: c.id, name: c.name, level: 'warn', text: `${f.prestaPending} synchro PrestaShop à vérifier` });
     if (f.alerts) todo.push({ campaignId: c.id, name: c.name, level: 'warn', text: `${f.alerts} marge(s) remisée(s) sous ${MARGIN_ALERT_PCT} %` });

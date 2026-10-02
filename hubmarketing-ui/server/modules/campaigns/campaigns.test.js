@@ -72,6 +72,10 @@ test('API : compte gérant House Insight connecté, sans droit de créer les pro
     const c = await (await call('/', { method: 'POST', cookie, body: { name: 'Test', startDate: '2026-11-01', endDate: '2026-11-10', items: [] } })).json();
     assert.ok(c.campaign?.id);
     assert.equal((await call(`/${c.campaign.id}/promotions/apply`, { method: 'POST', cookie, body: {} })).status, 403);
+    // « Valider les remises » : le gérant passe la campagne en Validée.
+    const v = await call(`/${c.campaign.id}`, { method: 'PUT', cookie, body: { status: 'validated', baseUpdatedAt: c.campaign.updatedAt } });
+    assert.equal(v.status, 200);
+    assert.equal((await v.json()).campaign.status, 'validated');
     assert.equal((await call('/admin/access', { cookie })).status, 403);
     // Étape 5 réservée : un gérant ne peut pas déposer de visuel, mais peut les lister.
     assert.equal((await call(`/${c.campaign.id}/visuals`, { method: 'POST', cookie, body: {} })).status, 403);
@@ -183,6 +187,8 @@ test('tableau de bord : en cours, à venir, points à traiter', () => {
   assert.deepEqual(d.next.map((c) => c.name), ['Outdoor', 'Black Friday']);
   assert.ok(d.todo.some((t) => t.campaignId === '2' && /Aucun produit/.test(t.text)));
   assert.ok(d.todo.some((t) => t.campaignId === '1' && /Promotions Sage à créer/.test(t.text)));
+  const v = buildDashboard({ today: '2026-10-10', campaigns: [{ id: '9', name: 'Validée', startDate: '2026-10-12', endDate: '2026-10-20', status: 'validated', updatedBy: 'Mimsy', items: [{ ref: 'A', remisePct: 10 }] }] });
+  assert.ok(v.todo.some((t) => /Remises validées par Mimsy : promotions Sage à créer/.test(t.text)));
 });
 
 test('promotions : une promotion Sage par taux, intitulé ≤ 35 caractères', () => {
