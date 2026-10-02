@@ -398,10 +398,10 @@ test('Outlook : décision de synchronisation', () => {
 test('stratégie : répartition exacte du budget, dépensé et notes conservés', () => {
   const ch = allocate(500000, 'destockage');
   assert.equal(ch.reduce((a, c) => a + c.planned, 0), 500000);
-  assert.equal(ch.find((c) => c.key === 'meta').planned, 200000);
-  const odd = allocate(123456, 'trafic', [{ key: 'radio', spent: 15000, notes: 'NRJ' }]);
+  assert.equal(ch.find((c) => c.key === 'meta').planned, 250000);
+  const odd = allocate(123456, 'trafic', [{ key: 'tiktok', spent: 15000, notes: 'Reels' }]);
   assert.equal(odd.reduce((a, c) => a + c.planned, 0), 123456);
-  assert.deepEqual([odd.find((c) => c.key === 'radio').spent, odd.find((c) => c.key === 'radio').notes], [15000, 'NRJ']);
+  assert.deepEqual([odd.find((c) => c.key === 'tiktok').spent, odd.find((c) => c.key === 'tiktok').notes], [15000, 'Reels']);
   assert.equal(allocate(0).reduce((a, c) => a + c.planned, 0), 0);
 });
 
@@ -412,13 +412,13 @@ test('stratégie : temps forts selon la durée de la campagne', () => {
 });
 
 test('stratégie : indicateurs, dépassements et consigne ChatGPT', () => {
-  const st = { budget: 100000, objective: 'ca', caTarget: 2000000, channels: [{ key: 'meta', planned: 80000, spent: 120000, notes: '' }, { key: 'radio', planned: 30000, spent: 0, notes: 'NRJ' }], phases: [{ label: 'Lancement', date: '2026-11-10', actions: 'Go' }] };
+  const st = { budget: 100000, objective: 'ca', caTarget: 2000000, channels: [{ key: 'meta', planned: 80000, spent: 120000, notes: '' }, { key: 'tiktok', planned: 30000, spent: 0, notes: 'Reels' }], phases: [{ label: 'Lancement', date: '2026-11-10', actions: 'Go' }] };
   const t = strategyTotals(st);
   assert.deepEqual([t.planned, t.spent, t.remaining, t.overPlanned, t.overSpent, t.shareOfCa, t.roi], [110000, 120000, -20000, true, true, 5, 20]);
   assert.equal(strategyTotals({ budget: 0, channels: [] }).roi, null);
   const p = buildStrategyPrompt({ campaign: { name: 'Black Friday', startDate: '2026-11-10', endDate: '2026-11-30' }, strategy: st, products: [{ name: 'Canapé Ailsa', priceTtc: 189900, discountedTtc: 151920, remisePct: 20 }] });
   assert.match(p, /Budget total : 100 000 F/);
-  assert.ok(p.includes('Radio : 30 000 F (NRJ)'));
+  assert.ok(p.includes('TikTok Ads : 30 000 F (Reels)'));
   assert.ok(p.includes('151 920 F au lieu de 189 900 F (-20 %)'));
   assert.ok(p.includes('Lancement (10/11/2026)'));
 });
@@ -434,4 +434,9 @@ test('stratégie : nettoyage des données reçues', () => {
   assert.equal(s.phases[0].label, 'Temps fort');
   assert.equal(s.phases[0].actions.length, 1000);
   assert.equal(sanitizeStrategy(null).channels.length, 0);
+});
+
+test('stratégie : budget sur les canaux numériques uniquement', () => {
+  for (const key of ['radio', 'print', 'plv']) assert.equal(sanitizeStrategy({ channels: [{ key, planned: 1000 }] }).channels.length, 0);
+  assert.deepEqual(allocate(100000).map((c) => c.key), ['meta', 'google', 'tiktok', 'influence', 'newsletter', 'reserve']);
 });

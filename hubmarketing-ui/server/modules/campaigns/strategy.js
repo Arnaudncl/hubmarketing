@@ -1,7 +1,7 @@
 // Stratégie marketing d'une campagne (étape 5) : budget fixé par l'administrateur, répartition par
 // canal (prévu / dépensé), temps forts datés. Enregistrée dans la campagne (campaign.strategy).
 
-export const STRATEGY_CHANNELS = ['meta', 'google', 'radio', 'print', 'plv', 'influence', 'newsletter', 'reserve'];
+export const STRATEGY_CHANNELS = ['meta', 'google', 'tiktok', 'influence', 'newsletter', 'reserve'] // numérique uniquement;
 export const STRATEGY_OBJECTIVES = ['destockage', 'trafic', 'notoriete', 'ca'];
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const money = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(n, 1e10) : 0; };

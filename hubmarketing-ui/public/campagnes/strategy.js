@@ -1,21 +1,20 @@
 // Stratégie marketing et budget (étape 5) : module ES pur, testé côté Node.
 
+// Budget réservé aux canaux numériques.
 export const CHANNELS = [
   { key: 'meta', label: 'Meta Ads (Facebook / Instagram sponsorisé)' },
-  { key: 'google', label: 'Google Ads' },
-  { key: 'radio', label: 'Radio' },
-  { key: 'print', label: 'Flyers / presse / print' },
-  { key: 'plv', label: 'PLV et affichage magasin' },
-  { key: 'influence', label: 'Influence / partenariats' },
+  { key: 'google', label: 'Google Ads (Search, Shopping, YouTube)' },
+  { key: 'tiktok', label: 'TikTok Ads' },
+  { key: 'influence', label: 'Influence / créateurs de contenu' },
   { key: 'newsletter', label: 'Newsletter / SMS' },
-  { key: 'reserve', label: 'Réserve (imprévus, relance)' },
+  { key: 'reserve', label: 'Réserve (boost des publications qui marchent)' },
 ];
 
 export const OBJECTIVES = {
-  destockage: { label: 'Déstockage', split: { meta: 40, google: 15, radio: 5, print: 10, plv: 15, influence: 0, newsletter: 5, reserve: 10 } },
-  trafic: { label: 'Trafic en magasin', split: { meta: 30, google: 5, radio: 20, print: 20, plv: 10, influence: 0, newsletter: 5, reserve: 10 } },
-  notoriete: { label: 'Notoriété / image', split: { meta: 40, google: 10, radio: 10, print: 0, plv: 5, influence: 25, newsletter: 0, reserve: 10 } },
-  ca: { label: 'Chiffre d’affaires', split: { meta: 35, google: 20, radio: 10, print: 10, plv: 10, influence: 0, newsletter: 5, reserve: 10 } },
+  destockage: { label: 'Déstockage', split: { meta: 50, google: 20, tiktok: 10, influence: 0, newsletter: 10, reserve: 10 } },
+  trafic: { label: 'Trafic en magasin', split: { meta: 50, google: 15, tiktok: 10, influence: 5, newsletter: 10, reserve: 10 } },
+  notoriete: { label: 'Notoriété / image', split: { meta: 40, google: 10, tiktok: 20, influence: 20, newsletter: 0, reserve: 10 } },
+  ca: { label: 'Chiffre d’affaires', split: { meta: 45, google: 30, tiktok: 5, influence: 0, newsletter: 10, reserve: 10 } },
 };
 
 const ROUND = 1000; // montants arrondis au millier de francs
@@ -45,7 +44,7 @@ export function defaultPhases(startDate, endDate) {
   const days = Math.round((new Date(y2, m2 - 1, d2) - new Date(y1, m1 - 1, d1)) / 86_400_000);
   const phases = [
     { label: 'Teaser', date: shift(startDate, -3), actions: 'Story « bientôt », visuel mystère, annonce newsletter.' },
-    { label: 'Lancement', date: startDate, actions: 'Publication des visuels produits, sponsorisation Meta, PLV en magasin, radio.' },
+    { label: 'Lancement', date: startDate, actions: 'Publication des visuels produits, sponsorisation Meta et Google, newsletter de lancement.' },
   ];
   if (days >= 6) phases.push({ label: 'Relance', date: shift(startDate, Math.floor(days / 2)), actions: 'Focus sur les meilleures ventes, nouvelle sponsorisation, rappel des prix.' });
   if (days >= 3) phases.push({ label: 'Dernière chance', date: shift(endDate, -2), actions: '« Plus que 2 jours », stories compte à rebours, relance newsletter / SMS.' });
@@ -86,6 +85,7 @@ export function buildStrategyPrompt({ campaign, strategy, products = [] }) {
     'Produits mis en avant (prix exacts, à ne pas modifier) :',
     ...products.map((p) => `- ${p.name} : ${p.remisePct > 0 ? `${fmt(p.discountedTtc)} au lieu de ${fmt(p.priceTtc)} (-${p.remisePct} %)` : fmt(p.priceTtc)}`),
     '',
-    'Donne : 1) le calendrier jour par jour (canal, action, message, budget du jour) ; 2) pour Meta Ads : audiences locales (Nouméa et Grand Nouméa), formats, durée et budget par ensemble de publicités ; 3) les messages clés par temps fort ; 4) les indicateurs à suivre et les seuils pour ajuster le budget en cours de campagne.',
+    'Le budget est uniquement numérique (réseaux sociaux, Google, influence, newsletter / SMS).',
+    'Donne : 1) le calendrier jour par jour (canal, action, message, budget du jour) ; 2) pour Meta Ads et TikTok Ads : audiences locales (Nouméa et Grand Nouméa), formats, durée et budget par ensemble de publicités ; 3) les messages clés par temps fort ; 4) les indicateurs à suivre et les seuils pour ajuster le budget en cours de campagne.',
   ].join('\n');
 }
