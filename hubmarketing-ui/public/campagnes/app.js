@@ -129,7 +129,8 @@ function showForbidden(message) {
 
 async function logout() {
   if (!confirmDiscard()) return;
-  try { await fetch('/api/system/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* déjà déconnecté */ }
+  await Promise.all(['/api/campaigns/auth/logout', '/api/system/auth/logout'].map((u) =>
+    fetch(u, { method: 'POST', credentials: 'same-origin' }).catch(() => null)));
   state.me = null;
   $('#notices').innerHTML = '';
   setDirty(false);
@@ -153,13 +154,15 @@ $('#loginForm').addEventListener('submit', async (ev) => {
   if (!username) { $('#loginError').textContent = 'Saisissez votre identifiant.'; return; }
   if (!password) { $('#loginError').textContent = 'Saisissez votre mot de passe Windows.'; return; }
   try {
-    const res = await fetch('/api/system/auth/login', {
+    // Compte House Insight d'abord ; si c'est un compte Windows, connexion Windows.
+    const post = (url) => fetch(url, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || json?.ok === false) { $('#loginError').textContent = json?.message || 'Connexion refusée.'; return; }
+    }).then(async (r) => ({ r, json: await r.json().catch(() => ({})) }));
+    let { r: res, json } = await post('/api/campaigns/auth/login');
+    if (res.status === 404 && json?.code === 'NOT_LOCAL_ACCOUNT') ({ r: res, json } = await post('/api/system/auth/login'));
+    if (!res.ok || json?.ok === false) { $('#loginError').textContent = json?.error || json?.message || 'Connexion refusée.'; return; }
     $('#lgPass').value = '';
     $('#login').hidden = true;
     $('#steps').hidden = false;
@@ -946,17 +949,21 @@ function renderAccessEditor(a) {
   const roleOptions = (sel) => roleIds.map((r) => `<option value="${esc(r)}" ${r === sel ? 'selected' : ''}>${esc(a.roles[r].label)}</option>`).join('');
   return `<div class="card">
     <div class="tbl-head"><div><h3><i class="fa-solid fa-user-lock" style="color:#4f46e5"></i> Utilisateurs &amp; droits</h3>
-      <p class="small muted">Comptes Windows autorisés sur la page Campagnes. Connexion avec mot de passe obligatoire.${a.envAdmins?.length ? ` Toujours administrateur (server.env) : ${a.envAdmins.map(esc).join(', ')}.` : ''}</p></div>
+      <p class="small muted">Chaque utilisateur se connecte soit avec son compte Windows (mot de passe Windows), soit avec un compte House Insight dont vous définissez le mot de passe.${a.envAdmins?.length ? ` Toujours administrateur (server.env) : ${a.envAdmins.map(esc).join(', ')}.` : ''}</p></div>
       <div class="actions">${state.admin.dirty ? '<span class="badge amber">Non enregistré</span>' : a.updatedAt ? `<span class="small muted">Modifié le ${new Date(a.updatedAt).toLocaleString('fr-FR')} par ${esc(a.updatedBy)}</span>` : ''}
         <button class="btn primary sm" data-action="admin-save-access" ${state.admin.dirty ? '' : 'disabled'}>Enregistrer les droits</button></div></div>
-    <div class="table-wrap"><table class="tbl"><thead><tr><th>Identifiant Windows</th><th>Nom affiché</th><th>Rôle</th><th class="ctr">Actif</th><th class="num"></th></tr></thead><tbody>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>Identifiant</th><th>Nom affiché</th><th>Rôle</th><th>Connexion</th><th class="ctr">Actif</th><th class="num"></th></tr></thead><tbody>
       ${a.users.map((u, i) => `<tr>
-        <td><input class="field sm" value="${esc(u.username)}" data-input="admin-user" data-idx="${i}" data-field="username" aria-label="Identifiant Windows" placeholder="prenom.nom"></td>
+        <td><input class="field sm" value="${esc(u.username)}" data-input="admin-user" data-idx="${i}" data-field="username" aria-label="Identifiant" placeholder="prenom.nom"></td>
         <td><input class="field sm" value="${esc(u.displayName)}" data-input="admin-user" data-idx="${i}" data-field="displayName" aria-label="Nom affiché" placeholder="Prénom Nom"></td>
         <td><select class="field sm" data-input="admin-user" data-idx="${i}" data-field="role" aria-label="Rôle">${roleOptions(u.role)}</select></td>
+        <td><select class="field sm" data-input="admin-user" data-idx="${i}" data-field="auth" aria-label="Type de connexion">
+          <option value="windows" ${u.auth !== 'local' ? 'selected' : ''}>Windows</option><option value="local" ${u.auth === 'local' ? 'selected' : ''}>Compte House Insight</option></select>
+          ${u.auth === 'local' ? `<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">${u.hasPassword ? '<span class="badge emerald"><i class="fa-solid fa-key"></i> Mot de passe défini</span>' : '<span class="badge amber">Pas de mot de passe</span>'}
+            <button class="btn light sm" data-action="admin-set-password" data-idx="${i}" ${state.admin.dirty ? 'disabled title="Enregistrez d’abord les droits"' : ''}>${u.hasPassword ? 'Réinitialiser' : 'Définir'}</button></div>` : ''}</td>
         <td class="ctr"><input type="checkbox" class="chk" ${u.active ? 'checked' : ''} data-input="admin-user" data-idx="${i}" data-field="active" aria-label="Compte actif"></td>
         <td class="num"><button class="icon-btn" data-action="admin-remove-user" data-idx="${i}" aria-label="Retirer ${esc(u.username)}"><i class="fa-solid fa-trash"></i></button></td></tr>`).join('')}
-      <tr><td colspan="5"><button class="btn light sm" data-action="admin-add-user"><i class="fa-solid fa-user-plus"></i> Ajouter un utilisateur</button></td></tr>
+      <tr><td colspan="6"><button class="btn light sm" data-action="admin-add-user"><i class="fa-solid fa-user-plus"></i> Ajouter un utilisateur</button></td></tr>
     </tbody></table></div>
     <div class="tbl-head" style="border-top:1px solid var(--s100)"><h3>Rôles et permissions</h3>
       <div class="actions"><input class="field sm" id="newRoleName" placeholder="Nom du nouveau rôle" maxlength="60" aria-label="Nom du nouveau rôle"><button class="btn light sm" data-action="admin-add-role"><i class="fa-solid fa-plus"></i> Ajouter le rôle</button></div></div>
@@ -965,6 +972,43 @@ function renderAccessEditor(a) {
     </tbody></table></div>
   </div>`;
 }
+
+let pwdUser = null;
+function openPasswordModal(user) {
+  if (!user?.username || state.admin.dirty) return;
+  pwdUser = user;
+  const min = state.admin.access?.passwordMinLength || 8;
+  $('#pwdTitle').textContent = `${user.hasPassword ? 'Réinitialiser' : 'Définir'} le mot de passe de ${user.displayName || user.username}`;
+  $('#pwdHint').textContent = `Identifiant de connexion : ${user.username}. Au moins ${min} caractères. Communiquez-le à la personne de vive voix, pas par écrit.`;
+  $('#pwd1').value = ''; $('#pwd2').value = ''; $('#pwdError').textContent = '';
+  $('#pwdShow').checked = false; $('#pwd1').type = 'password'; $('#pwd2').type = 'password';
+  $('#pwdModal').showModal();
+  $('#pwd1').focus();
+}
+$('#pwdShow').addEventListener('change', () => { const t = $('#pwdShow').checked ? 'text' : 'password'; $('#pwd1').type = t; $('#pwd2').type = t; });
+['pwd1', 'pwd2'].forEach((id) => $(`#${id}`).addEventListener('input', () => { $('#pwdError').textContent = ''; }));
+$('#pwdForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const min = state.admin.access?.passwordMinLength || 8;
+  const p1 = $('#pwd1').value; const p2 = $('#pwd2').value;
+  if (p1.length < min) { $('#pwdError').textContent = `Le mot de passe doit contenir au moins ${min} caractères.`; return; }
+  if (p1 !== p2) { $('#pwdError').textContent = 'Les deux mots de passe ne sont pas identiques.'; return; }
+  try {
+    $('#pwdSubmit').disabled = true;
+    await api(`/api/campaigns/admin/users/${encodeURIComponent(pwdUser.username)}/password`, { method: 'POST', body: { password: p1 } });
+    $('#pwdModal').close();
+    $('#pwd1').value = ''; $('#pwd2').value = '';
+    notify('ok', `Mot de passe enregistré pour ${esc(pwdUser.displayName || pwdUser.username)}.`);
+    state.admin.access = null;
+    loadAdmin();
+  } catch (e) {
+    if (e instanceof AuthError) { $('#pwdModal').close(); return showLogin(); }
+    $('#pwdError').textContent = e.message;
+  } finally {
+    $('#pwdSubmit').disabled = false;
+  }
+});
+document.querySelectorAll('#pwdModal [data-close]').forEach((b) => b.addEventListener('click', () => { $('#pwd1').value = ''; $('#pwd2').value = ''; $('#pwdModal').close(); }));
 
 function setAdminDirty() { state.admin.dirty = true; renderAdmin(); }
 
@@ -1055,8 +1099,9 @@ document.addEventListener('click', (ev) => {
   else if (action === 'outlook-sync') syncOutlook();
   else if (action === 'logout') logout();
   else if (action === 'admin-refresh') loadAdmin();
+  else if (action === 'admin-set-password') openPasswordModal(state.admin.access.users[Number(el.dataset.idx)]);
   else if (action === 'admin-save-access') saveAccess();
-  else if (action === 'admin-add-user') { state.admin.access.users.push({ username: '', displayName: '', role: 'gerant' in state.admin.access.roles ? 'gerant' : 'lecture', active: true }); setAdminDirty(); }
+  else if (action === 'admin-add-user') { state.admin.access.users.push({ username: '', displayName: '', role: 'gerant' in state.admin.access.roles ? 'gerant' : 'lecture', auth: 'local', active: true, hasPassword: false }); setAdminDirty(); }
   else if (action === 'admin-remove-user') { state.admin.access.users.splice(Number(el.dataset.idx), 1); setAdminDirty(); }
   else if (action === 'admin-add-role') {
     const label = ($('#newRoleName')?.value || '').trim();

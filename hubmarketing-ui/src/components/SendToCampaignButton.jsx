@@ -72,12 +72,14 @@ export default function SendToCampaignButton({ rows = [], apiBase = "/api", T })
     if (!login.username.trim() || !login.password) { setError("Saisissez votre identifiant et votre mot de passe Windows."); return; }
     setBusy(true);
     try {
-      const r = await fetch(`${apiBase}/system/auth/login`, {
+      // Compte House Insight d'abord ; si c'est un compte Windows, connexion Windows.
+      const post = (path) => fetch(`${apiBase}${path}`, {
         method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: login.username.trim(), password: login.password }),
-      });
-      const json = await r.json().catch(() => ({}));
-      if (!r.ok || json?.ok === false) throw new Error(json?.message || "Connexion refusée.");
+      }).then(async (res) => ({ res, json: await res.json().catch(() => ({})) }));
+      let { res, json } = await post("/campaigns/auth/login");
+      if (res.status === 404 && json?.code === "NOT_LOCAL_ACCOUNT") ({ res, json } = await post("/system/auth/login"));
+      if (!res.ok || json?.ok === false) throw new Error(json?.error || json?.message || "Connexion refusée.");
       setLogin((l) => ({ ...l, password: "" }));
       setReloadKey((k) => k + 1);
     } catch (e) {
@@ -149,7 +151,7 @@ export default function SendToCampaignButton({ rows = [], apiBase = "/api", T })
             <strong style={{ fontSize: 16, color: T.textPrimary }}>Envoyer vers une campagne marketing</strong>
             {needLogin && !result ? (
               <>
-                <span style={{ fontSize: 12.5, color: T.textSecondary }}>Connectez-vous avec votre compte Windows (mot de passe obligatoire) pour accéder aux campagnes.</span>
+                <span style={{ fontSize: 12.5, color: T.textSecondary }}>Connectez-vous avec votre compte House Insight ou Windows pour accéder aux campagnes.</span>
                 <input value={login.username} onChange={(e) => { setLogin({ ...login, username: e.target.value }); setError(""); }} placeholder="Identifiant (prenom.nom)" autoComplete="username" style={field} aria-label="Identifiant Windows" />
                 <input type="password" value={login.password} onChange={(e) => { setLogin({ ...login, password: e.target.value }); setError(""); }} onKeyDown={(e) => { if (e.key === "Enter") doLogin(); }} placeholder="Mot de passe" autoComplete="current-password" style={field} aria-label="Mot de passe Windows" />
                 {error && <span role="alert" style={{ fontSize: 12.5, color: T.danger }}>{error}</span>}

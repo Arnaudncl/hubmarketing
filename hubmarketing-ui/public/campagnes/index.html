@@ -34,7 +34,7 @@
 
     <section id="login" class="card login-card" hidden>
       <h2>Connexion</h2>
-      <p class="muted">Identifiez-vous avec votre compte Windows House Store (identifiant et mot de passe de session).</p>
+      <p class="muted">Identifiez-vous avec le compte que l’administrateur vous a donné, ou avec votre compte Windows House Store.</p>
       <form id="loginForm" class="modal-in" style="padding:0" novalidate>
         <div><label class="lbl" for="lgUser">Identifiant</label><input id="lgUser" class="field" name="username" autocomplete="username" placeholder="prenom.nom" required></div>
         <div><label class="lbl" for="lgPass">Mot de passe</label><input id="lgPass" class="field" name="password" type="password" autocomplete="current-password" required></div>
@@ -77,6 +77,21 @@
       <div class="modal-foot">
         <button type="button" class="btn soft" data-close>Annuler</button>
         <button type="submit" class="btn primary" id="pmSubmit">Enregistrer et sélectionner</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pwdModal" class="modal">
+    <form class="modal-in" id="pwdForm" novalidate>
+      <h3 id="pwdTitle">Définir le mot de passe</h3>
+      <p class="small muted" id="pwdHint"></p>
+      <div><label class="lbl" for="pwd1">Nouveau mot de passe</label><input id="pwd1" class="field" type="password" autocomplete="new-password"></div>
+      <div><label class="lbl" for="pwd2">Confirmer le mot de passe</label><input id="pwd2" class="field" type="password" autocomplete="new-password"></div>
+      <label class="small" style="display:flex;gap:8px;align-items:center;text-transform:none;font-weight:500"><input type="checkbox" id="pwdShow" class="chk"> Afficher les mots de passe</label>
+      <div class="field-error" id="pwdError" role="alert"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn soft" data-close>Annuler</button>
+        <button type="submit" class="btn primary" id="pwdSubmit">Enregistrer le mot de passe</button>
       </div>
     </form>
   </dialog>

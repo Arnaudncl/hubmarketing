@@ -6,6 +6,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import crypto from 'node:crypto';
+import { Buffer } from 'node:buffer';
+
+// ── Comptes House Insight (identifiant + mot de passe gérés par l'administrateur) ──
+export const PASSWORD_MIN_LENGTH = 8;
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(password), salt, 64);
+  return `scrypt$${salt.toString('base64')}$${hash.toString('base64')}`;
+}
+export function verifyPassword(password, stored) {
+  const [algo, saltB64, hashB64] = String(stored || '').split('$');
+  if (algo !== 'scrypt' || !saltB64 || !hashB64) return false;
+  const expected = Buffer.from(hashB64, 'base64');
+  const actual = crypto.scryptSync(String(password), Buffer.from(saltB64, 'base64'), expected.length);
+  return crypto.timingSafeEqual(actual, expected);
+}
+// Jeton de session signé (HMAC) : "<base64url(payload)>.<signature>"
+export function signSession(payload, secret) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+export function verifySession(token, secret, now = Date.now()) {
+  const [body, sig] = String(token || '').split('.');
+  if (!body || !sig) return null;
+  const expected = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  const a = Buffer.from(sig); const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    return payload?.exp > now ? payload : null;
+  } catch { return null; }
+}
 
 export const PERMISSIONS = [
   { key: 'view', label: 'Voir les campagnes' },
@@ -52,7 +86,10 @@ export function sanitizeAccess(raw) {
     if (!username || seen.has(username)) continue;
     seen.add(username);
     const role = roles[str(u?.role, 30)] ? str(u.role, 30) : 'lecture';
-    users.push({ username, displayName: str(u?.displayName, 80), role, active: u?.active !== false });
+    const auth = u?.auth === 'local' ? 'local' : 'windows';
+    const user = { username, displayName: str(u?.displayName, 80), role, active: u?.active !== false, auth };
+    if (auth === 'local' && typeof u?.passwordHash === 'string' && u.passwordHash.startsWith('scrypt$')) user.passwordHash = u.passwordHash;
+    users.push(user);
   }
   return { roles, users };
 }
@@ -66,10 +103,18 @@ export function resolveAccess(access, username, { serverLocal = false, envAdmins
   const user = (access.users || []).find((u) => u.username === name && u.active);
   const role = user && access.roles[user.role];
   if (!role) return null;
-  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, permissions: new Set(role.permissions) };
+  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, permissions: new Set(role.permissions) };
 }
 
 // Contrôle d'une modification des produits/remises selon les droits.
+// Vue envoyée au navigateur : jamais le hachage du mot de passe.
+export function publicAccess(access) {
+  return {
+    ...access,
+    users: (access.users || []).map(({ passwordHash, ...u }) => ({ ...u, hasPassword: !!passwordHash })),
+  };
+}
+
 export function checkItemsChange(before = [], after = [], permissions) {
   const prev = new Map(before.map((i) => [i.ref, Number(i.remisePct) || 0]));
   const next = new Map(after.map((i) => [i.ref, Number(i.remisePct) || 0]));
@@ -98,10 +143,23 @@ export function createAccessStore({ dataDir }) {
       const raw = readJson(accessFile, null);
       return { ...sanitizeAccess(raw || { roles: DEFAULT_ROLES, users: [] }), updatedAt: raw?.updatedAt || null, updatedBy: raw?.updatedBy || '' };
     },
+    // Les mots de passe ne transitent jamais par cette sauvegarde : on reprend les hachages existants.
     save(raw, by) {
-      const clean = { ...sanitizeAccess(raw), updatedAt: new Date().toISOString(), updatedBy: by };
+      const existing = new Map((this.get().users || []).map((u) => [u.username, u.passwordHash]));
+      const incoming = { ...raw, users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => ({ ...u, passwordHash: existing.get(normalizeUser(u?.username)) })) };
+      const clean = { ...sanitizeAccess(incoming), updatedAt: new Date().toISOString(), updatedBy: by };
       writeJson(accessFile, clean);
       return clean;
+    },
+    setPassword(username, password, by) {
+      const current = this.get();
+      const user = current.users.find((u) => u.username === normalizeUser(username));
+      if (!user) return { error: 'Utilisateur introuvable : enregistrez d’abord les droits.' };
+      if (user.auth !== 'local') return { error: 'Ce compte se connecte avec Windows : choisissez « Compte House Insight » d’abord.' };
+      if (String(password || '').length < PASSWORD_MIN_LENGTH) return { error: `Le mot de passe doit contenir au moins ${PASSWORD_MIN_LENGTH} caractères.` };
+      user.passwordHash = hashPassword(password);
+      writeJson(accessFile, { ...current, updatedAt: new Date().toISOString(), updatedBy: by });
+      return { ok: true };
     },
     log(entry) {
       try {

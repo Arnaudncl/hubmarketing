@@ -9,7 +9,85 @@ import {
 import { createCampaignStore, sanitizeCampaignInput } from './store.js';
 import { campaignToEvent, eventToCampaignFields, decideSync } from './outlook-sync.js';
 import { buildPromotionIntitule, buildPromotionPlan, mergePromotionResults } from './promotions.js';
-import { DEFAULT_ROLES, sanitizeAccess, resolveAccess, checkItemsChange, normalizeUser } from './access.js';
+import {
+  DEFAULT_ROLES, sanitizeAccess, resolveAccess, checkItemsChange, normalizeUser,
+  hashPassword, verifyPassword, signSession, verifySession, publicAccess, createAccessStore,
+} from './access.js';
+
+test('comptes House Insight : mot de passe haché, jamais renvoyé, conservé à la sauvegarde', () => {
+  const h = hashPassword('Bonjour2026!');
+  assert.ok(h.startsWith('scrypt$'));
+  assert.ok(verifyPassword('Bonjour2026!', h));
+  assert.ok(!verifyPassword('bonjour2026!', h));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'access-'));
+  try {
+    const store = createAccessStore({ dataDir: dir });
+    store.save({ roles: DEFAULT_ROLES, users: [{ username: 'mimsy.l', role: 'gerant', auth: 'local' }] }, 'test');
+    assert.ok(store.setPassword('mimsy.l', 'court').error);
+    assert.ok(store.setPassword('MIMSY.L', 'MotDePasse8').ok);
+    // Sauvegarde des droits depuis le navigateur (sans hachage) : le mot de passe reste valable.
+    store.save({ roles: DEFAULT_ROLES, users: [{ username: 'mimsy.l', role: 'gerant', auth: 'local', passwordHash: 'scrypt$pirate$x' }] }, 'test');
+    const user = store.get().users[0];
+    assert.ok(verifyPassword('MotDePasse8', user.passwordHash));
+    const pub = publicAccess(store.get()).users[0];
+    assert.equal(pub.passwordHash, undefined);
+    assert.equal(pub.hasPassword, true);
+    // Repasser en compte Windows efface le mot de passe local.
+    store.save({ roles: DEFAULT_ROLES, users: [{ username: 'mimsy.l', role: 'gerant', auth: 'windows' }] }, 'test');
+    assert.equal(store.get().users[0].passwordHash, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('API : compte gérant House Insight connecté, sans droit de créer les promotions, blocage après 5 échecs', async () => {
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'campaigns-api-'));
+  const store = createAccessStore({ dataDir: dir });
+  store.save({ roles: DEFAULT_ROLES, users: [{ username: 'gerant.test', role: 'gerant', auth: 'local' }] }, 'test');
+  const secretPwd = `Test-${Math.random().toString(36).slice(2)}-Pwd`;
+  store.setPassword('gerant.test', secretPwd, 'test');
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({
+    dataDir: dir, isServerLocal: () => false, resolveSession: () => null,
+    runReportingQuery: async () => [], isReportingEnabled: () => false,
+    salesLinesTable: 'x', salesDateColumn: 'x', salesFilterSql: '1=1', createPromotionsBatch: async () => ({ status: 200, json: { results: [] } }),
+  }));
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  const call = (p, { method = 'GET', body, cookie } = {}) => fetch(base + p, {
+    method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: body ? JSON.stringify(body) : undefined,
+  });
+  try {
+    assert.equal((await call('/')).status, 401);
+    assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'inconnu', password: 'x' } })).status, 404);
+    const ok = await call('/auth/login', { method: 'POST', body: { username: 'Gerant.Test', password: secretPwd } });
+    assert.equal(ok.status, 200);
+    const cookie = ok.headers.get('set-cookie').split(';')[0];
+    const me = await (await call('/me', { cookie })).json();
+    assert.equal(me.role, 'gerant');
+    assert.ok(!me.permissions.includes('promotions.apply'));
+    const c = await (await call('/', { method: 'POST', cookie, body: { name: 'Test', startDate: '2026-11-01', endDate: '2026-11-10', items: [] } })).json();
+    assert.ok(c.campaign?.id);
+    assert.equal((await call(`/${c.campaign.id}/promotions/apply`, { method: 'POST', cookie, body: {} })).status, 403);
+    assert.equal((await call('/admin/access', { cookie })).status, 403);
+    for (let i = 0; i < 5; i++) await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: 'mauvais' } });
+    assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: secretPwd } })).status, 429);
+    assert.equal((await call('/me', { cookie: `${cookie}x` })).status, 401);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sessions House Insight : signature et expiration', () => {
+  const t = signSession({ u: 'mimsy.l', exp: 2_000 }, 'secret');
+  assert.equal(verifySession(t, 'secret', 1_000).u, 'mimsy.l');
+  assert.equal(verifySession(t, 'secret', 3_000), null);
+  assert.equal(verifySession(t, 'autre', 1_000), null);
+  assert.equal(verifySession(`${t.split('.')[0]}x.${t.split('.')[1]}`, 'secret', 1_000), null);
+});
 import { buildDashboard } from './dashboard.js';
 
 test('droits : gérant sans création de promotions, admin forcé, compte inconnu refusé', () => {

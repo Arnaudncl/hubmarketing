@@ -8,13 +8,38 @@
 //  - /admin/* : gestion des droits et tableau de bord administrateur
 import express from 'express';
 import process from 'node:process';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { createCampaignStore, sanitizeCampaignInput } from './store.js';
 import { readOutlookConfig, createGraphClient, createOutlookSync } from './outlook-sync.js';
 import { buildPromotionPlan, mergePromotionResults } from './promotions.js';
-import { PERMISSIONS, createAccessStore, resolveAccess, checkItemsChange } from './access.js';
+import {
+  PERMISSIONS, PASSWORD_MIN_LENGTH, createAccessStore, resolveAccess, checkItemsChange, publicAccess,
+  normalizeUser, verifyPassword, signSession, verifySession,
+} from './access.js';
 import { buildDashboard } from './dashboard.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
+const SESSION_COOKIE = 'hi_campaigns';
+const SESSION_HOURS = 12;
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_LOCK_MS = 5 * 60 * 1000;
+const readCookie = (req, name) => {
+  const part = String(req.headers?.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`));
+  return part ? decodeURIComponent(part.slice(name.length + 1)) : '';
+};
+// Secret de signature des sessions : réglage serveur, sinon fichier généré une fois dans le dossier de données.
+function loadSessionSecret(dataDir) {
+  const fromEnv = String(process.env.CAMPAIGNS_SESSION_SECRET || process.env.ACCESS_CONTROL_SECRET || '').trim();
+  if (fromEnv) return fromEnv;
+  const file = path.join(dataDir, 'campaigns', 'session-secret');
+  try { return fs.readFileSync(file, 'utf8').trim(); } catch { /* à créer */ }
+  const secret = crypto.randomBytes(32).toString('hex');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
+  return secret;
+}
 const STATUS_LABELS = { draft: 'Brouillon', validated: 'Validée', published: 'Publiée', done: 'Terminée' };
 
 export function createCampaignsRouter({
@@ -33,6 +58,8 @@ export function createCampaignsRouter({
   const store = createCampaignStore({ dataDir });
   const accessStore = createAccessStore({ dataDir });
   const envAdmins = String(process.env.CAMPAIGNS_ADMINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const sessionSecret = loadSessionSecret(dataDir);
+  const failures = new Map(); // identifiant -> { count, until }
 
   const outlookCfg = readOutlookConfig();
   const outlook = outlookCfg.enabled
@@ -40,17 +67,52 @@ export function createCampaignsRouter({
     : null;
   outlook?.start();
 
+  // ── Connexion par compte House Insight (avant le contrôle des droits) ───────
+  router.post('/auth/login', (req, res) => {
+    const username = normalizeUser(req.body?.username);
+    const password = String(req.body?.password || '');
+    if (!username || !password) return res.status(400).json({ error: 'Saisissez votre identifiant et votre mot de passe.' });
+    const lock = failures.get(username);
+    if (lock?.until > Date.now()) {
+      return res.status(429).json({ error: `Trop d’essais. Réessayez dans ${Math.ceil((lock.until - Date.now()) / 60000)} min.` });
+    }
+    const user = accessStore.get().users.find((u) => u.username === username && u.active);
+    // Compte Windows (ou inconnu ici) : le navigateur bascule sur la connexion Windows.
+    if (!user || user.auth !== 'local') return res.status(404).json({ code: 'NOT_LOCAL_ACCOUNT', error: 'Compte Windows.' });
+    if (!user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+      const count = (lock?.until > Date.now() ? 0 : (lock?.count || 0)) + 1;
+      failures.set(username, { count, until: count >= LOGIN_MAX_FAILURES ? Date.now() + LOGIN_LOCK_MS : 0 });
+      accessStore.log({ user: username, action: 'Connexion refusée', detail: count >= LOGIN_MAX_FAILURES ? 'compte bloqué 5 min' : `essai ${count}` });
+      return res.status(401).json({ error: user.passwordHash ? 'Identifiant ou mot de passe incorrect.' : 'Aucun mot de passe défini pour ce compte : demandez-le à l’administrateur.' });
+    }
+    failures.delete(username);
+    const token = signSession({ u: username, exp: Date.now() + SESSION_HOURS * 3600_000 }, sessionSecret);
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}`);
+    accessStore.log({ user: user.displayName || username, action: 'Connexion' });
+    res.json({ ok: true });
+  });
+  router.post('/auth/logout', (_req, res) => {
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    res.json({ ok: true });
+  });
+
   // ── Identification et droits ───────────────────────────────────────────────
   router.use((req, res, next) => {
     const serverLocal = isServerLocal(req);
-    const session = resolveSession(req);
-    if (!serverLocal && (!session?.username || session.mode !== 'password')) {
+    const local = verifySession(readCookie(req, SESSION_COOKIE), sessionSecret);
+    const session = local ? { username: local.u, mode: 'local' } : resolveSession(req);
+    const validMode = session?.mode === 'local' || session?.mode === 'password';
+    if (!serverLocal && (!session?.username || !validMode)) {
       return res.status(401).json({
         code: 'CAMPAIGNS_LOGIN_REQUIRED',
         error: 'Connectez-vous avec votre identifiant et votre mot de passe Windows.',
       });
     }
     const who = resolveAccess(accessStore.get(), session?.username, { serverLocal, envAdmins });
+    // Un compte House Insight ne s'ouvre qu'avec son mot de passe House Insight, un compte Windows qu'avec Windows.
+    if (who && !serverLocal && who.auth && (who.auth === 'local') !== (session.mode === 'local')) {
+      return res.status(401).json({ code: 'CAMPAIGNS_LOGIN_REQUIRED', error: 'Connectez-vous avec le mot de passe de ce compte.' });
+    }
     if (!who || !who.permissions.has('view')) {
       return res.status(403).json({
         code: 'CAMPAIGNS_FORBIDDEN',
@@ -136,13 +198,20 @@ export function createCampaignsRouter({
 
   // ── Administration ─────────────────────────────────────────────────────────
   router.get('/admin/access', need('admin'), (_req, res) => {
-    res.json({ ...accessStore.get(), permissions: PERMISSIONS, envAdmins });
+    res.json({ ...publicAccess(accessStore.get()), permissions: PERMISSIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH });
+  });
+  router.post('/admin/users/:username/password', need('admin'), (req, res) => {
+    const result = accessStore.setPassword(req.params.username, req.body?.password, userFrom(req));
+    if (result.error) return res.status(400).json({ error: result.error });
+    failures.delete(normalizeUser(req.params.username));
+    log(req, 'Mot de passe défini', null, normalizeUser(req.params.username));
+    res.json({ ok: true });
   });
   router.put('/admin/access', need('admin'), (req, res) => {
     try {
       const saved = accessStore.save(req.body, userFrom(req));
       log(req, 'Droits modifiés', null, `${saved.users.length} utilisateur(s), ${Object.keys(saved.roles).length} rôle(s)`);
-      res.json({ ...saved, permissions: PERMISSIONS, envAdmins });
+      res.json({ ...publicAccess(saved), permissions: PERMISSIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH });
     } catch (e) { res.status(500).json({ error: `Enregistrement des droits impossible : ${e.message}` }); }
   });
   router.get('/admin/dashboard', need('admin'), (_req, res) => {
