@@ -5,7 +5,7 @@ import {
   DEPOTS, MARGIN_ALERT_PCT, buildProducts, lineMetrics, campaignTotals, suggestProducts,
 } from './campaign-math.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
-import { CHANNELS, OBJECTIVES, allocate, defaultPhases, strategyTotals, buildStrategyPrompt } from './strategy.js';
+import { CHANNELS, OBJECTIVES, allocate, defaultPhases, strategyTotals, buildStrategyPrompt, parseAiStrategy } from './strategy.js';
 
 const STATUS = {
   draft: { label: 'Brouillon', badge: 'amber', color: '#d97706' },
@@ -1117,7 +1117,33 @@ function renderStrategyCard(c) {
         <input class="field sm" type="date" value="${esc(p.date)}" data-input="strat-ph" data-idx="${i}" data-field="date" aria-label="Date">
         <textarea class="field" style="flex:1;min-width:220px;height:56px;padding:8px 10px" data-input="strat-ph" data-idx="${i}" data-field="actions" aria-label="Actions">${esc(p.actions)}</textarea></div>`).join('')}
     </div>
+    <div style="display:grid;gap:8px"><h3 style="font-weight:700;font-size:14px"><i class="fa-solid fa-robot" style="color:#4f46e5"></i> Stratégie de l’IA</h3>
+      <p class="small muted">Copiez la consigne du plan média, collez-la dans ChatGPT, Claude ou Gemini, puis collez ici sa réponse complète. Elle est enregistrée avec la campagne ; le bouton reprend les montants par canal et les temps forts de son bloc JSON final.</p>
+      <textarea id="stPlan" class="field" style="height:${d.plan ? 320 : 140}px;padding:10px 12px;font-family:inherit;line-height:1.5" placeholder="Collez ici la stratégie rédigée par l’IA…" data-input="strat" data-field="plan">${esc(d.plan || '')}</textarea>
+      <div class="actions"><button class="btn light sm" data-action="strat-import"><i class="fa-solid fa-file-import"></i> Appliquer les montants et temps forts de l’IA</button></div>
+    </div>
   </div>`;
+}
+// Le re-rendu au « change » ne doit pas avaler le clic qui a provoqué la sortie du champ.
+let pointerDown = false;
+let pendingPublishRender = false;
+document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+document.addEventListener('pointerup', () => {
+  pointerDown = false;
+  if (pendingPublishRender) setTimeout(() => { if (pendingPublishRender) renderPublish(); }, 0);
+}, true);
+function importAiStrategy() {
+  const d = state.strategy.data;
+  const ta = $('#stPlan');
+  if (ta) d.plan = ta.value;
+  const r = parseAiStrategy(d.plan);
+  if (r.error) { notify('warn', esc(r.error)); return; }
+  const prev = new Map(d.channels.map((c) => [c.key, c]));
+  d.budget = r.budget;
+  d.channels = r.channels.map((c) => ({ ...c, spent: prev.get(c.key)?.spent || 0, notes: c.notes || prev.get(c.key)?.notes || '' }));
+  if (r.phases.length) d.phases = r.phases;
+  setStrategyDirty();
+  notify('ok', `Stratégie de l’IA appliquée : budget ${esc(money(r.budget))}, ${r.phases.length} temps fort(s).${r.ignored.length ? ` Canaux non numériques ignorés : ${esc(r.ignored.join(', '))}.` : ''} Vérifiez puis enregistrez.`);
 }
 async function saveStrategy() {
   const c = getActive();
@@ -1133,7 +1159,10 @@ async function saveStrategy() {
     notify('error', esc(e.message));
   }
 }
-function setStrategyDirty() { state.strategy.dirty = true; renderPublish(); }
+function setStrategyDirty() {
+  state.strategy.dirty = true;
+  if (pointerDown) pendingPublishRender = true; else renderPublish();
+}
 
 // ── Étape 5 : visuels et diffusion ──────────────────────────────────────
 const CHANNEL_LABELS = { instagram: 'Instagram', 'instagram-story': 'Story Instagram', facebook: 'Facebook', site: 'Site', magasin: 'Magasin' };
@@ -1193,6 +1222,7 @@ function saveVisual(vid, patch, delay = 0) {
 }
 
 function renderPublish() {
+  pendingPublishRender = false;
   const el = $('#tab-publish');
   const c = getActive();
   const head = stepHead(5, 'Visuels & diffusion', 'Déposez les visuels créés avec ChatGPT, ajoutez la légende, les canaux et la date de publication.');
@@ -1500,6 +1530,7 @@ document.addEventListener('click', (ev) => {
   }
   else if (action === 'strat-phases') { const c = getActive(); state.strategy.data.phases = defaultPhases(c.startDate, c.endDate); setStrategyDirty(); }
   else if (action === 'strat-save') saveStrategy();
+  else if (action === 'strat-import') importAiStrategy();
   else if (action === 'strat-copy') {
     const c = getActive();
     copyText(buildStrategyPrompt({ campaign: c, strategy: state.strategy.data, products: creativeProducts() }))
@@ -1593,7 +1624,7 @@ document.addEventListener('change', (ev) => {
   const kind = el.dataset.input;
   if (kind === 'strat') {
     const d = state.strategy.data;
-    d[el.dataset.field] = el.dataset.field === 'objective' ? el.value : Math.max(0, Math.round(Number(el.value) || 0));
+    d[el.dataset.field] = ['objective', 'plan'].includes(el.dataset.field) ? el.value : Math.max(0, Math.round(Number(el.value) || 0));
     setStrategyDirty(); return;
   }
   if (kind === 'strat-ch') {

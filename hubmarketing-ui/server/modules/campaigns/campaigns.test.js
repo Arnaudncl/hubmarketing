@@ -15,7 +15,7 @@ import {
   hashPassword, verifyPassword, signSession, verifySession, publicAccess, createAccessStore,
 } from './access.js';
 import { sanitizeStrategy } from './strategy.js';
-import { allocate, defaultPhases, strategyTotals, buildStrategyPrompt } from '../../../public/campagnes/strategy.js';
+import { allocate, defaultPhases, strategyTotals, buildStrategyPrompt, parseAiStrategy, channelKeyOf } from '../../../public/campagnes/strategy.js';
 
 test('comptes House Insight : mot de passe haché, jamais renvoyé, conservé à la sauvegarde', () => {
   const h = hashPassword('Bonjour2026!');
@@ -439,4 +439,27 @@ test('stratégie : nettoyage des données reçues', () => {
 test('stratégie : budget sur les canaux numériques uniquement', () => {
   for (const key of ['radio', 'print', 'plv']) assert.equal(sanitizeStrategy({ channels: [{ key, planned: 1000 }] }).channels.length, 0);
   assert.deepEqual(allocate(100000).map((c) => c.key), ['meta', 'google', 'tiktok', 'influence', 'newsletter', 'reserve']);
+});
+
+test('stratégie : lecture de la réponse collée depuis une IA', () => {
+  const answer = [
+    'Voici ton plan média…', '', '```json',
+    '{ "budget": "300 000", "canaux": [',
+    '  { "canal": "Meta Ads (Instagram)", "montant": 150000, "notes": "Reels 25-45 ans" },',
+    '  { "canal": "Facebook", "montant": "20 000 F" },',
+    '  { "canal": "Google Shopping", "montant": 70000 },',
+    '  { "canal": "Radio NRJ", "montant": 60000 } ],',
+    '  "temps_forts": [ { "nom": "Lancement", "date": "10/11/2026", "actions": ["Reels", "Newsletter"] } ] }',
+    '```',
+  ].join('\n');
+  const r = parseAiStrategy(answer);
+  assert.equal(r.budget, 300000);
+  assert.deepEqual(r.channels.find((c) => c.key === 'meta'), { key: 'meta', planned: 170000, notes: 'Reels 25-45 ans' });
+  assert.equal(r.channels.find((c) => c.key === 'google').planned, 70000);
+  assert.deepEqual(r.ignored, ['Radio NRJ']);
+  assert.deepEqual(r.phases, [{ label: 'Lancement', date: '2026-11-10', actions: 'Reels ; Newsletter' }]);
+  assert.ok(parseAiStrategy('Pas de JSON ici').error);
+  assert.equal(channelKeyOf('Créateurs de contenu UGC'), 'influence');
+  assert.equal(channelKeyOf('Emailing'), 'newsletter');
+  assert.match(buildStrategyPrompt({ campaign: { name: 'X', startDate: '2026-11-10', endDate: '2026-11-30' }, strategy: { budget: 1, channels: [], phases: [] } }), /Propose toi-même la répartition[\s\S]*```json/);
 });

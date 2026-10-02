@@ -26,5 +26,6 @@ export function sanitizeStrategy(raw) {
     caTarget: money(raw?.caTarget),
     channels,
     phases,
+    plan: text(raw?.plan, 30000), // stratégie détaillée collée depuis une IA
   };
 }

@@ -76,8 +76,10 @@ export function buildStrategyPrompt({ campaign, strategy, products = [] }) {
     `Construis le plan média détaillé de la campagne « ${campaign.name} », du ${fr(campaign.startDate)} au ${fr(campaign.endDate)}.`,
     `Objectif : ${(OBJECTIVES[strategy.objective] || OBJECTIVES.destockage).label}. Budget total : ${fmt(strategy.budget)} (montants en francs CFP, « F »).${strategy.caTarget ? ` CA visé : ${fmt(strategy.caTarget)}.` : ''}`,
     '',
-    'Répartition du budget décidée (à respecter, tu peux proposer des ajustements justifiés) :',
-    ...(strategy.channels || []).filter((c) => c.planned > 0).map((c) => `- ${label(c.key)} : ${fmt(c.planned)}${c.notes ? ` (${c.notes})` : ''}`),
+    ...((strategy.channels || []).some((c) => c.planned > 0)
+      ? ['Répartition actuelle du budget (point de départ : corrige-la si une autre répartition est plus efficace, en justifiant) :',
+        ...strategy.channels.filter((c) => c.planned > 0).map((c) => `- ${label(c.key)} : ${fmt(c.planned)}${c.notes ? ` (${c.notes})` : ''}`)]
+      : [`Propose toi-même la répartition du budget entre ces canaux numériques : ${CHANNELS.map((c) => c.label).join(', ')}.`]),
     '',
     'Temps forts :',
     ...(strategy.phases || []).map((p) => `- ${p.label}${p.date ? ` (${fr(p.date)})` : ''} : ${p.actions}`),
@@ -87,5 +89,69 @@ export function buildStrategyPrompt({ campaign, strategy, products = [] }) {
     '',
     'Le budget est uniquement numérique (réseaux sociaux, Google, influence, newsletter / SMS).',
     'Donne : 1) le calendrier jour par jour (canal, action, message, budget du jour) ; 2) pour Meta Ads et TikTok Ads : audiences locales (Nouméa et Grand Nouméa), formats, durée et budget par ensemble de publicités ; 3) les messages clés par temps fort ; 4) les indicateurs à suivre et les seuils pour ajuster le budget en cours de campagne.',
+    '',
+    `Termine ta réponse par ce bloc JSON (montants entiers en francs, total = budget, dates AAAA-MM-JJ, canaux parmi : ${CHANNELS.map((c) => c.key).join(', ')}) :`,
+    '```json',
+    '{ "budget": 0, "canaux": [ { "canal": "meta", "montant": 0, "notes": "ciblage, format" } ], "temps_forts": [ { "nom": "Lancement", "date": "AAAA-MM-JJ", "actions": "..." } ] }',
+    '```',
   ].join('\n');
+}
+
+const norm = (v) => String(v ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const CHANNEL_WORDS = [
+  ['meta', ['meta', 'facebook', 'instagram']],
+  ['google', ['google', 'youtube', 'search', 'shopping']],
+  ['tiktok', ['tiktok', 'tik tok']],
+  ['influence', ['influen', 'createur', 'ugc']],
+  ['newsletter', ['newsletter', 'sms', 'mail']],
+  ['reserve', ['reserve', 'imprevu', 'boost']],
+];
+export function channelKeyOf(name) {
+  const n = norm(name);
+  return CHANNEL_WORDS.find(([, words]) => words.some((w) => n.includes(w)))?.[0] || null;
+}
+const amount = (v) => {
+  const n = typeof v === 'number' ? v : Number(String(v ?? '').replace(/[^\d,.-]/g, '').replace(',', '.'));
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+};
+const isoDate = (v) => {
+  const s = String(v ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : '';
+};
+
+// Lit le bloc JSON final d'une stratégie rédigée par une IA (ChatGPT, Claude, Gemini…).
+// Renvoie { budget, channels (planned + notes par canal connu), phases, ignored } ou { error }.
+export function parseAiStrategy(text) {
+  const src = String(text || '');
+  const blocks = [...src.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]);
+  const candidates = blocks.length ? blocks.reverse() : [src.slice(src.indexOf('{'), src.lastIndexOf('}') + 1)];
+  let data = null;
+  for (const c of candidates) {
+    try { const d = JSON.parse(c.trim()); if (d && typeof d === 'object') { data = d; break; } } catch { /* bloc suivant */ }
+  }
+  if (!data) return { error: 'Aucun bloc JSON lisible : demandez à l’IA de terminer par le bloc JSON de la consigne.' };
+  const rawChannels = data.canaux || data.channels || [];
+  const byKey = new Map();
+  const ignored = [];
+  for (const c of Array.isArray(rawChannels) ? rawChannels : []) {
+    const name = c?.canal ?? c?.channel ?? c?.nom ?? c?.key ?? '';
+    const key = channelKeyOf(name);
+    const value = amount(c?.montant ?? c?.budget ?? c?.planned ?? c?.amount);
+    if (!key) { if (value > 0 || name) ignored.push(String(name)); continue; }
+    const prev = byKey.get(key) || { planned: 0, notes: [] };
+    prev.planned += value;
+    if (c?.notes || c?.ciblage) prev.notes.push(String(c.notes || c.ciblage));
+    byKey.set(key, prev);
+  }
+  const channels = CHANNELS.map(({ key }) => ({ key, planned: byKey.get(key)?.planned || 0, notes: (byKey.get(key)?.notes || []).join(' · ').slice(0, 500) }));
+  const rawPhases = data.temps_forts || data.tempsForts || data.phases || [];
+  const phases = (Array.isArray(rawPhases) ? rawPhases : []).slice(0, 12).map((p) => ({
+    label: String(p?.nom ?? p?.label ?? p?.name ?? 'Temps fort').slice(0, 60),
+    date: isoDate(p?.date),
+    actions: String(Array.isArray(p?.actions) ? p.actions.join(' ; ') : (p?.actions ?? p?.description ?? '')).slice(0, 1000),
+  }));
+  const planned = channels.reduce((a, c) => a + c.planned, 0);
+  return { budget: amount(data.budget ?? data.budget_total) || planned, channels, phases, ignored };
 }
