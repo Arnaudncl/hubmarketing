@@ -133,6 +133,29 @@ export function createCampaignsRouter({
     } catch (e) { res.status(500).json({ error: `Enregistrement impossible : ${e.message}` }); }
   });
 
+  // ── Ajout de produits depuis le catalogue House Insight (sans remise, sans écraser l'existant) ──
+  router.post('/:id/items/add', (req, res) => {
+    try {
+      const campaign = store.get(req.params.id);
+      if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+      if ((campaign.promotions || []).some((p) => p.created)) {
+        return res.status(409).json({ error: 'Les promotions de cette campagne sont déjà créées dans Sage : elle ne peut plus recevoir de produits.' });
+      }
+      const incoming = Array.isArray(req.body?.items) ? req.body.items : [];
+      const existing = new Set((campaign.items || []).map((i) => i.ref));
+      const additions = incoming
+        .map((i) => ({ ref: i?.ref, name: i?.name, productId: i?.productId, remisePct: 0 }))
+        .filter((i) => String(i.ref || '').trim() && !existing.has(String(i.ref).trim().toUpperCase()));
+      const { campaign: patch, error } = sanitizeCampaignInput({ items: [...(campaign.items || []), ...additions] }, { partial: true });
+      if (error) return res.status(400).json({ error });
+      const added = patch.items.length - (campaign.items || []).length;
+      const saved = store.update(campaign.id, patch, userFrom(req));
+      if (saved.error) return res.status(400).json({ error: saved.error });
+      if (added > 0) outlook?.pushOne(campaign.id);
+      res.json({ campaign: saved.campaign, added, alreadyPresent: incoming.length - added });
+    } catch (e) { res.status(500).json({ error: `Ajout impossible : ${e.message}` }); }
+  });
+
   // ── Remises validées -> promotions Sage + PrestaShop ──────────────────────
   router.get('/:id/promotions/plan', (req, res) => {
     const campaign = store.get(req.params.id);

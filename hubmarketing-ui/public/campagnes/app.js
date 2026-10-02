@@ -143,7 +143,14 @@ async function start() {
   $('#login').hidden = true;
   $('#steps').hidden = false;
   renderSession();
+  // Lien direct depuis House Insight : /campagnes?campaign=<id>&tab=decision
+  const params = new URLSearchParams(window.location.search);
+  const linkedId = params.get('campaign');
+  if (linkedId) { state.activeId = linkedId; store.set(ACTIVE_KEY, linkedId); }
   await loadCampaigns();
+  const linkedTab = params.get('tab');
+  if (linkedTab && document.querySelector(`.step-tab[data-tab="${CSS.escape(linkedTab)}"]`)) switchTab(linkedTab);
+  if (linkedId || linkedTab) history.replaceState(null, '', window.location.pathname);
   render();
   loadOutlook();
   loadData();
