@@ -53,6 +53,7 @@ const state = {
   salesInfo: null,
   outlook: null,
   catalog: { q: '', family: '', filter: 'all', limit: 150 },
+  decision: { q: '', sortKey: '', sortDir: 1 }, // recherche et tri du tableau des remises
   pendingServerCopy: null,
   rev: 0,
   me: null, // { username, role, roleLabel, permissions[] }
@@ -716,6 +717,7 @@ function renderDecision() {
   if (dataHtml) { $('#tab-decision').innerHTML = head + dataHtml; return; }
 
   const lines = draftLines();
+  const shownLines = filterSortDecision(lines);
   const known = lines.filter((l) => l.m);
   const totals = campaignTotals(known.map((l) => l.m));
   const missing = lines.filter((l) => !l.m);
@@ -737,15 +739,16 @@ function renderDecision() {
           ${locked ? '<span class="badge emerald"><i class="fa-solid fa-lock"></i> Figé : promotions créées</span>' : !rights.remise ? '<span class="badge slate"><i class="fa-solid fa-eye"></i> Consultation</span>' : `
           <label class="small muted" for="globalRemise">Remise globale</label>
           <input id="globalRemise" type="number" class="remise-in" min="0" max="90" step="1" placeholder="%">
-          <button class="btn light sm" data-action="apply-global">Appliquer à tous</button>`}
-          <span class="small muted">${lines.length} produit(s) en analyse</span>
+          <button class="btn light sm" data-action="apply-global">${shownLines.length < lines.length ? `Appliquer aux ${shownLines.length} affichés` : 'Appliquer à tous'}</button>`}
+          <input type="search" class="field sm" style="width:240px" placeholder="Rechercher (réf., désignation, famille)" value="${esc(state.decision.q)}" data-input="decision-q" aria-label="Rechercher dans le tableau des remises">
+          <span class="small muted">${shownLines.length < lines.length ? `${shownLines.length} affiché(s) sur ` : ''}${lines.length} produit(s)</span>
         </div>
       </div>
       <div class="table-wrap"><table class="tbl"><thead><tr>
-        <th>Produit</th><th class="num">Prix actuel TTC</th><th>Stock</th><th class="num">Ventes 3 m</th><th>Rotation</th><th class="num">Marge init.</th>
-        <th class="num">Remise</th><th class="num">Prix remisé TTC</th><th class="num">Marge remisée</th><th class="num">Action</th>
+        ${sortTh('name', 'Produit')}${sortTh('priceTtc', 'Prix actuel TTC', true)}${sortTh('stock', 'Stock')}${sortTh('sales3m', 'Ventes 3 m', true)}${sortTh('rotation', 'Rotation')}${sortTh('marginPct', 'Marge init.', true)}
+        ${sortTh('remisePct', 'Remise', true)}${sortTh('discountedTtc', 'Prix remisé TTC', true)}${sortTh('discountedMarginPct', 'Marge remisée', true)}<th class="num">Action</th>
       </tr></thead><tbody>
-        ${lines.map((l) => decisionRow(l, rights)).join('') || '<tr><td colspan="10" class="empty">Aucun produit.</td></tr>'}
+        ${shownLines.map((l) => decisionRow(l, rights)).join('') || `<tr><td colspan="10" class="empty">${lines.length ? 'Aucun produit ne correspond à la recherche.' : 'Aucun produit.'}</td></tr>`}
       </tbody>
       ${known.length ? `<tfoot><tr><td>Total</td><td></td><td>${int(known.reduce((a, l) => a + l.m.stock, 0))} u.</td><td class="num">${int(known.reduce((a, l) => a + l.m.sales3m, 0))}</td><td></td><td></td><td></td>
         <td class="num">${money(totals.potentialTtc)}</td><td class="num">${pct(totals.avgDiscountedMarginPct)}</td><td></td></tr></tfoot>` : ''}
@@ -753,6 +756,43 @@ function renderDecision() {
     </div>
     <p class="small muted">Rotation = ventes des 3 derniers mois ÷ stock (Normandie + Magenta + Expo MA)${state.salesInfo ? `, ventes du ${frDate(state.salesInfo.from)} au ${frDate(state.salesInfo.to)}` : ''}. Prix remisé arrondi au franc. Marge calculée sur le prix HT (TGC déduite) et le CMUP.</p>
     ${renderPromotionsPanel(c, noRemise)}`;
+}
+
+// Recherche (réf., désignation, famille) puis tri par colonne ; les totaux restent calculés sur tout.
+const DECISION_SORT = {
+  name: (l) => (l.product?.name || l.item.name || l.item.ref).toLowerCase(),
+  priceTtc: (l) => l.product?.priceTtc,
+  stock: (l) => l.m?.stock,
+  sales3m: (l) => l.m?.sales3m,
+  rotation: (l) => l.m?.rotation,
+  marginPct: (l) => l.m?.marginPct,
+  remisePct: (l) => l.item.remisePct,
+  discountedTtc: (l) => l.m?.discountedTtc,
+  discountedMarginPct: (l) => l.m?.discountedMarginPct,
+};
+function filterSortDecision(lines) {
+  const { q, sortKey, sortDir } = state.decision;
+  const needle = q.trim().toLowerCase();
+  let out = needle
+    ? lines.filter((l) => `${l.item.ref} ${l.product?.name || l.item.name} ${l.product?.family || ''} ${l.product?.supplier || ''}`.toLowerCase().includes(needle))
+    : [...lines];
+  const get = DECISION_SORT[sortKey];
+  if (get) {
+    out = out.sort((a, b) => {
+      const va = get(a); const vb = get(b);
+      const missA = va === null || va === undefined || Number.isNaN(va);
+      const missB = vb === null || vb === undefined || Number.isNaN(vb);
+      if (missA || missB) return missA - missB; // valeurs inconnues toujours en bas
+      return (typeof va === 'string' ? va.localeCompare(vb, 'fr') : va - vb) * sortDir;
+    });
+  }
+  return out;
+}
+function sortTh(key, label, num = false) {
+  const on = state.decision.sortKey === key;
+  const icon = on ? (state.decision.sortDir > 0 ? 'fa-sort-up' : 'fa-sort-down') : 'fa-sort';
+  return `<th class="${num ? 'num' : ''}" aria-sort="${on ? (state.decision.sortDir > 0 ? 'ascending' : 'descending') : 'none'}">
+    <button class="th-sort ${on ? 'on' : ''}" data-action="decision-sort" data-key="${key}">${label} <i class="fa-solid ${icon}" aria-hidden="true"></i></button></th>`;
 }
 
 function decisionRow({ item, product: p, m }, rights) {
@@ -1086,8 +1126,18 @@ document.addEventListener('click', (ev) => {
   else if (action === 'apply-global') {
     const v = Number($('#globalRemise')?.value);
     if ($('#globalRemise')?.value === '' || !Number.isFinite(v) || v < 0 || v > 90) { notify('warn', 'Saisissez une remise globale entre 0 et 90 %.'); return; }
-    (state.draftItems || []).forEach((i) => { i.remisePct = Math.round(v); });
+    // Avec une recherche active, seuls les produits affichés reçoivent la remise.
+    const shown = new Set(filterSortDecision(draftLines()).map((l) => l.item.ref));
+    (state.draftItems || []).forEach((i) => { if (shown.has(i.ref)) i.remisePct = Math.round(v); });
     setDirty(true); renderDecision();
+  }
+  else if (action === 'decision-sort') {
+    const key = el.dataset.key;
+    const d = state.decision;
+    if (d.sortKey !== key) { d.sortKey = key; d.sortDir = key === 'name' ? 1 : -1; }
+    else if (d.sortDir === (key === 'name' ? 1 : -1)) d.sortDir = -d.sortDir;
+    else d.sortKey = ''; // 3e clic : ordre d'origine
+    renderDecision();
   }
   else if (action === 'apply-promos') applyPromotions();
   else if (action === 'export-decision') exportDecision();
@@ -1121,6 +1171,17 @@ document.addEventListener('click', (ev) => {
 });
 
 let searchTimer = null;
+let decisionTimer = null;
+document.addEventListener('input', (ev) => {
+  const d = ev.target.closest('[data-input="decision-q"]');
+  if (!d) return;
+  clearTimeout(decisionTimer);
+  decisionTimer = setTimeout(() => {
+    state.decision.q = d.value; renderDecision();
+    const input = document.querySelector('[data-input="decision-q"]');
+    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  }, 200);
+});
 document.addEventListener('input', (ev) => {
   const el = ev.target.closest('[data-input="catalog-q"]');
   if (!el) return;

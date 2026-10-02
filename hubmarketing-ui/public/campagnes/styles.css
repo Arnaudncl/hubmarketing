@@ -130,6 +130,10 @@ table.tbl { width: 100%; border-collapse: collapse; text-align: left; }
 .tbl tbody tr:hover { background: var(--s50); }
 .tbl tr.sel { background: #eef2ff80; }
 .tbl .num { text-align: right; white-space: nowrap; }
+.th-sort { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.th-sort i { color: var(--s300); font-size: 11px; }
+.th-sort:hover, .th-sort.on { color: var(--i700); }
+.th-sort.on i { color: var(--i600); }
 .tbl tfoot td { font-weight: 700; background: var(--s50); border-top: 1px solid var(--s200); }
 .tbl .ctr { text-align: center; }
 .pname { font-weight: 600; color: var(--s800); }
