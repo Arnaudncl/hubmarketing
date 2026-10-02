@@ -14,6 +14,8 @@ import {
   DEFAULT_ROLES, sanitizeAccess, resolveAccess, checkItemsChange, normalizeUser,
   hashPassword, verifyPassword, signSession, verifySession, publicAccess, createAccessStore,
 } from './access.js';
+import { sanitizeStrategy } from './strategy.js';
+import { allocate, defaultPhases, strategyTotals, buildStrategyPrompt } from '../../../public/campagnes/strategy.js';
 
 test('comptes House Insight : mot de passe haché, jamais renvoyé, conservé à la sauvegarde', () => {
   const h = hashPassword('Bonjour2026!');
@@ -82,6 +84,8 @@ test('API : compte gérant House Insight connecté, sans droit de créer les pro
     assert.equal((await call(`/${c.campaign.id}/visuals`, { cookie })).status, 200);
     // Dossier ZIP : administrateur uniquement.
     assert.equal((await call(`/${c.campaign.id}/export.zip`, { cookie })).status, 403);
+    // Stratégie et budget : administrateur uniquement.
+    assert.equal((await call(`/${c.campaign.id}/strategy`, { method: 'PUT', cookie, body: { budget: 100000 } })).status, 403);
     for (let i = 0; i < 5; i++) await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: 'mauvais' } });
     assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: secretPwd } })).status, 429);
     assert.equal((await call('/me', { cookie: `${cookie}x` })).status, 401);
@@ -389,4 +393,45 @@ test('Outlook : décision de synchronisation', () => {
   assert.equal(decideSync(c('2026-10-02T09:00:00.000Z'), { changeKey: 'k2' }), 'pull');
   assert.equal(decideSync(c('2026-10-02T11:00:00.000Z'), { changeKey: 'k2', lastModifiedDateTime: '2026-10-02T12:00:00Z' }), 'pull');
   assert.equal(decideSync(c('2026-10-02T13:00:00.000Z'), { changeKey: 'k2', lastModifiedDateTime: '2026-10-02T12:00:00Z' }), 'push-update');
+});
+
+test('stratégie : répartition exacte du budget, dépensé et notes conservés', () => {
+  const ch = allocate(500000, 'destockage');
+  assert.equal(ch.reduce((a, c) => a + c.planned, 0), 500000);
+  assert.equal(ch.find((c) => c.key === 'meta').planned, 200000);
+  const odd = allocate(123456, 'trafic', [{ key: 'radio', spent: 15000, notes: 'NRJ' }]);
+  assert.equal(odd.reduce((a, c) => a + c.planned, 0), 123456);
+  assert.deepEqual([odd.find((c) => c.key === 'radio').spent, odd.find((c) => c.key === 'radio').notes], [15000, 'NRJ']);
+  assert.equal(allocate(0).reduce((a, c) => a + c.planned, 0), 0);
+});
+
+test('stratégie : temps forts selon la durée de la campagne', () => {
+  const long = defaultPhases('2026-11-10', '2026-11-30');
+  assert.deepEqual(long.map((p) => [p.label, p.date]), [['Teaser', '2026-11-07'], ['Lancement', '2026-11-10'], ['Relance', '2026-11-20'], ['Dernière chance', '2026-11-28']]);
+  assert.deepEqual(defaultPhases('2026-12-01', '2026-12-02').map((p) => p.label), ['Teaser', 'Lancement']);
+});
+
+test('stratégie : indicateurs, dépassements et consigne ChatGPT', () => {
+  const st = { budget: 100000, objective: 'ca', caTarget: 2000000, channels: [{ key: 'meta', planned: 80000, spent: 120000, notes: '' }, { key: 'radio', planned: 30000, spent: 0, notes: 'NRJ' }], phases: [{ label: 'Lancement', date: '2026-11-10', actions: 'Go' }] };
+  const t = strategyTotals(st);
+  assert.deepEqual([t.planned, t.spent, t.remaining, t.overPlanned, t.overSpent, t.shareOfCa, t.roi], [110000, 120000, -20000, true, true, 5, 20]);
+  assert.equal(strategyTotals({ budget: 0, channels: [] }).roi, null);
+  const p = buildStrategyPrompt({ campaign: { name: 'Black Friday', startDate: '2026-11-10', endDate: '2026-11-30' }, strategy: st, products: [{ name: 'Canapé Ailsa', priceTtc: 189900, discountedTtc: 151920, remisePct: 20 }] });
+  assert.match(p, /Budget total : 100 000 F/);
+  assert.ok(p.includes('Radio : 30 000 F (NRJ)'));
+  assert.ok(p.includes('151 920 F au lieu de 189 900 F (-20 %)'));
+  assert.ok(p.includes('Lancement (10/11/2026)'));
+});
+
+test('stratégie : nettoyage des données reçues', () => {
+  const s = sanitizeStrategy({ budget: '250000.4', objective: 'pirate', caTarget: -5,
+    channels: [{ key: 'meta', planned: 1000, spent: 'x' }, { key: 'meta', planned: 9 }, { key: 'tv', planned: 5 }],
+    phases: [{ label: '', date: '2026-13', actions: 'a'.repeat(2000) }] });
+  assert.equal(s.budget, 250000);
+  assert.equal(s.objective, 'destockage');
+  assert.equal(s.caTarget, 0);
+  assert.deepEqual(s.channels, [{ key: 'meta', planned: 1000, spent: 0, notes: '' }]);
+  assert.equal(s.phases[0].label, 'Temps fort');
+  assert.equal(s.phases[0].actions.length, 1000);
+  assert.equal(sanitizeStrategy(null).channels.length, 0);
 });

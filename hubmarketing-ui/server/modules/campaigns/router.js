@@ -22,6 +22,7 @@ import {
 import { buildDashboard } from './dashboard.js';
 import { createVisualStore, VISUAL_MAX_BYTES } from './visuals.js';
 import { buildCampaignZip } from './export.js';
+import { sanitizeStrategy } from './strategy.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
 const SESSION_COOKIE = 'hi_campaigns';
@@ -409,6 +410,18 @@ export function createCampaignsRouter({
   });
 
   // ── Dossier de campagne (ZIP : photos + Excel), réservé à l'administrateur ──
+  // ── Stratégie marketing et budget (étape 5) ───────────────────────────────
+  // Enregistrée sans changer la version de la campagne : pas de conflit avec le tableau des remises.
+  router.put('/:id/strategy', need('publish', 'La stratégie marketing est réservée à l’administrateur.'), (req, res) => {
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    const strategy = { ...sanitizeStrategy(req.body || {}), updatedAt: new Date().toISOString(), updatedBy: userFrom(req) };
+    const saved = store.patchInternal(campaign.id, { strategy });
+    const spent = strategy.channels.reduce((a, c) => a + c.spent, 0);
+    log(req, 'Stratégie enregistrée', campaign, `budget ${strategy.budget.toLocaleString('fr-FR')} F, dépensé ${spent.toLocaleString('fr-FR')} F`);
+    res.json({ campaign: saved });
+  });
+
   // Photo de couverture PrestaShop, copiée dans le ZIP (aucune adresse publique n'est diffusée :
   // les visuels finaux sont générés à part, par IA ou dans des modèles).
   const fetchProductImage = async (ref) => {

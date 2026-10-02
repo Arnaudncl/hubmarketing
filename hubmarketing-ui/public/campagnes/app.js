@@ -5,6 +5,7 @@ import {
   DEPOTS, MARGIN_ALERT_PCT, buildProducts, lineMetrics, campaignTotals, suggestProducts,
 } from './campaign-math.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
+import { CHANNELS, OBJECTIVES, allocate, defaultPhases, strategyTotals, buildStrategyPrompt } from './strategy.js';
 
 const STATUS = {
   draft: { label: 'Brouillon', badge: 'amber', color: '#d97706' },
@@ -58,6 +59,7 @@ const state = {
   creative: { format: 'square', ambiance: 'auto', custom: '', showOld: true, onlyDiscounted: true, overrides: {} },
   covers: new Map(), // réf. Sage -> { status: 'loading' | 'ok' | 'none', url }
   visuals: { campaignId: '', list: null, loading: false, error: '' },
+  strategy: { campaignId: '', data: null, dirty: false }, // brouillon de la stratégie de la campagne active
   pendingServerCopy: null,
   rev: 0,
   me: null, // { username, role, roleLabel, permissions[] }
@@ -1056,6 +1058,83 @@ function renderCreation() {
     </div>` : ''}`;
 }
 
+// ── Étape 5 : stratégie marketing et budget ─────────────────────────────
+function campaignPotentialTtc() {
+  const lines = draftLines().filter((l) => l.m);
+  return campaignTotals(lines.map((l) => l.m)).potentialTtc || 0;
+}
+function strategyDraft(c) {
+  const st = state.strategy;
+  if (st.campaignId !== c.id) {
+    const saved = c.strategy;
+    st.campaignId = c.id;
+    st.dirty = false;
+    st.data = saved
+      ? JSON.parse(JSON.stringify(saved))
+      : { budget: 0, objective: 'destockage', caTarget: campaignPotentialTtc(), channels: allocate(0, 'destockage'), phases: defaultPhases(c.startDate, c.endDate) };
+    // Canaux ajoutés depuis l'enregistrement : présents avec 0 F.
+    CHANNELS.forEach(({ key }) => { if (!st.data.channels.some((x) => x.key === key)) st.data.channels.push({ key, planned: 0, spent: 0, notes: '' }); });
+  }
+  return st.data;
+}
+function renderStrategyCard(c) {
+  const d = strategyDraft(c);
+  const t = strategyTotals(d, campaignPotentialTtc());
+  const chLabel = (k) => CHANNELS.find((x) => x.key === k)?.label || k;
+  const pctOf = (v) => (d.budget > 0 ? `${Math.round((v / d.budget) * 100)} %` : '—');
+  return `<div class="card pad" style="display:grid;gap:14px">
+    <div class="tbl-head" style="padding:0;border:0"><div><h3><i class="fa-solid fa-chess" style="color:#4f46e5"></i> Stratégie &amp; budget</h3>
+      <p class="small muted">Fixez le budget, répartissez-le par canal, suivez le dépensé et planifiez les temps forts.${d.updatedAt ? ` Enregistrée le ${new Date(d.updatedAt).toLocaleString('fr-FR')} par ${esc(d.updatedBy)}.` : ''}</p></div>
+      <div class="actions">${state.strategy.dirty ? '<span class="badge amber">Non enregistrée</span>' : ''}
+        <button class="btn soft sm" data-action="strat-copy"><i class="fa-regular fa-copy"></i> Consigne plan média (ChatGPT)</button>
+        <button class="btn primary sm" data-action="strat-save" ${state.strategy.dirty ? '' : 'disabled'}><i class="fa-solid fa-floppy-disk"></i> Enregistrer la stratégie</button></div></div>
+    <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
+      <div><label class="lbl" for="stBudget">Budget total (F)</label><input id="stBudget" class="field" type="number" min="0" step="1000" value="${d.budget || ''}" placeholder="500000" data-input="strat" data-field="budget"></div>
+      <div><label class="lbl" for="stObj">Objectif</label><select id="stObj" class="field" data-input="strat" data-field="objective">${Object.entries(OBJECTIVES).map(([k, o]) => `<option value="${k}" ${d.objective === k ? 'selected' : ''}>${o.label}</option>`).join('')}</select></div>
+      <div><label class="lbl" for="stCa">CA visé TTC (F)</label><input id="stCa" class="field" type="number" min="0" step="1000" value="${d.caTarget || ''}" data-input="strat" data-field="caTarget"></div>
+    </div>
+    <div class="kpis">
+      ${kpi('indigo', 'fa-wallet', 'Budget', money(t.budget), t.shareOfCa !== null ? `${pct(t.shareOfCa)} du CA visé` : (t.budget > 0 ? 'Saisissez le CA visé' : 'Saisissez le budget'))}
+      ${kpi('purple', 'fa-list-check', 'Réparti', money(t.planned), t.overPlanned ? 'Dépasse le budget' : `Reste à répartir : ${money(t.budget - t.planned)}`, t.overPlanned ? 'bad-t' : '')}
+      ${kpi('amber', 'fa-receipt', 'Dépensé', money(t.spent), `Restant : ${money(t.remaining)}`, t.overSpent ? 'bad-t' : '')}
+      ${kpi('emerald', 'fa-arrow-trend-up', 'Retour attendu', t.roi !== null ? `× ${t.roi.toFixed(1).replace('.', ',')}` : '—', 'CA visé ÷ budget')}
+    </div>
+    ${t.overPlanned ? '<div class="notice error"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">La répartition dépasse le budget fixé.</div></div>' : ''}
+    ${t.overSpent ? '<div class="notice error"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">Les dépenses dépassent le budget fixé.</div></div>' : ''}
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>Canal</th><th class="num">Prévu (F)</th><th class="num">Part</th><th class="num">Dépensé (F)</th><th class="num">Écart</th><th>Notes</th></tr></thead><tbody>
+      ${d.channels.map((ch) => `<tr><td class="pname">${esc(chLabel(ch.key))}</td>
+        <td class="num"><input class="remise-in" style="width:120px" type="number" min="0" step="1000" value="${ch.planned || 0}" data-input="strat-ch" data-key="${ch.key}" data-field="planned" aria-label="Prévu ${esc(chLabel(ch.key))}"></td>
+        <td class="num small muted">${pctOf(ch.planned)}</td>
+        <td class="num"><input class="remise-in" style="width:120px" type="number" min="0" step="1000" value="${ch.spent || 0}" data-input="strat-ch" data-key="${ch.key}" data-field="spent" aria-label="Dépensé ${esc(chLabel(ch.key))}"></td>
+        <td class="num ${ch.spent > ch.planned ? 'bad-t' : 'muted'}">${money(ch.planned - ch.spent)}</td>
+        <td><input class="field sm" style="width:100%" value="${esc(ch.notes)}" placeholder="ciblage, support, contact…" data-input="strat-ch" data-key="${ch.key}" data-field="notes"></td></tr>`).join('')}
+    </tbody><tfoot><tr><td>Total</td><td class="num">${money(t.planned)}</td><td class="num">${pctOf(t.planned)}</td><td class="num">${money(t.spent)}</td><td class="num">${money(t.planned - t.spent)}</td><td></td></tr></tfoot></table></div>
+    <div class="actions"><button class="btn light sm" data-action="strat-allocate"><i class="fa-solid fa-wand-magic-sparkles"></i> Proposer une répartition (${esc((OBJECTIVES[d.objective] || OBJECTIVES.destockage).label)})</button>
+      <button class="btn soft sm" data-action="strat-phases"><i class="fa-regular fa-calendar"></i> Recalculer les temps forts</button></div>
+    <div style="display:grid;gap:8px"><h3 style="font-weight:700;font-size:14px">Temps forts</h3>
+      ${d.phases.map((p, i) => `<div class="promo-row" style="align-items:flex-start">
+        <input class="field sm" style="width:150px" value="${esc(p.label)}" data-input="strat-ph" data-idx="${i}" data-field="label" aria-label="Temps fort">
+        <input class="field sm" type="date" value="${esc(p.date)}" data-input="strat-ph" data-idx="${i}" data-field="date" aria-label="Date">
+        <textarea class="field" style="flex:1;min-width:220px;height:56px;padding:8px 10px" data-input="strat-ph" data-idx="${i}" data-field="actions" aria-label="Actions">${esc(p.actions)}</textarea></div>`).join('')}
+    </div>
+  </div>`;
+}
+async function saveStrategy() {
+  const c = getActive();
+  if (!c || !state.strategy.data) return;
+  try {
+    const { json } = await api(`/api/campaigns/${encodeURIComponent(c.id)}/strategy`, { method: 'PUT', body: state.strategy.data });
+    replaceCampaign(json.campaign);
+    state.strategy.campaignId = ''; // recharge depuis la version enregistrée
+    notify('ok', 'Stratégie enregistrée.');
+    renderPublish();
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', esc(e.message));
+  }
+}
+function setStrategyDirty() { state.strategy.dirty = true; renderPublish(); }
+
 // ── Étape 5 : visuels et diffusion ──────────────────────────────────────
 const CHANNEL_LABELS = { instagram: 'Instagram', 'instagram-story': 'Story Instagram', facebook: 'Facebook', site: 'Site', magasin: 'Magasin' };
 const VISUAL_STATUS = { draft: ['slate', 'À publier'], scheduled: ['indigo', 'Programmé'], published: ['emerald', 'Publié'] };
@@ -1127,6 +1206,7 @@ function renderPublish() {
   const planned = [...list].filter((v) => v.scheduledAt).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   const toCheck = list.filter((v) => !v.checked).length;
   el.innerHTML = `${head}
+    ${renderStrategyCard(c)}
     <label class="dropzone" data-dropzone>
       <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
       <b>Déposez ici les visuels créés dans ChatGPT</b>
@@ -1413,6 +1493,18 @@ document.addEventListener('click', (ev) => {
   }
   else if (action === 'outlook-sync') syncOutlook();
   else if (action === 'logout') logout();
+  else if (action === 'strat-allocate') {
+    const d = state.strategy.data;
+    if (!(d?.budget > 0)) { notify('warn', 'Saisissez d’abord le budget total.'); return; }
+    d.channels = allocate(d.budget, d.objective, d.channels); setStrategyDirty();
+  }
+  else if (action === 'strat-phases') { const c = getActive(); state.strategy.data.phases = defaultPhases(c.startDate, c.endDate); setStrategyDirty(); }
+  else if (action === 'strat-save') saveStrategy();
+  else if (action === 'strat-copy') {
+    const c = getActive();
+    copyText(buildStrategyPrompt({ campaign: c, strategy: state.strategy.data, products: creativeProducts() }))
+      .then((ok) => notify(ok ? 'ok' : 'warn', ok ? 'Consigne du plan média copiée : collez-la dans ChatGPT.' : 'Copie impossible.'));
+  }
   else if (action === 'zip-download') notify('info', 'Préparation du dossier : récupération des photos sur le site, le téléchargement démarre dans quelques secondes…');
   else if (action === 'creative-format') { state.creative.format = el.dataset.format; saveCreativePrefs(); renderCreation(); }
   else if (action === 'copy-prompt') {
@@ -1499,6 +1591,23 @@ document.addEventListener('change', (ev) => {
   const el = ev.target.closest('[data-input]');
   if (!el) return;
   const kind = el.dataset.input;
+  if (kind === 'strat') {
+    const d = state.strategy.data;
+    d[el.dataset.field] = el.dataset.field === 'objective' ? el.value : Math.max(0, Math.round(Number(el.value) || 0));
+    setStrategyDirty(); return;
+  }
+  if (kind === 'strat-ch') {
+    const ch = state.strategy.data.channels.find((x) => x.key === el.dataset.key);
+    if (!ch) return;
+    ch[el.dataset.field] = el.dataset.field === 'notes' ? el.value : Math.max(0, Math.round(Number(el.value) || 0));
+    setStrategyDirty(); return;
+  }
+  if (kind === 'strat-ph') {
+    const p = state.strategy.data.phases[Number(el.dataset.idx)];
+    if (!p) return;
+    p[el.dataset.field] = el.value;
+    setStrategyDirty(); return;
+  }
   if (kind === 'creative-setting') {
     const key = el.dataset.key;
     state.creative[key] = el.type === 'checkbox' ? el.checked : el.value;
