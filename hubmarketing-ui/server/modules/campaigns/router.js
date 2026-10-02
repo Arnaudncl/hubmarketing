@@ -418,12 +418,20 @@ export function createCampaignsRouter({
     if (!r2.ok) return null;
     return { buffer: Buffer.from(await r2.arrayBuffer()), contentType: r2.headers.get('content-type') || '' };
   };
+  // Prix public TTC actuel dans Sage (AR_PrixVen, saisi TTC chez House Store) pour les produits
+  // pas encore enregistrés dans le tableau des remises.
+  const fetchCurrentPrice = async (ref) => {
+    const r = await fetch(`${internalApiBase}/api/labels/product/${encodeURIComponent(ref)}`, { signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) return null;
+    const price = Number((await r.json().catch(() => ({})))?.product?.price || 0);
+    return price > 0 ? Math.round(price) : null;
+  };
   router.get('/:id/export.zip', need('admin', 'Le dossier de campagne est réservé à l’administrateur.'), async (req, res) => {
     const campaign = store.get(req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
     if (!(campaign.items || []).length) return res.status(400).json({ error: 'Aucun produit dans cette campagne.' });
     try {
-      const zip = await buildCampaignZip(campaign, { fetchImage: fetchProductImage });
+      const zip = await buildCampaignZip(campaign, { fetchImage: fetchProductImage, fetchPrice: fetchCurrentPrice });
       log(req, 'Dossier ZIP téléchargé', campaign, `${zip.products} produit(s), ${zip.images} photo(s)`);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', `attachment; filename="campagne.zip"; filename*=UTF-8''${encodeURIComponent(zip.fileName)}`);

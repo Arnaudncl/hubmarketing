@@ -75,9 +75,9 @@ export function buildDashboard({ campaigns = [], activity = [], access = { users
       .slice(0, 10)
       .map((c) => ({ id: c.id, name: c.name, startDate: c.startDate, endDate: c.endDate, status: c.status, running: c.startDate <= today, ...figures.get(c.id) })),
     todo: todo.slice(0, 20),
-    // Campagnes aux remises validées (ou plus loin), pas encore terminées : dossier ZIP disponible.
+    // Campagnes en cours ou à venir ayant des produits sélectionnés : dossier ZIP disponible.
     folders: campaigns
-      .filter((c) => ['validated', 'published'].includes(c.status) && c.endDate >= today && (c.items || []).length)
+      .filter((c) => c.endDate >= today && (c.items || []).length)
       .sort((a, b) => a.startDate.localeCompare(b.startDate))
       .map((c) => ({ id: c.id, name: c.name, startDate: c.startDate, endDate: c.endDate, status: c.status, updatedBy: c.updatedBy || '', ...figures.get(c.id) })),
     outlook,

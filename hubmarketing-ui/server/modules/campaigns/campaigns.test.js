@@ -161,6 +161,14 @@ test('dossier ZIP : images nommées par désignation + Excel des prix et remises
   assert.deepEqual(ws.getRow(1).values.slice(1), ['Référence', 'Désignation', 'Prix public TTC', 'Remise', 'Prix remisé TTC', 'Image']);
   assert.deepEqual(ws.getRow(2).values.slice(1), ['A', 'SALON GIULIA', 179900, 0.2, 143920, 'Images/SALON GIULIA.jpg']);
   assert.equal(ws.getRow(3).getCell(6).value, 'pas de photo sur le site');
+
+  // Produits tout juste sélectionnés (pas encore enregistrés dans le tableau) : prix Sage actuel.
+  const draft = { name: 'Brouillon', items: [{ ref: 'C', name: 'PLAID', remisePct: 25 }] };
+  const out2 = await buildCampaignZip(draft, { fetchImage: async () => null, fetchPrice: async (ref) => (ref === 'C' ? 4000 : null) });
+  const wb2 = new ExcelJS.Workbook();
+  const zip2 = await JSZip.loadAsync(out2.buffer);
+  await wb2.xlsx.load(await zip2.file('Campagne Brouillon/Produits - Brouillon.xlsx').async('nodebuffer'));
+  assert.deepEqual(wb2.getWorksheet('Produits').getRow(2).values.slice(1, 6), ['C', 'PLAID', 4000, 0.25, 3000]);
 });
 
 test('sessions House Insight : signature et expiration', () => {

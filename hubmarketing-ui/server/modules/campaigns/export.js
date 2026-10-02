@@ -1,7 +1,8 @@
 // Dossier de campagne (une fois les remises validées, téléchargé par l'administrateur) : un ZIP contenant
 //   <Campagne>/Images/<désignation>.<ext>   photos produits (PrestaShop), nommées par la désignation
 //   <Campagne>/Produits - <Campagne>.xlsx    désignation, prix public TTC, remise, prix remisé
-// Les prix viennent des instantanés enregistrés avec la campagne (dernier enregistrement du tableau).
+// Prix : instantané du dernier enregistrement du tableau des remises ; à défaut (produits tout juste
+// sélectionnés), prix public TTC actuel de Sage fourni par fetchPrice.
 import JSZip from 'jszip';
 import ExcelJS from 'exceljs';
 import { Buffer } from 'node:buffer';
@@ -24,10 +25,11 @@ export function safeFileName(name, used = new Set(), max = 100) {
   return candidate;
 }
 
-export function exportRows(campaign) {
+export function exportRows(campaign, currentPrices = {}) {
   return (campaign?.items || []).map((i) => {
     const s = i.snapshot || {};
-    const price = Number.isFinite(s.priceTtc) ? s.priceTtc : null;
+    const fallback = Number(currentPrices[i.ref]);
+    const price = Number.isFinite(s.priceTtc) ? s.priceTtc : (fallback > 0 ? fallback : null);
     const remise = Number(i.remisePct) || 0;
     const discounted = Number.isFinite(s.discountedTtc) ? s.discountedTtc : (price !== null ? Math.round(price * (1 - remise / 100)) : null);
     return { ref: i.ref, name: i.name || i.ref, priceTtc: price, remisePct: remise, discountedTtc: discounted };
@@ -43,8 +45,11 @@ async function mapLimit(list, limit, fn) {
 }
 
 // fetchImage(ref) -> { buffer, contentType } | null
-export async function buildCampaignZip(campaign, { fetchImage }) {
-  const rows = exportRows(campaign);
+export async function buildCampaignZip(campaign, { fetchImage, fetchPrice = async () => null }) {
+  const missing = (campaign?.items || []).filter((i) => !Number.isFinite(i.snapshot?.priceTtc)).map((i) => i.ref);
+  const prices = {};
+  await mapLimit(missing, IMAGE_CONCURRENCY, async (ref) => { try { prices[ref] = await fetchPrice(ref); } catch { prices[ref] = null; } });
+  const rows = exportRows(campaign, prices);
   const folder = safeFileName(`Campagne ${campaign.name}`);
   const zip = new JSZip();
   const root = zip.folder(folder);

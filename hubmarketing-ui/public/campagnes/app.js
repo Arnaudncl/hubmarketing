@@ -1230,14 +1230,14 @@ function renderAdmin() {
         <td>${c.promosCreated ? `<span class="badge emerald">${c.promosCreated} créée(s)</span>` : c.promosFailed ? `<span class="badge red">${c.promosFailed} échec(s)</span>` : '<span class="badge slate">À créer</span>'}</td>
         <td class="num"><button class="btn light sm" data-action="select" data-id="${esc(c.id)}" data-next="decision">Ouvrir</button></td></tr>`).join('') : '<tr><td colspan="8" class="empty">Aucune campagne en cours ou à venir.</td></tr>'}
       </tbody></table></div></div>
-    <div class="card"><div class="tbl-head"><div><h3><i class="fa-solid fa-file-zipper" style="color:#4f46e5"></i> Dossiers des campagnes validées</h3>
-      <p class="small muted">ZIP : photos des produits nommées par la désignation + fichier Excel (désignation, prix public TTC, remise, prix remisé).</p></div></div>
+    <div class="card"><div class="tbl-head"><div><h3><i class="fa-solid fa-file-zipper" style="color:#4f46e5"></i> Dossiers des campagnes</h3>
+      <p class="small muted">Disponible dès que des produits sont sélectionnés. ZIP : photos des produits nommées par la désignation + fichier Excel (désignation, prix public TTC, remise, prix remisé).</p></div></div>
       <div class="table-wrap"><table class="tbl"><thead><tr><th>Campagne</th><th>Période</th><th>Statut</th><th class="num">Produits</th><th class="num">Remisés</th><th class="num"></th></tr></thead><tbody>
-      ${(d.folders || []).length ? d.folders.map((c) => `<tr><td class="pname">${esc(c.name)}${c.updatedBy ? `<div class="psub">validée par ${esc(c.updatedBy)}</div>` : ''}</td>
+      ${(d.folders || []).length ? d.folders.map((c) => `<tr><td class="pname">${esc(c.name)}${c.status === 'validated' && c.updatedBy ? `<div class="psub">validée par ${esc(c.updatedBy)}</div>` : ''}</td>
         <td class="small">${frDate(c.startDate)} → ${frDate(c.endDate)}</td><td>${statusBadge(c)}</td>
         <td class="num">${int(c.products)}</td><td class="num">${int(c.discounted)}</td>
         <td class="num"><a class="btn primary sm" href="/api/campaigns/${encodeURIComponent(c.id)}/export.zip" data-action="zip-download"><i class="fa-solid fa-download"></i> Télécharger le ZIP</a></td></tr>`).join('')
-        : '<tr><td colspan="6" class="empty">Aucune campagne validée en cours ou à venir.</td></tr>'}
+        : '<tr><td colspan="6" class="empty">Aucune campagne en cours ou à venir avec des produits.</td></tr>'}
       </tbody></table></div></div>
     ${renderAccessEditor(a)}
     <div class="card"><div class="tbl-head"><h3>Activité récente</h3></div>
