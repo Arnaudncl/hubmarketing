@@ -148,7 +148,7 @@ test('stockage partagé avec détection des modifications concurrentes', () => {
 });
 
 test('Outlook : événement journée entière, fin incluse', () => {
-  const ev = campaignToEvent({ id: 'x', name: 'Soldes', startDate: '2027-01-07', endDate: '2027-02-03', status: 'draft', items: [{}] }, 'New Caledonia Standard Time');
+  const ev = campaignToEvent({ id: 'x', name: 'Soldes', startDate: '2027-01-07', endDate: '2027-02-03', status: 'draft', items: [{}] }, 'Central Pacific Standard Time');
   assert.equal(ev.isAllDay, true);
   assert.equal(ev.end.dateTime, '2027-02-04T00:00:00');
   assert.deepEqual(eventToCampaignFields({ subject: 'Soldes', isAllDay: true, start: ev.start, end: ev.end }),

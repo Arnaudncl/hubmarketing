@@ -5,7 +5,7 @@
 //     avec la permission applicative Calendars.ReadWrite (consentement administrateur).
 //   MS_GRAPH_CALENDAR_USER  : boîte qui porte le planning (ex. arnaud@house-store.com).
 //   MS_GRAPH_CALENDAR_NAME  : nom du calendrier dédié (défaut "Planning marketing") ; créé s'il n'existe pas.
-//   MS_GRAPH_TIMEZONE       : fuseau Windows (défaut "New Caledonia Standard Time").
+//   MS_GRAPH_TIMEZONE       : fuseau Windows (défaut "Central Pacific Standard Time" = Nouméa, UTC+11).
 //   MS_GRAPH_SYNC_INTERVAL_MIN : intervalle de synchro automatique (défaut 5, 0 = désactivé).
 //
 // Règles :
@@ -36,7 +36,7 @@ export function readOutlookConfig(env = process.env) {
     clientSecret: String(env.MS_GRAPH_CLIENT_SECRET || '').trim(),
     user: String(env.MS_GRAPH_CALENDAR_USER || '').trim(),
     calendarName: String(env.MS_GRAPH_CALENDAR_NAME || 'Planning marketing').trim(),
-    timeZone: String(env.MS_GRAPH_TIMEZONE || 'New Caledonia Standard Time').trim(),
+    timeZone: String(env.MS_GRAPH_TIMEZONE || 'Central Pacific Standard Time').trim(),
     intervalMin: Math.max(0, Number(env.MS_GRAPH_SYNC_INTERVAL_MIN ?? 5) || 0),
   };
   cfg.enabled = !!(cfg.tenantId && cfg.clientId && cfg.clientSecret && cfg.user);
