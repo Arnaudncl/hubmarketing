@@ -23,6 +23,7 @@ import { buildDashboard } from './dashboard.js';
 import { createVisualStore, VISUAL_MAX_BYTES } from './visuals.js';
 import { buildCampaignZip } from './export.js';
 import { sanitizeStrategy } from './strategy.js';
+import { createChatStore, createChatRouter } from './chat.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
 const SESSION_COOKIE = 'hi_campaigns';
@@ -136,6 +137,20 @@ export function createCampaignsRouter({
   const log = (req, action, campaign, detail = '') => accessStore.log({
     user: userFrom(req), action, campaignId: campaign?.id || '', campaignName: campaign?.name || '', detail,
   });
+
+  // Messagerie interne : comptes actifs ayant accès à la page (administrateurs CAMPAIGNS_ADMINS compris).
+  router.use('/chat', createChatRouter({
+    store: createChatStore({ dataDir }),
+    listMembers: () => {
+      const access = accessStore.get();
+      const names = new Set([...(access.users || []).filter((u) => u.active !== false).map((u) => u.username), ...envAdmins.map(normalizeUser)]);
+      return [...names].map((name) => resolveAccess(access, name, { envAdmins }))
+        .filter((who) => who?.permissions.has('view'))
+        .map((who) => ({ username: who.username, displayName: who.displayName || who.username }));
+    },
+    listCampaigns: () => store.list(),
+    log,
+  }));
 
   router.get('/me', (req, res) => {
     const u = req.campaignUser;

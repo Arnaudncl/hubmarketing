@@ -463,3 +463,67 @@ test('stratégie : lecture de la réponse collée depuis une IA', () => {
   assert.equal(channelKeyOf('Emailing'), 'newsletter');
   assert.match(buildStrategyPrompt({ campaign: { name: 'X', startDate: '2026-11-10', endDate: '2026-11-30' }, strategy: { budget: 1, channels: [], phases: [] } }), /Propose toi-même la répartition[\s\S]*```json/);
 });
+
+test('messagerie : conversations, accès aux messages privés et mentions', async () => {
+  const { dmId, parseConvId, canAccessConv, extractMentions } = await import('./chat.js');
+  assert.equal(dmId('mimsy.l', 'amat.arnaud'), 'dm-amat.arnaud--mimsy.l');
+  assert.deepEqual(parseConvId('dm-amat.arnaud--mimsy.l'), { kind: 'dm', users: ['amat.arnaud', 'mimsy.l'] });
+  assert.equal(parseConvId('dm-mimsy.l--amat.arnaud'), null); // ordre non canonique refusé
+  assert.equal(parseConvId('../../etc'), null);
+  assert.equal(canAccessConv(parseConvId('dm-amat.arnaud--mimsy.l'), 'charles-henri.b'), false);
+  assert.equal(canAccessConv(parseConvId('general'), 'charles-henri.b'), true);
+  const members = [{ username: 'mimsy.l', displayName: 'Mimsy' }, { username: 'charles-henri.b', displayName: 'Charles-Henri' }, { username: 'amat.arnaud', displayName: 'Arnaud' }];
+  assert.deepEqual(extractMentions('Bonjour @Mimsy, tu valides ?', members), ['mimsy.l']);
+  assert.deepEqual(extractMentions('@charles-henri et @arnaud.', members), ['charles-henri.b', 'amat.arnaud']);
+  assert.equal(extractMentions('Réunion à 10h @tous', members).length, 3);
+  assert.deepEqual(extractMentions('mail@house-store.com', members), []);
+});
+
+test('API messagerie : envoi, non-lus, pièce jointe et message privé protégé', async () => {
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-api-'));
+  const access = createAccessStore({ dataDir: dir });
+  access.save({ roles: DEFAULT_ROLES, users: ['user.a', 'user.b', 'user.c'].map((username) => ({ username, role: 'gerant', auth: 'local', displayName: username.toUpperCase() })) }, 'test');
+  const pwd = `Chat-${Math.random().toString(36).slice(2)}-Pwd`;
+  for (const u of ['user.a', 'user.b', 'user.c']) access.setPassword(u, pwd, 'test');
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({
+    dataDir: dir, isServerLocal: () => false, resolveSession: () => null,
+    runReportingQuery: async () => [], isReportingEnabled: () => false,
+    salesLinesTable: 'x', salesDateColumn: 'x', salesFilterSql: '1=1', createPromotionsBatch: async () => ({ status: 200, json: {} }),
+  }));
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  const call = (p, { method = 'GET', body, cookie, raw, headers = {} } = {}) => fetch(base + p, {
+    method, headers: { ...(raw ? headers : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}) }, body: raw || (body ? JSON.stringify(body) : undefined),
+  });
+  const login = async (username) => (await call('/auth/login', { method: 'POST', body: { username, password: pwd } })).headers.get('set-cookie').split(';')[0];
+  try {
+    assert.equal((await call('/chat/bootstrap')).status, 401);
+    const [a, b, c] = [await login('user.a'), await login('user.b'), await login('user.c')];
+    const boot = await (await call('/chat/bootstrap', { cookie: a })).json();
+    assert.equal(boot.me.username, 'user.a');
+    assert.deepEqual(boot.conversations.map((x) => x.id), ['general', 'dm-user.a--user.b', 'dm-user.a--user.c']);
+    const sent = await call('/chat/messages', { method: 'POST', cookie: a, body: { conv: 'general', text: 'Salut @user.b' } });
+    assert.equal(sent.status, 201);
+    assert.deepEqual((await sent.json()).message.mentions, ['user.b']);
+    const bBoot = await (await call('/chat/bootstrap', { cookie: b })).json();
+    assert.deepEqual([bBoot.conversations[0].unread, bBoot.conversations[0].mentions], [1, 1]);
+    await call('/chat/read', { method: 'POST', cookie: b, body: { conv: 'general' } });
+    assert.equal((await (await call('/chat/bootstrap', { cookie: b })).json()).conversations[0].unread, 0);
+    // Message privé A↔B : invisible pour C, pièce jointe comprise.
+    const up = await call('/chat/files?conv=dm-user.a--user.b', { method: 'POST', cookie: a, raw: Buffer.from('bonjour'), headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': 'note.txt' } });
+    assert.equal(up.status, 201);
+    const { file } = await up.json();
+    assert.equal((await call('/chat/messages', { method: 'POST', cookie: a, body: { conv: 'dm-user.a--user.b', text: '', attachments: [{ id: file.id }] } })).status, 201);
+    assert.equal((await call('/chat/messages?conv=dm-user.a--user.b', { cookie: c })).status, 404);
+    assert.equal((await call(`/chat/files/${file.id}`, { cookie: c })).status, 404);
+    assert.equal(await (await call(`/chat/files/${file.id}`, { cookie: b })).text(), 'bonjour');
+    assert.equal((await call('/chat/files?conv=general', { method: 'POST', cookie: a, raw: Buffer.from('MZ'), headers: { 'X-Filename': 'virus.exe' } })).status, 400);
+    assert.equal((await call('/chat/messages', { method: 'POST', cookie: a, body: { conv: 'general', text: '   ' } })).status, 400);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
