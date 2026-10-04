@@ -1,4 +1,6 @@
-import { useMemo, useState, useEffect } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import CatalogueInsights from "./CatalogueInsights.jsx";
+import SendToCampaignButton from "./SendToCampaignButton.jsx";
 
 // Nouvelle direction visuelle pour le Catalogue Produits (opt-in, voir le bouton
 // "bêta" dans ProductsModule). Consomme le MEME état/logique que l'écran
@@ -8,11 +10,13 @@ import { useMemo, useState, useEffect } from "react";
 // Perimetre couvert : recherche, tri, filtres (etat / categorie Sage /
 // categorie Presta / fournisseur), pagination, vue Liste/Cartes, selection
 // multiple + sync Presta de la selection, sync stocks en masse, export XLSX
-// de la selection, fiche produit en tiroir (infos/images/prix/stocks reels,
-// historique et duplication pas encore branches - voir notes inline).
+// de la selection. La fiche produit en tiroir affiche le meme ProductModal
+// que l'ecran classique (docked=true, voir renderProductPanel dans
+// catalogueBetaProps) : edition directe, galerie, prix/marge, declinaisons,
+// texte produit/IA, sync Sage<->Presta - rien n'est duplique ni simule.
 // Pas encore porte ici (toujours disponible via "revenir au classique") :
-// liaison/delaison de declinaisons, designation Presta en masse, changement
-// de categorie en masse, export Photoshop data-driven, scanner code-barres.
+// designation Presta en masse, changement de categorie en masse, export
+// Photoshop data-driven, scanner code-barres.
 
 const T = {
   bg: "#F5F7FB",
@@ -82,17 +86,13 @@ function syncBadge(sage, presta) {
   return { label: "Non lié", tone: T.textMuted, toneSoft: T.surfaceSecondary };
 }
 
-const DRAWER_TABS = [
-  ["info", "Informations"],
-  ["images", "Images"],
-  ["price", "Prix"],
-  ["stock", "Stocks"],
-  ["history", "Historique"],
-];
+function publishedBadge(published) {
+  if (published === true) return { label: "Oui", tone: T.success, toneSoft: T.successSoft };
+  if (published === false) return { label: "Non", tone: T.danger, toneSoft: T.dangerSoft };
+  return { label: "Inconnu", tone: T.textMuted, toneSoft: T.surfaceSecondary };
+}
 
 const MAIN_TABS = [
-  ["list", "Liste"],
-  ["cards", "Cartes"],
   ["analyse", "Analyse"],
   ["stats", "Statistiques"],
   ["sync", "Synchronisation"],
@@ -119,6 +119,9 @@ function KpiIcon({ tile }) {
 }
 
 export default function CatalogueBetaView({
+  analyticsProducts = [], unitCost = () => 0, sellPriceHt = () => 0,
+  catalogPriceRowsById = new Map(), catalogPriceRows = [], selectedCatalogPriceRows = [],
+  priceFixState = {}, syncSelectedPrices = () => {}, syncAllPrices = () => {},
   groupedFiltered = [], visibleRows = [],
   search = "", setSearch = () => {},
   sort = "name_asc", setSort = () => {},
@@ -132,10 +135,12 @@ export default function CatalogueBetaView({
   page = 1, setPage = () => {}, PAGE_SIZE = 50, totalPages = 1, pageSafe = 1,
   visibleStockValue = 0,
   photoshopSelection = new Set(), setPhotoshopSelection = () => {}, selectedPhotoshopRows = [], togglePhotoshopRowSelection = () => {},
-  onOpenProduct = () => {},
+  renderProductPanel = null,
   syncSelectedRowsToPresta = () => {}, catalogBulkSyncState = { loading: false },
+  openDeclinationLinkFromSelection = null, declinationLinkState = { error: "", success: "" },
+  openProductSheet = null, syncRowToPresta = null,
+  updateSelectedRowsPublication = () => {}, catalogBulkPublishState = { loading: false, error: "", success: "" },
   syncCatalogStocksToPresta = () => {}, catalogStockSyncState = { loading: false }, catalogStockSyncScope = { refs: [] },
-  syncRowToPresta = () => {}, rowSyncState = { loadingId: 0 },
   exportCatalogXlsx = () => {}, catalogExportXlsxBusy = false, catalogXlsxSelectedCount = 0, catalogXlsxTotalColumns = 0,
   onRefreshData = null,
   money = (n) => `${n} F`, mojibakeFix = (s) => s, ProductThumb = () => null,
@@ -149,8 +154,26 @@ export default function CatalogueBetaView({
   ), [catalogSummaryTiles]);
 
   const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((p) => photoshopSelection.has(Number(p?.id || 0)));
+  const selectedPrestaRows = selectedPhotoshopRows.filter((p) => p?.syncFlags ? p.syncFlags.prestaState !== "ko" : !!p?.presta);
+  const selectionIsPublished = selectedPrestaRows.length > 0 && selectedPrestaRows.every((p) => (
+    p?.syncFlags ? p.syncFlags.publishedState === "published" : p?.onlinePublished === true
+  ));
+  const showPriceComparison = filter === "price_mismatch" || colFilters.state === "price_mismatch";
+  const priceCells = (product, field) => {
+    const rows = catalogPriceRowsById.get(Number(product.id)) || [];
+    return rows.length ? rows.map(row => <div key={`${row.productId}:${row.combinationId}`} style={{ padding: "5px 0", whiteSpace: "nowrap", color: field === "diff" ? (row.diff > 0 ? T.warning : T.primary) : T.textPrimary }}>
+      <div style={{ fontSize: 10, color: T.textMuted }}>{row.ref || "Sans référence"}</div>
+      {field === "diff" && row.diff > 0 ? "+" : ""}{money(row[field])}
+    </div>) : "—";
+  };
 
   const handleKpiClick = (tile) => {
+    if (tile.filterId === "price_mismatch") {
+      setFilter("price_mismatch");
+      setMainTab("list");
+      setPage(1);
+      return;
+    }
     if (tile.onClick) return tile.onClick();
     if (!tile.filterId) return;
     setFilter(String(filter || "") === String(tile.filterId) ? "all" : tile.filterId);
@@ -163,46 +186,133 @@ export default function CatalogueBetaView({
   const [openMenu, setOpenMenu] = useState(null); // 'export' | 'layout' | 'more' | null
   const [note, setNote] = useState("");
   const [openId, setOpenId] = useState(null);
-  const [drawerTab, setDrawerTab] = useState("info");
   const [catExpanded, setCatExpanded] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(true);
+
+  const [openChild, setOpenChild] = useState(null); // déclinaison ouverte dans le tiroir (produit enfant)
+  const [expandedGroups, setExpandedGroups] = useState(() => new Set());
+  const toggleGroup = (key) => setExpandedGroups((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
 
   const openIndex = openId == null ? -1 : groupedFiltered.findIndex((p) => p.id === openId);
-  const openProduct = openIndex >= 0 ? groupedFiltered[openIndex] : null;
+  const openProduct = openIndex >= 0 ? (openChild || groupedFiltered[openIndex]) : null;
   const stepDrawer = (dir) => {
     if (!groupedFiltered.length) return;
     const from = openIndex >= 0 ? openIndex : 0;
     const next = (from + dir + groupedFiltered.length) % groupedFiltered.length;
+    setOpenChild(null);
     setOpenId(groupedFiltered[next].id);
-    setDrawerTab("info");
   };
-  const openDrawer = (p) => { setOpenId(p.id); setDrawerTab("info"); };
+  const openDrawer = (p) => { setOpenChild(null); setOpenId(p.id); };
+  const openChildDrawer = (parent, product) => { setOpenId(parent.id); setOpenChild(product); };
 
   const showNote = (msg) => { setNote(msg); setTimeout(() => setNote(""), 3500); };
 
-  const [gallery, setGallery] = useState({ loading: false, images: [], index: 0 });
+  // Menu clic droit sur une ligne produit (parent) ou une déclinaison (child).
+  const [ctxMenu, setCtxMenu] = useState(null); // { x, y, row, child }
   useEffect(() => {
-    if (!openProduct || drawerTab !== "images") return;
-    const pid = Number(openProduct.id || 0);
-    const fallback = (openProduct.imageProxyUrl || openProduct.imageUrl)
-      ? [{ imageId: 0, src: openProduct.imageProxyUrl || openProduct.imageUrl }]
-      : [];
-    setGallery({ loading: true, images: fallback, index: 0 });
-    if (!pid) { setGallery({ loading: false, images: fallback, index: 0 }); return; }
-    let cancelled = false;
-    fetch(`${API_BASE}/prestashop/product-gallery/${pid}?nocache=1`)
-      .then((r) => r.json())
-      .then((j) => {
-        if (cancelled) return;
-        const ids = (Array.isArray(j?.rows) ? j.rows : []).map((x) => Number(x?.id)).filter(Boolean);
-        const images = ids.length ? ids.map((imageId) => ({ imageId, src: `${API_BASE}/prestashop/image/${pid}/${imageId}` })) : fallback;
-        setGallery({ loading: false, images, index: 0 });
-      })
-      .catch(() => { if (!cancelled) setGallery({ loading: false, images: fallback, index: 0 }); });
-    return () => { cancelled = true; };
-  }, [openProduct?.id, drawerTab, API_BASE]);
+    if (!ctxMenu) return undefined;
+    const close = () => setCtxMenu(null);
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
+  const openCtxMenu = (e, row, child = null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const MENU_W = 250, MENU_H = 330;
+    setCtxMenu({
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - MENU_W - 8)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - MENU_H - 8)),
+      row,
+      child,
+    });
+  };
+  const copyText = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(String(text || ""));
+      showNote(`${label} copiée : ${text}`);
+    } catch {
+      showNote("Copie impossible dans ce navigateur.");
+    }
+  };
+  const ctxItems = (() => {
+    if (!ctxMenu) return [];
+    const { row, child } = ctxMenu;
+    const target = child ? (child.product || child) : row;
+    const children = Array.isArray(row?.children) ? row.children : [];
+    const isGroup = !child && children.length > 1;
+    const groupKey = row?.groupKey || String(row?.id);
+    const rowId = Number(row?.id || 0);
+    const selected = photoshopSelection.has(rowId);
+    const ref = child ? child.ref : (row?.displayRef || row?.ref);
+    const allPresta = children.length ? children.every((c) => c.presta) : !!row?.presta;
+    const items = [
+      { label: "Ouvrir la fiche", hint: "double-clic", run: () => openProductSheet && openProductSheet(target), disabled: typeof openProductSheet !== "function" },
+      { label: "Aperçu dans le panneau", run: () => (child ? openChildDrawer(row, target) : openDrawer(row)) },
+    ];
+    if (isGroup) items.push({ label: expandedGroups.has(groupKey) ? "Replier les déclinaisons" : `Afficher les ${children.length} déclinaisons`, run: () => toggleGroup(groupKey) });
+    items.push({ sep: true });
+    if (!child) {
+      items.push({
+        label: isGroup ? "Envoyer vers PrestaShop (fiche à déclinaisons)" : "Envoyer vers PrestaShop",
+        run: () => syncRowToPresta && syncRowToPresta(row),
+        disabled: typeof syncRowToPresta !== "function" || allPresta,
+        hint: allPresta ? "déjà lié" : "",
+      });
+      items.push({ label: selected ? "Retirer de la sélection" : "Ajouter à la sélection", run: () => togglePhotoshopRowSelection(row, !selected) });
+      if (typeof openDeclinationLinkFromSelection === "function" && selectedPhotoshopRows.length >= 2 && selected) {
+        items.push({ label: `Lier déclinaisons (${selectedPhotoshopRows.length} sélectionnés)`, run: () => openDeclinationLinkFromSelection() });
+      }
+      items.push({ sep: true });
+    }
+    if (ref) items.push({ label: "Copier la référence", hint: String(ref), run: () => copyText(ref, "Référence") });
+    const name = mojibakeFix(child ? child.name : row?.name || "");
+    if (name) items.push({ label: "Copier la désignation", run: () => copyText(name, "Désignation") });
+    return items;
+  })();
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }} onClick={() => openMenu && setOpenMenu(null)}>
+      {ctxMenu && (
+        <div
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{ position: "fixed", left: ctxMenu.x, top: ctxMenu.y, zIndex: 1000, width: 250, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 10, boxShadow: "0 12px 28px -8px rgba(17,24,39,.3)", padding: 6, display: "flex", flexDirection: "column", gap: 1 }}
+        >
+          <div style={{ padding: "4px 10px 6px", fontSize: 11, fontWeight: 700, color: T.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {mojibakeFix((ctxMenu.child ? ctxMenu.child.name : ctxMenu.row?.name) || "")}
+          </div>
+          {ctxItems.map((item, i) => item.sep ? (
+            <div key={`sep-${i}`} style={{ height: 1, background: T.border, margin: "4px 2px" }} />
+          ) : (
+            <button
+              key={item.label}
+              role="menuitem"
+              disabled={item.disabled}
+              onClick={() => { setCtxMenu(null); if (!item.disabled) item.run(); }}
+              style={{ ...menuItem, display: "flex", alignItems: "center", gap: 8, opacity: item.disabled ? 0.45 : 1, cursor: item.disabled ? "not-allowed" : "pointer" }}
+              onMouseEnter={(e) => { if (!item.disabled) e.currentTarget.style.background = T.surfaceSecondary; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
+            >
+              <span style={{ flex: 1 }}>{item.label}</span>
+              {item.hint && <span style={{ fontSize: 10.5, color: T.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 90 }}>{item.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-start" }}>
         <div style={{ flex: "1 1 260px" }}>
@@ -238,31 +348,19 @@ export default function CatalogueBetaView({
             )}
           </div>
 
-          <div style={{ position: "relative" }}>
-            <button style={barBtn} onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === "layout" ? null : "layout"); }}>
-              Dispositions ▾
-            </button>
-            {openMenu === "layout" && (
-              <div style={menuStyle} onClick={(e) => e.stopPropagation()}>
-                <button style={{ ...menuItem, color: view === "list" ? T.primary : T.textPrimary, fontWeight: view === "list" ? 700 : 600 }} onClick={() => { setView("list"); setOpenMenu(null); }}>
-                  {view === "list" ? "✓ " : ""}Vue Liste
-                </button>
-                <button style={{ ...menuItem, color: view === "cards" ? T.primary : T.textPrimary, fontWeight: view === "cards" ? 700 : 600 }} onClick={() => { setView("cards"); setOpenMenu(null); }}>
-                  {view === "cards" ? "✓ " : ""}Vue Cartes
-                </button>
-              </div>
-            )}
-          </div>
-
           <div style={{ display: "flex", background: T.surfaceSecondary, border: `1px solid ${T.border}`, borderRadius: 9, padding: 3, gap: 2 }}>
             <button
               onClick={() => setView("list")}
               title="Vue liste"
+              aria-label="Vue liste"
+              aria-pressed={view === "list"}
               style={{ width: 30, height: 28, borderRadius: 6, border: "none", cursor: "pointer", background: view === "list" ? T.surface : "transparent", color: view === "list" ? T.primary : T.textMuted, boxShadow: view === "list" ? "0 1px 2px rgba(17,24,39,.12)" : "none" }}
             >☰</button>
             <button
               onClick={() => setView("cards")}
               title="Vue cartes"
+              aria-label="Vue cartes"
+              aria-pressed={view === "cards"}
               style={{ width: 30, height: 28, borderRadius: 6, border: "none", cursor: "pointer", background: view === "cards" ? T.surface : "transparent", color: view === "cards" ? T.primary : T.textMuted, boxShadow: view === "cards" ? "0 1px 2px rgba(17,24,39,.12)" : "none" }}
             >▦</button>
           </div>
@@ -275,7 +373,7 @@ export default function CatalogueBetaView({
                   style={menuItem}
                   onClick={() => {
                     setSearch(""); setFilter("all"); setCat("all"); setCatPresta("all"); setCatalogSupplierFilter("all");
-                    setColFilters((prev) => ({ ...prev, priceMin: "", priceMax: "", stockMin: "", stockMax: "" }));
+                    setColFilters((prev) => ({ ...prev, priceMin: "", priceMax: "", stockMin: "", stockMax: "", published: "all" }));
                     setPage(1);
                     setOpenMenu(null);
                   }}
@@ -367,39 +465,10 @@ export default function CatalogueBetaView({
           <div style={{ fontSize: 11.5, color: T.textMuted }}>Sur {STATUS[0]?.count?.toLocaleString("fr-FR") || 0} produits au total. Cliquer une carte filtre la liste sur cet état.</div>
         </div>
       ) : mainTab === "stats" ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 10 }}>
-            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px" }}>
-              <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>Parents (filtre actuel)</div>
-              <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4 }}>{groupedFiltered.length.toLocaleString("fr-FR")}</div>
-            </div>
-            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px" }}>
-              <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>Valeur de stock (filtre actuel)</div>
-              <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4 }}>{money(visibleStockValue)}</div>
-            </div>
-            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: "13px 14px" }}>
-              <div style={{ fontSize: 11.5, fontWeight: 600, color: T.textSecondary }}>Catégories Sage recensées</div>
-              <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4 }}>{catalogCategoryCounts.length}</div>
-            </div>
-          </div>
-          <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 16 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 12 }}>Répartition par catégorie Sage (tout le catalogue)</div>
-            {catalogCategoryCounts.slice(0, 8).map(([name, count]) => {
-              const max = catalogCategoryCounts[0]?.[1] || 1;
-              return (
-                <div key={name} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 9, fontSize: 12 }}>
-                  <span style={{ width: 150, flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: T.textSecondary }}>{mojibakeFix(name)}</span>
-                  <div style={{ flex: 1, height: 8, borderRadius: 999, background: T.surfaceSecondary, overflow: "hidden" }}>
-                    <div style={{ height: "100%", width: `${(count / max) * 100}%`, background: T.primary, borderRadius: 999 }} />
-                  </div>
-                  <span style={{ width: 44, textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{count}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <CatalogueInsights products={analyticsProducts} priceRows={catalogPriceRows} money={money} unitCost={unitCost} sellPriceHt={sellPriceHt} onFilter={id => { setFilter(id); setMainTab("list"); setPage(1); }} />
       ) : mainTab === "analyse" ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
+          <CatalogueInsights analysis products={analyticsProducts} priceRows={catalogPriceRows} money={money} unitCost={unitCost} sellPriceHt={sellPriceHt} onFilter={id => { setFilter(id); setMainTab("list"); setPage(1); }} />
           {[
             ["slow", "Rotation lente", "Produits sans vente depuis longtemps"],
             ["promo_active", "Promo en cours", "Produits actuellement en promotion"],
@@ -421,7 +490,7 @@ export default function CatalogueBetaView({
             );
           })}
           <div style={{ gridColumn: "1 / -1", fontSize: 11.5, color: T.textMuted }}>
-            Comparaison de marge et positionnement prix pas encore disponibles ici — nécessitent des données de coût non exposées à cet écran.
+            Les marges sont calculées sur les produits dont le prix de vente HT et le coût sont disponibles. L’évolution du stock et la rotation sur une période nécessitent un historique comparable.
           </div>
         </div>
       ) : mainTab === "history" ? (
@@ -451,6 +520,13 @@ export default function CatalogueBetaView({
           <option value="days_desc">Rotation lente</option>
         </select>
         <button
+          onClick={() => setFiltersOpen((v) => !v)}
+          aria-pressed={filtersOpen}
+          style={{ ...barBtn, background: filtersOpen ? T.primarySoft : T.surface, color: filtersOpen ? T.primary : T.textPrimary, borderColor: filtersOpen ? T.primary : T.border }}
+        >
+          {filtersOpen ? "Masquer les filtres" : "Afficher les filtres"}
+        </button>
+        <button
           onClick={syncCatalogStocksToPresta}
           disabled={catalogStockSyncState.loading || (catalogStockSyncScope?.refs?.length || 0) === 0}
           style={{
@@ -465,6 +541,7 @@ export default function CatalogueBetaView({
       </div>
 
       <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
+        {filtersOpen && (
         <aside style={{ width: 220, flexShrink: 0, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ fontSize: 13, fontWeight: 700, color: T.textPrimary }}>Filtres</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -536,22 +613,75 @@ export default function CatalogueBetaView({
               <input type="number" placeholder="Max" value={colFilters.stockMax || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, stockMax: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
             </div>
           </div>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Publié</span>
+            <select value={colFilters.published || "all"} onChange={(e) => { setColFilters((prev) => ({ ...prev, published: e.target.value })); setPage(1); }} style={selectStyle}>
+              <option value="all">Publié : tous</option>
+              <option value="published">Publié : Oui</option>
+              <option value="unpublished">Publié : Non</option>
+              <option value="unknown">Publié : Inconnu</option>
+            </select>
+          </label>
           <div style={{ fontSize: 11, color: T.textMuted, paddingTop: 4, borderTop: `1px solid ${T.border}` }}>
             {groupedFiltered.length.toLocaleString("fr-FR")} parent(s) · valeur stock {money(visibleStockValue)}
           </div>
         </aside>
+        )}
 
         <section style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+          {showPriceComparison && <div style={{ border: `1px solid ${T.border}`, background: T.primarySoft, borderRadius: 12, padding: 14, display: "grid", gap: 10 }}>
+            <strong style={{ fontSize: 13 }}>Prix Sage → PrestaShop · {catalogPriceRows.length} référence(s) en écart</strong>
+            <div style={{ fontSize: 12, color: T.textSecondary }}>Écart = prix PrestaShop − prix Sage (TTC). Chaque déclinaison est détaillée. La synchronisation reprend les prix Sage pour les références publiées et liées, avec un prix et une taxe Sage valides.</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button style={barBtn} disabled={!selectedCatalogPriceRows.length || priceFixState.loading} onClick={syncSelectedPrices}>{priceFixState.loading ? "Synchronisation…" : `Synchroniser les prix sélectionnés (${selectedCatalogPriceRows.length})`}</button>
+              <button style={{ ...barBtn, background: T.primary, color: "#fff" }} disabled={!catalogPriceRows.length || priceFixState.loading} onClick={syncAllPrices}>Synchroniser tous les prix filtrés ({catalogPriceRows.length})</button>
+            </div>
+            <span style={{ fontSize: 11, color: T.textSecondary }}>Toutes les pages sont incluses pour la synchronisation en masse. Cochez les produits dans la vue liste pour limiter la sélection.</span>
+            {(priceFixState.error || priceFixState.message) && <div role="status" style={{ fontSize: 12, color: priceFixState.error ? T.danger : T.success }}>{priceFixState.error || priceFixState.message}</div>}
+          </div>}
           {selectedPhotoshopRows.length > 0 && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.primarySoft, border: `1px solid ${T.primary}`, borderRadius: 12, padding: "8px 12px", flexWrap: "wrap" }}>
               <span style={{ fontSize: 12.5, fontWeight: 600, color: T.primary }}>{selectedPhotoshopRows.length} sélectionné{selectedPhotoshopRows.length > 1 ? "s" : ""}</span>
               <button
-                onClick={syncSelectedRowsToPresta}
-                disabled={catalogBulkSyncState.loading}
+                onClick={showPriceComparison ? syncSelectedPrices : syncSelectedRowsToPresta}
+                disabled={showPriceComparison ? priceFixState.loading || !selectedCatalogPriceRows.length : catalogBulkSyncState.loading}
                 style={{ height: 30, padding: "0 12px", borderRadius: 8, border: "none", background: T.primary, color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}
               >
-                {catalogBulkSyncState.loading ? "Sync…" : "Synchroniser la sélection"}
+                {(showPriceComparison ? priceFixState.loading : catalogBulkSyncState.loading) ? "Sync…" : showPriceComparison ? "Synchroniser les prix sélectionnés" : "Synchroniser la sélection"}
               </button>
+              <button
+                onClick={() => updateSelectedRowsPublication(!selectionIsPublished)}
+                disabled={catalogBulkPublishState.loading || selectedPrestaRows.length === 0}
+                title={selectedPrestaRows.length === 0 ? "Aucun article de la sélection n'est lié à PrestaShop" : undefined}
+                style={{
+                  height: 30, padding: "0 12px", borderRadius: 8,
+                  border: `1px solid ${selectionIsPublished ? T.danger : T.success}`,
+                  background: selectionIsPublished ? T.dangerSoft : T.successSoft,
+                  color: selectionIsPublished ? T.danger : T.success,
+                  fontSize: 12, fontWeight: 600,
+                  cursor: catalogBulkPublishState.loading || selectedPrestaRows.length === 0 ? "not-allowed" : "pointer",
+                  opacity: selectedPrestaRows.length === 0 ? 0.55 : 1,
+                }}
+              >
+                {catalogBulkPublishState.loading ? "Mise à jour…" : selectionIsPublished ? "Dépublier" : "Publier"}
+              </button>
+              {typeof openDeclinationLinkFromSelection === "function" && (
+                <button
+                  onClick={openDeclinationLinkFromSelection}
+                  disabled={selectedPhotoshopRows.length < 2}
+                  title={selectedPhotoshopRows.length < 2 ? "Sélectionnez au moins 2 produits" : "Regrouper la sélection en 1 produit PrestaShop à déclinaisons"}
+                  style={{
+                    height: 30, padding: "0 12px", borderRadius: 8,
+                    border: `1px solid ${T.primary}`, background: T.surface, color: T.primary,
+                    fontSize: 12, fontWeight: 600,
+                    cursor: selectedPhotoshopRows.length < 2 ? "not-allowed" : "pointer",
+                    opacity: selectedPhotoshopRows.length < 2 ? 0.55 : 1,
+                  }}
+                >
+                  {`Lier déclinaisons (${selectedPhotoshopRows.length})`}
+                </button>
+              )}
+              <SendToCampaignButton rows={selectedPhotoshopRows} apiBase={API_BASE || "/api"} T={T} />
               <button
                 onClick={() => { exportCatalogXlsx(); }}
                 disabled={catalogExportXlsxBusy}
@@ -565,7 +695,17 @@ export default function CatalogueBetaView({
               >
                 Vider
               </button>
-              <span style={{ marginLeft: "auto", fontSize: 11, color: T.textSecondary }}>Déclinaisons, désignation et catégorie en masse restent dans l'interface classique pour l'instant.</span>
+              <span style={{ marginLeft: "auto", fontSize: 11, color: T.textSecondary }}>Désignation et catégorie en masse restent dans l'interface classique pour l'instant.</span>
+              {(declinationLinkState?.error || declinationLinkState?.success) && (
+                <span role="status" style={{ flexBasis: "100%", fontSize: 11, color: declinationLinkState.error ? T.danger : T.success }}>
+                  {declinationLinkState.error || declinationLinkState.success}
+                </span>
+              )}
+              {(catalogBulkPublishState.error || catalogBulkPublishState.success) && (
+                <span role="status" style={{ flexBasis: "100%", fontSize: 11, color: catalogBulkPublishState.error ? T.danger : T.success }}>
+                  {catalogBulkPublishState.error || catalogBulkPublishState.success}
+                </span>
+              )}
             </div>
           )}
 
@@ -578,13 +718,13 @@ export default function CatalogueBetaView({
                   {visibleRows.map((p) => {
                     const stockMeta = statusForStock(p.stock, p.stockMin);
                     return (
-                      <div key={p.id} onClick={() => openDrawer(p)} style={{ border: `1px solid ${openId === p.id ? T.primary : T.border}`, borderRadius: 12, overflow: "hidden", cursor: "pointer", background: T.surface }}>
+                      <div key={p.id} onClick={() => openDrawer(p)} onDoubleClick={() => { if (typeof openProductSheet === "function") openProductSheet(p); }} onContextMenu={(e) => openCtxMenu(e, p)} style={{ border: `1px solid ${openId === p.id ? T.primary : T.border}`, borderRadius: 12, overflow: "hidden", cursor: "pointer", background: T.surface }}>
                         <div style={{ aspectRatio: "1/1", background: T.surfaceSecondary, display: "flex", alignItems: "center", justifyContent: "center" }}>
                           <ProductThumb product={p} size={72} />
                         </div>
                         <div style={{ padding: 10, display: "flex", flexDirection: "column", gap: 4 }}>
                           <div style={{ fontSize: 12, fontWeight: 600, color: T.textPrimary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mojibakeFix(p.name || "")}</div>
-                          <div style={{ fontSize: 13, fontWeight: 700 }}>{money(p.priceShop)}</div>
+                          {showPriceComparison ? <div style={{ fontSize: 12 }}>Sage TTC {priceCells(p, "sageTtc")}Presta TTC {priceCells(p, "prestaTtc")}Écart {priceCells(p, "diff")}</div> : <div style={{ fontSize: 13, fontWeight: 700 }}>{money(p.priceShop)}</div>}
                           <span style={{ alignSelf: "flex-start", display: "inline-flex", height: 19, padding: "0 7px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 9.5, fontWeight: 700, alignItems: "center" }}>{stockMeta.label}</span>
                         </div>
                       </div>
@@ -614,47 +754,105 @@ export default function CatalogueBetaView({
                         }}
                       />
                     </th>
-                    {["Produit", "Réf.", "Catégorie", "Fournisseur", "Stock", "Prix TTC", "Statut", "Sync"].map((h) => (
+                    {["Produit", "Réf.", "Catégorie", "Fournisseur", "Stock", ...(showPriceComparison ? ["Prix Sage TTC", "Prix Presta TTC", "Écart TTC"] : ["Prix TTC"]), "Statut", "Publié", "Sync"].map((h) => (
                       <th key={h} style={{ padding: "10px 12px", textAlign: h === "Stock" || h === "Prix TTC" ? "right" : "left", fontSize: 10.5, fontWeight: 700, color: T.textMuted, textTransform: "uppercase", letterSpacing: ".05em", whiteSpace: "nowrap" }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {visibleRows.length === 0 ? (
-                    <tr><td colSpan={8} style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</td></tr>
+                    <tr><td colSpan={showPriceComparison ? 12 : 10} style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</td></tr>
                   ) : visibleRows.map((p) => {
                     const stockMeta = statusForStock(p.stock, p.stockMin);
                     const syncMeta = syncBadge(p.sage, p.presta);
+                    const pubMeta = publishedBadge(p.onlinePublished);
                     const checked = photoshopSelection.has(Number(p?.id || 0));
+                    const children = Array.isArray(p?.children) ? p.children : [];
+                    const groupKey = p.groupKey || String(p.id);
+                    const isGroup = children.length > 1;
+                    const expanded = isGroup && expandedGroups.has(groupKey);
+                    const rowActive = openId === p.id && !openChild;
                     return (
+                      <Fragment key={groupKey}>
                       <tr
-                        key={p.id}
                         onClick={() => openDrawer(p)}
-                        style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer", background: openId === p.id ? T.primarySoft : "transparent" }}
-                        onMouseEnter={(e) => { if (openId !== p.id) e.currentTarget.style.background = T.surfaceSecondary; }}
-                        onMouseLeave={(e) => { if (openId !== p.id) e.currentTarget.style.background = "transparent"; }}
+                        onDoubleClick={() => { if (typeof openProductSheet === "function") openProductSheet(p); }}
+                        onContextMenu={(e) => openCtxMenu(e, p)}
+                        title="Double-clic : ouvrir la fiche · clic droit : actions"
+                        style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer", background: rowActive ? T.primarySoft : "transparent" }}
+                        onMouseEnter={(e) => { if (!rowActive) e.currentTarget.style.background = T.surfaceSecondary; }}
+                        onMouseLeave={(e) => { if (!rowActive) e.currentTarget.style.background = "transparent"; }}
                       >
                         <td style={{ padding: "11px 12px" }} onClick={(e) => e.stopPropagation()}>
                           <input type="checkbox" checked={checked} onChange={(e) => togglePhotoshopRowSelection(p, !!e.target.checked)} />
                         </td>
                         <td style={{ padding: "11px 12px" }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                            {isGroup ? (
+                              <button
+                                onClick={(e) => { e.stopPropagation(); toggleGroup(groupKey); }}
+                                title={expanded ? "Masquer les déclinaisons" : "Afficher les déclinaisons"}
+                                style={{ width: 22, height: 22, flexShrink: 0, borderRadius: 6, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: "pointer", fontSize: 11, lineHeight: 1, transform: expanded ? "rotate(90deg)" : "none", transition: "transform .15s" }}
+                              >›</button>
+                            ) : <span style={{ width: 22, flexShrink: 0 }} />}
                             <ProductThumb product={p} size={36} />
-                            <span style={{ fontSize: 12.5, fontWeight: 600, color: T.textPrimary }}>{mojibakeFix(p.name || "")}</span>
+                            <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
+                              <span style={{ fontSize: 12.5, fontWeight: 600, color: T.textPrimary }}>{mojibakeFix(p.name || "")}</span>
+                              {isGroup && (
+                                <span style={{ fontSize: 10.5, fontWeight: 600, color: T.primary }}>{children.length} déclinaisons</span>
+                              )}
+                            </div>
                           </div>
                         </td>
                         <td style={{ padding: "11px 12px", fontSize: 11.5, color: T.textMuted, fontFamily: "monospace" }}>{p.displayRef ? mojibakeFix(p.displayRef) : "—"}</td>
                         <td style={{ padding: "11px 12px", fontSize: 12 }}>{p.category ? mojibakeFix(p.category) : "—"}</td>
                         <td style={{ padding: "11px 12px", fontSize: 12, color: T.textSecondary }}>{p.supplier ? mojibakeFix(p.supplier) : "—"}</td>
                         <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{p.stock}</td>
-                        <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" }}>{money(p.priceShop)}</td>
+                        {showPriceComparison ? ["sageTtc", "prestaTtc", "diff"].map(field => <td key={field} style={{ padding: "6px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{priceCells(p, field)}</td>) : <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" }}>{money(p.priceShop)}</td>}
                         <td style={{ padding: "11px 12px" }}>
                           <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{stockMeta.label}</span>
+                        </td>
+                        <td style={{ padding: "11px 12px" }}>
+                          <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: pubMeta.toneSoft, color: pubMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{pubMeta.label}</span>
                         </td>
                         <td style={{ padding: "11px 12px" }}>
                           <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: syncMeta.toneSoft, color: syncMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{syncMeta.label}</span>
                         </td>
                       </tr>
+                      {expanded && children.map((child) => {
+                        const cp = child.product || child;
+                        const cStock = statusForStock(child.stock, child.stockMin);
+                        const cSync = syncBadge(child.sage, child.presta);
+                        const cPub = publishedBadge(child.onlinePublished);
+                        const cActive = openId === p.id && openChild && Number(openChild.id) === Number(child.id);
+                        const pill = (meta) => <span style={{ display: "inline-flex", height: 20, padding: "0 8px", borderRadius: 999, background: meta.toneSoft, color: meta.tone, fontSize: 10, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{meta.label}</span>;
+                        return (
+                          <tr
+                            key={`${groupKey}-child-${child.id}`}
+                            onClick={() => openChildDrawer(p, cp)}
+                            onDoubleClick={() => { if (typeof openProductSheet === "function") openProductSheet(cp); }}
+                            onContextMenu={(e) => openCtxMenu(e, p, child)}
+                            title="Double-clic : ouvrir la fiche · clic droit : actions" 
+                            style={{ borderTop: `1px dashed ${T.border}`, cursor: "pointer", background: cActive ? T.primarySoft : T.surfaceSecondary }}
+                          >
+                            <td style={{ padding: "7px 12px" }} />
+                            <td style={{ padding: "7px 12px 7px 44px" }}>
+                              <span style={{ fontSize: 11.5, color: T.textSecondary }}>↳ {mojibakeFix(child.name || "")}</span>
+                            </td>
+                            <td style={{ padding: "7px 12px", fontSize: 11, color: T.textMuted, fontFamily: "monospace" }}>{child.ref ? mojibakeFix(child.ref) : "—"}</td>
+                            <td style={{ padding: "7px 12px" }} />
+                            <td style={{ padding: "7px 12px" }} />
+                            <td style={{ padding: "7px 12px", textAlign: "right", fontSize: 12, fontWeight: 600 }}>{child.stock}</td>
+                            {showPriceComparison
+                              ? ["sageTtc", "prestaTtc", "diff"].map(field => <td key={field} style={{ padding: "6px 12px", textAlign: "right", fontSize: 12 }}>{priceCells(cp, field)}</td>)
+                              : <td style={{ padding: "7px 12px", textAlign: "right", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>{money(cp.priceShop)}</td>}
+                            <td style={{ padding: "7px 12px" }}>{pill(cStock)}</td>
+                            <td style={{ padding: "7px 12px" }}>{pill(cPub)}</td>
+                            <td style={{ padding: "7px 12px" }}>{pill(cSync)}</td>
+                          </tr>
+                        );
+                      })}
+                      </Fragment>
                     );
                   })}
                 </tbody>
@@ -675,13 +873,13 @@ export default function CatalogueBetaView({
 
         <aside
           style={{
-            width: openProduct ? 380 : 0, flexShrink: 0, overflow: "hidden",
+            width: openProduct ? 340 : 0, minWidth: 0, maxWidth: "100%", flexShrink: 0, overflow: "hidden",
             transition: "width .2s ease", position: "sticky", top: 12,
           }}
         >
           {openProduct && (
-            <div style={{ width: 380, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, display: "flex", flexDirection: "column", maxHeight: "calc(100vh - 120px)" }} onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: `1px solid ${T.border}` }}>
+            <div style={{ width: "100%", height: "calc(100dvh - 120px)", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, display: "flex", flexDirection: "column", maxHeight: "calc(100dvh - 120px)", overflow: "hidden" }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", flexShrink: 0, alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: `1px solid ${T.border}` }}>
                 <div style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: T.textPrimary, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {mojibakeFix(openProduct.name || "")}
                 </div>
@@ -690,148 +888,19 @@ export default function CatalogueBetaView({
                 <button onClick={() => setOpenId(null)} title="Fermer" style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, cursor: "pointer" }}>✕</button>
               </div>
 
-              <div style={{ display: "flex", gap: 14, borderBottom: `1px solid ${T.border}`, padding: "0 14px", overflowX: "auto" }}>
-                {DRAWER_TABS.map(([id, label]) => (
-                  <button
-                    key={id}
-                    onClick={() => setDrawerTab(id)}
-                    style={{
-                      padding: "9px 1px", background: "none", border: "none", cursor: "pointer", whiteSpace: "nowrap",
-                      fontSize: 12.5, fontWeight: drawerTab === id ? 700 : 500,
-                      color: drawerTab === id ? T.primary : T.textSecondary,
-                      borderBottom: drawerTab === id ? `2px solid ${T.primary}` : "2px solid transparent",
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ padding: 14, overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
-                {drawerTab === "info" && (
-                  <>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {(() => { const m = statusForStock(openProduct.stock, openProduct.stockMin); return (
-                        <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
-                      ); })()}
-                      {(() => { const m = syncBadge(openProduct.sage, openProduct.presta); return (
-                        <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: m.toneSoft, color: m.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center" }}>{m.label}</span>
-                      ); })()}
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column" }}>
-                      {[
-                        ["Référence", openProduct.displayRef],
-                        ["Catégorie Sage", openProduct.category],
-                        ["Catégorie Presta", openProduct.categoryPresta],
-                        ["Fournisseur", openProduct.supplier],
-                        ["Ajout Sage", openProduct.createdAt],
-                      ].filter(([, v]) => v).map(([k, v]) => (
-                        <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "8px 0", borderBottom: `1px solid ${T.border}`, fontSize: 12.5 }}>
-                          <span style={{ color: T.textSecondary }}>{k}</span>
-                          <span style={{ fontWeight: 600, color: T.textPrimary, textAlign: "right" }}>{mojibakeFix(String(v))}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-
-                {drawerTab === "images" && (
-                  <>
-                    <div style={{ position: "relative", display: "flex", justifyContent: "center", alignItems: "center", minHeight: 200, padding: 16, background: T.surfaceSecondary, borderRadius: 10, overflow: "hidden" }}>
-                      {gallery.images.length > 0 ? (
-                        <img src={gallery.images[gallery.index]?.src} alt="" style={{ maxWidth: "100%", maxHeight: 220, objectFit: "contain" }} />
-                      ) : gallery.loading ? (
-                        <span style={{ fontSize: 12, color: T.textMuted }}>Chargement…</span>
-                      ) : (
-                        <ProductThumb product={openProduct} size={120} />
-                      )}
-                      {gallery.images.length > 1 && (
-                        <span style={{ position: "absolute", bottom: 8, right: 8, background: "rgba(17,24,39,.65)", color: "#fff", fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999 }}>
-                          {gallery.index + 1} / {gallery.images.length}
-                        </span>
-                      )}
-                    </div>
-                    {gallery.images.length > 1 && (
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        {gallery.images.map((img, i) => (
-                          <button
-                            key={img.imageId || i}
-                            onClick={() => setGallery((prev) => ({ ...prev, index: i }))}
-                            style={{
-                              width: 52, height: 52, borderRadius: 8, padding: 0, overflow: "hidden", cursor: "pointer",
-                              border: `2px solid ${gallery.index === i ? T.primary : T.border}`, background: T.surface,
-                            }}
-                          >
-                            <img src={img.src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {gallery.images.length === 0 && !gallery.loading && (
-                      <div style={{ fontSize: 12, color: T.textSecondary }}>Aucune image disponible pour ce produit.</div>
-                    )}
-                  </>
-                )}
-
-                {drawerTab === "price" && (
-                  <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 14 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Prix TTC</div>
-                    <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{money(openProduct.priceShop)}</div>
+              <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+                {typeof renderProductPanel === "function" ? (
+                  renderProductPanel(openProduct, {
+                    onOpenProduct: (id) => {
+                      const found = groupedFiltered.find((p) => Number(p?.id || 0) === Number(id));
+                      if (found) openDrawer(found);
+                    },
+                  })
+                ) : (
+                  <div style={{ padding: 14, fontSize: 12.5, color: T.textSecondary }}>
+                    Fiche produit indisponible dans cet aperçu.
                   </div>
                 )}
-
-                {drawerTab === "stock" && (
-                  <>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                      <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
-                        <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Stock actuel</div>
-                        <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{openProduct.stock}</div>
-                      </div>
-                      <div style={{ background: T.surfaceSecondary, borderRadius: 10, padding: 12 }}>
-                        <div style={{ fontSize: 10.5, fontWeight: 700, color: T.textSecondary, textTransform: "uppercase" }}>Stock minimum</div>
-                        <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{openProduct.stockMin ?? 0}</div>
-                      </div>
-                    </div>
-                    {!openProduct.presta ? (
-                      <button
-                        onClick={() => syncRowToPresta(openProduct)}
-                        disabled={rowSyncState.loadingId === Number(openProduct.id)}
-                        style={{ height: 36, borderRadius: 9, border: "none", background: T.primary, color: "#fff", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
-                      >
-                        {rowSyncState.loadingId === Number(openProduct.id) ? "Synchronisation…" : "Synchroniser vers PrestaShop"}
-                      </button>
-                    ) : (
-                      <div style={{ fontSize: 12, color: T.textSecondary }}>Déjà lié à PrestaShop.</div>
-                    )}
-                  </>
-                )}
-
-                {drawerTab === "history" && (
-                  <div style={{ fontSize: 12.5, color: T.textSecondary, background: T.surfaceSecondary, borderRadius: 10, padding: 14 }}>
-                    Historique non disponible dans cet aperçu pour l'instant — journal complet accessible via « Ouvrir la fiche complète ».
-                  </div>
-                )}
-              </div>
-
-              <div style={{ display: "flex", gap: 8, padding: "12px 14px", borderTop: `1px solid ${T.border}` }}>
-                <button
-                  onClick={() => onOpenProduct(openProduct)}
-                  style={{ flex: 1, height: 36, borderRadius: 9, border: "none", background: T.primary, color: "#fff", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
-                >
-                  Modifier
-                </button>
-                <button
-                  onClick={() => showNote("La duplication de fiche n'est pas encore disponible dans cet aperçu.")}
-                  style={{ height: 36, padding: "0 12px", borderRadius: 9, border: `1px solid ${T.border}`, background: T.surface, color: T.textSecondary, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
-                >
-                  Dupliquer
-                </button>
-                <button
-                  onClick={() => openProduct.productUrl ? window.open(openProduct.productUrl, "_blank", "noopener,noreferrer") : showNote("Ce produit n'est pas encore lié à PrestaShop.")}
-                  style={{ height: 36, padding: "0 12px", borderRadius: 9, border: `1px solid ${T.border}`, background: T.surface, color: openProduct.productUrl ? T.textPrimary : T.textMuted, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
-                >
-                  PrestaShop
-                </button>
               </div>
             </div>
           )}

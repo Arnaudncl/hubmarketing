@@ -27,6 +27,11 @@ function getDefaultServiceCacheDir() {
   return path.join(programData, "HouseInsight", "offline-cache");
 }
 
+// server.env (réglages propres au serveur) n'existe que sur le serveur central.
+function isCentralServerMachine() {
+  return fs.existsSync(path.join(path.dirname(getDefaultServiceCacheDir()), "server.env"));
+}
+
 function configureServiceModeEnv() {
   if (!isServiceBackendMode) return;
   const cacheDirArg = getArgValue("--service-cache-dir=");
@@ -64,6 +69,77 @@ function distIndexPath() {
     return path.join(process.resourcesPath, "app.asar", "dist", "index.html");
   }
   return path.join(__dirname, "..", "dist", "index.html");
+}
+
+// --- Mode "client léger" (principe Canva Desktop) -------------------------
+// Si un serveur central est configuré et joignable, la fenêtre charge l'appli
+// depuis ce serveur (http://SERVEUR:4000/app/) : chaque mise à jour du serveur
+// est visible au prochain lancement, sans réinstaller. Sinon, repli sur le mode
+// embarqué historique (API + interface locales).
+// Config, par ordre de priorité :
+//   --server-url=http://SERVEUR:4000 | HOUSE_INSIGHT_SERVER_URL
+//   %APPDATA%/House Insight/server.json | <installation>/resources/server.json
+//   format fichier : { "url": "http://SERVEUR:4000" }
+let remoteServerUrl = "";
+
+function normalizeServerUrl(raw) {
+  const value = String(raw || "").trim().replace(/\/+$/, "");
+  if (!value) return "";
+  try {
+    const u = new URL(/^https?:\/\//i.test(value) ? value : `http://${value}`);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return "";
+  }
+}
+
+function readServerUrlFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return "";
+    const json = JSON.parse(fs.readFileSync(filePath, "utf8").replace(/^﻿/, ""));
+    return normalizeServerUrl(json?.url);
+  } catch {
+    return "";
+  }
+}
+
+function resolveRemoteServerUrl() {
+  const candidates = [
+    () => normalizeServerUrl(getArgValue("--server-url=")),
+    () => normalizeServerUrl(process.env.HOUSE_INSIGHT_SERVER_URL),
+    () => readServerUrlFile(path.join(app.getPath("userData"), "server.json")),
+    () => (app.isPackaged ? readServerUrlFile(path.join(process.resourcesPath, "server.json")) : ""),
+  ];
+  for (const read of candidates) {
+    const url = read();
+    if (url) return url;
+  }
+  return "";
+}
+
+async function probeRemoteServer(baseUrl, timeoutMs = 4000) {
+  if (!baseUrl) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    // "/" est public (les routes /api exigent une session sur un serveur distant).
+    const r = await fetch(`${baseUrl}/`, { signal: controller.signal, cache: "no-store" });
+    if (!r.ok) return false;
+    const j = await r.json().catch(() => ({}));
+    return !!j?.ok && j?.service === "HubMarketing API" && !!j?.webApp;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function loadAppInWindow(win, query = {}) {
+  if (remoteServerUrl) {
+    const qs = new URLSearchParams(query).toString();
+    return win.loadURL(`${remoteServerUrl}/app/${qs ? `?${qs}` : ""}`);
+  }
+  return win.loadFile(distIndexPath(), { query });
 }
 
 function getWritableCacheDir() {
@@ -476,9 +552,7 @@ function openModuleWindow(moduleId) {
     if (moduleWindows[moduleId] === win) delete moduleWindows[moduleId];
   });
 
-  win.loadFile(distIndexPath(), {
-    query: { standalone: moduleId, mode: "desktop" },
-  });
+  loadAppInWindow(win, { standalone: moduleId, mode: "desktop" });
 
   return { ok: true, reused: false };
 }
@@ -555,11 +629,9 @@ function createWindow({ startHidden = false } = {}) {
     if (mainWindow === win) mainWindow = null;
   });
 
-  win.loadFile(distIndexPath(), {
-    query: {
-      mode: "desktop",
-      startupLog: path.join(app.getPath("userData"), "startup-error.log"),
-    },
+  loadAppInWindow(win, {
+    mode: "desktop",
+    startupLog: path.join(app.getPath("userData"), "startup-error.log"),
   });
 }
 
@@ -569,7 +641,21 @@ app.whenReady().then(async () => {
   }
   registerDesktopIpcHandlers();
   configureServiceModeEnv();
-  await startServices();
+  if (!isServiceBackendMode) {
+    const configuredUrl = resolveRemoteServerUrl();
+    if (isCentralServerMachine()) {
+      // Sur le serveur central, le port 4000 appartient à la tâche HouseInsightBackendTask :
+      // ne jamais démarrer l'API embarquée (elle prendrait le port avec un dossier de données vide).
+      remoteServerUrl = configuredUrl || "http://127.0.0.1:4000";
+      for (let i = 0; i < 36 && !(await probeRemoteServer(remoteServerUrl)); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+    } else if (configuredUrl && await probeRemoteServer(configuredUrl)) {
+      remoteServerUrl = configuredUrl;
+    }
+  }
+  // En mode client léger, l'API tourne sur le serveur central : pas de services locaux.
+  if (!remoteServerUrl) await startServices();
   if (!isServiceBackendMode) {
     applyDefaultStartupPreference();
     await createTray();

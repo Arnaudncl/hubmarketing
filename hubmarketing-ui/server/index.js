@@ -21,6 +21,7 @@ import { createAutopilotRouter } from './modules/autopilot/router.js';
 import { createRemotionRouter } from './modules/remotion/router.js';
 import { createTemplateGeneratorRouter } from './modules/template-generator/router.js';
 import { createSupplierImagesRouter } from './modules/supplier-images/router.js';
+import { createCampaignsRouter } from './modules/campaigns/router.js';
 import { parseTablePlan, createAssistantTable, selectSalesTableRows } from './modules/assistant-tables.js';
 
 const app = express();
@@ -36,6 +37,11 @@ const xmlBuilder = new XMLBuilder({
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.join(__dirname, '.env'), override: true });
+// Réglages propres au poste/serveur (secrets Outlook, etc.) : hors de l'installeur, donc conservés
+// à chaque mise à jour. Prioritaires sur le .env embarqué. Ex. C:\ProgramData\HouseInsight\server.env
+const LOCAL_ENV_PATH = process.env.HOUSE_INSIGHT_LOCAL_ENV
+  || path.join(process.env.PROGRAMDATA || 'C:\\ProgramData', 'HouseInsight', 'server.env');
+if (fs.existsSync(LOCAL_ENV_PATH)) dotenv.config({ path: LOCAL_ENV_PATH, override: true });
 
 const PORT = Number(process.env.PORT || 4000);
 const UI_PORT = Number(process.env.UI_PORT || 5174);
@@ -637,7 +643,11 @@ const SALES_MONTHS_DEFAULT = Math.max(1, Number(process.env.SALES_MONTHS_DEFAULT
 // Sans (6,7), le dashboard "En direct" afficherait 0 F toute la journée jusqu'à la clôture. Séparément,
 // les Devis (DO_Type=0, préfixe "DE"), Bons de Commande (1, "BC") et Préparations de Livraison (2, "PL")
 // doivent être exclus : les devis seuls totalisent ~130M F de lignes avec référence article valide.
-const SAGE_SALES_TODAY_BASE_FILTER = process.env.SAGE_SALES_TODAY_BASE_FILTER || '(DO_Domaine = 0 AND DO_Type IN (6, 7))';
+// Les ventes issues de la saisie de caisse décentralisée sont stockées dans
+// F_DOCLIGNE sous DO_Domaine=3 / DO_Type=30 avant leur transformation en
+// documents de vente (DO_Domaine=0 / DO_Type=6,7). Elles doivent alimenter
+// les mêmes KPI, sans inclure les commandes, livraisons ou devis.
+const SAGE_SALES_TODAY_BASE_FILTER = process.env.SAGE_SALES_TODAY_BASE_FILTER || '((DO_Domaine = 0 AND DO_Type IN (6, 7)) OR (DO_Domaine = 3 AND DO_Type = 30))';
 const SAGE_FAMILY_LABEL_CACHE_TTL_MS = Math.max(60_000, Number(process.env.SAGE_FAMILY_LABEL_CACHE_TTL_MS || 30 * 60 * 1000));
 const SAGE_DEPOT_LABEL_CACHE_TTL_MS = Math.max(60_000, Number(process.env.SAGE_DEPOT_LABEL_CACHE_TTL_MS || 30 * 60 * 1000));
 const quoteSqlIdentSimple = (v) => `[${String(v || '').replace(/]/g, ']]')}]`;
@@ -1165,7 +1175,8 @@ const sanitizeAccessControlConfig = (raw) => {
     webEnabled: src.webEnabled !== false,
     authEnabled: src.authEnabled !== false,
     lanUsernameOnly: src.lanUsernameOnly !== false,
-    requireVpnForWeb: ['1', 'true', 'yes', 'on', 'y'].includes(String(src.requireVpnForWeb ?? '0').trim().toLowerCase()),
+    // Option VPN supprimée : l'accès web ne dépend plus jamais d'un tunnel VPN.
+    requireVpnForWeb: false,
     sessionHours: normalizeSessionHours(src.sessionHours),
     allowedUsers: parseAllowedUsers(src.allowedUsers),
   };
@@ -1734,10 +1745,14 @@ const normalizeIp = (value = '') => {
   if (raw.startsWith('::ffff:')) return raw.slice(7);
   return raw;
 };
+// X-Forwarded-For n'est cru que s'il vient d'un relais local (ex. H-Flow sur la même machine qui relaie
+// http://house-campagne). Venant d'un autre poste, il serait falsifiable : un « X-Forwarded-For:
+// 127.0.0.1 » suffirait à se faire passer pour le serveur (contournement de l'authentification).
 const getClientIp = (req) => {
+  const peer = normalizeIp(req.socket?.remoteAddress || req.ip || '');
   const fwd = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
-  const candidate = fwd || req.socket?.remoteAddress || req.ip || '';
-  return normalizeIp(candidate);
+  const peerIsLocal = peer === '127.0.0.1' || peer === '::1';
+  return fwd && peerIsLocal ? normalizeIp(fwd) : peer;
 };
 const isLoopbackIp = (ip = '') => {
   const s = normalizeIp(ip);
@@ -1778,10 +1793,6 @@ const webAllowedForClient = (req) => {
   const ip = getClientIp(req);
   if (isLoopbackIp(ip) || isTrustedServiceIp(ip)) return true;
   if (!accessControlRuntime.webEnabled) return false;
-  if (accessControlRuntime.requireVpnForWeb) {
-    const vpnConnected = isManagedVpnRunning() || probeExternalVpnRunning(false);
-    if (!vpnConnected) return false;
-  }
   return true;
 };
 const windowsUserExists = (username = '') => {
@@ -1845,6 +1856,13 @@ const authPublicPaths = new Set([
   '/system/auth/logout',
 ]);
 
+// Session de la page Campagnes (comptes House Insight) : renseigné quand le routeur est monté plus bas.
+let campaignsSessionUser = () => '';
+// Lectures dont la page Campagnes a besoin, ouvertes aux utilisateurs connectés à la page.
+const CAMPAIGNS_PAGE_READS = new Set(['/sage/products', '/sage/stock', '/sage/taxes', '/prestashop/url-by-reference']);
+// Photos produits (étape 4) : /prestashop/product-cover/:id et /prestashop/image/:id/:imageId.
+const CAMPAIGNS_PAGE_READ_PREFIXES = ['/prestashop/product-cover/', '/prestashop/image/'];
+
 app.use('/api', (req, res, next) => {
   if (req.method === 'OPTIONS') return next();
   req.hiClientIp = getClientIp(req);
@@ -1863,6 +1881,11 @@ app.use('/api', (req, res, next) => {
   if (!authRequiredForClient(req) || authPublicPaths.has(req.path)) {
     return next();
   }
+  // /api/campaigns applique son propre contrôle (connexion avec mot de passe + droits par rôle).
+  if (req.path === '/campaigns' || req.path.startsWith('/campaigns/')) return next();
+  if (req.method === 'GET'
+    && (CAMPAIGNS_PAGE_READS.has(req.path) || CAMPAIGNS_PAGE_READ_PREFIXES.some((p) => req.path.startsWith(p)))
+    && campaignsSessionUser(req)) return next();
 
   const token = getAuthTokenFromReq(req);
   const session = verifyAuthToken(token);
@@ -2209,6 +2232,36 @@ app.post('/api/system/vpn/restart', (_req, res) => {
 app.use('/api/photoshop-connector', createPhotoshopConnectorRouter({ baseDir: PHOTOSHOP_CONNECTOR_DIR }));
 app.use('/api/remotion', createRemotionRouter());
 app.use('/api/template-gen', createTemplateGeneratorRouter());
+const campaignsRouter = createCampaignsRouter({
+  dataDir: OFFLINE_CACHE_DIR,
+  resolveSession: (req) => {
+    const session = verifyAuthToken(getAuthTokenFromReq(req));
+    return session ? { username: session.username, mode: session.mode } : null;
+  },
+  // Seul le serveur lui-même (http://localhost:4000 ouvert sur la .64) est administrateur sans connexion.
+  // Les IP de confiance (TRUSTED_SERVICE_IPS) ne le sont pas : ce sont des postes utilisateurs.
+  isServerLocal: (req) => isLoopbackIp(getClientIp(req)),
+  runReportingQuery: (query, params) => runReportingQuery(query, params),
+  isReportingEnabled: () => SAGE_REPORTING_ENABLED,
+  salesLinesTable: TABLE_SALES_LINES,
+  salesDateColumn: SAGE_SALES_DATE_SQL,
+  salesFilterSql: SAGE_SALES_TODAY_BASE_FILTER,
+  // Réutilise la création de promotions existante (Sage F_TARIF + synchro prix spécifiques PrestaShop).
+  createPromotionsBatch: async (promotions) => {
+    const response = await fetchWithTimeout(
+      `http://127.0.0.1:${PORT}/api/sage/promotions/create-batch`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ promotions }),
+      },
+      15 * 60 * 1000
+    );
+    return { status: response.status, json: await response.json().catch(() => ({})) };
+  },
+});
+app.use('/api/campaigns', campaignsRouter);
+campaignsSessionUser = (req) => campaignsRouter.sessionUser(req);
 app.use('/api/supplier-images', createSupplierImagesRouter({
   offlineCacheDir: OFFLINE_CACHE_DIR,
   defaultRoot: process.env.SUPPLIER_IMAGES_ROOT || '',
@@ -2229,7 +2282,10 @@ const uploadAssistantXlsx = multer({
   },
 });
 
-app.get('/', (_req, res) => {
+app.get('/', (req, res) => {
+  // Noms courts du planificateur (alias DNS -> PCARNAUD2) : http://house (relayé par H-Flow sur le
+  // port 80, adresse officielle http://house/campagne), house-campagne ou campagnes:4000.
+  if (/^(house|campagnes|house-campagne)(\.|$)/i.test(String(req.hostname || ''))) return res.redirect(302, '/campagne');
   res.json({
     ok: true,
     service: 'HubMarketing API',
@@ -2250,6 +2306,9 @@ if (WEB_DIST_AVAILABLE) {
     const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
     const isHttpsRequest = req.secure || forwardedProto === 'https';
     if (!httpsRuntimeState.ready || isHttpsRequest) return next();
+    // L'appli de bureau (coquille Electron) charge /app en HTTP : pas de redirection
+    // vers le certificat local auto-signé. Les navigateurs (scan caméra) restent en HTTPS.
+    if (/\bElectron\//.test(String(req.headers['user-agent'] || ''))) return next();
     const hostRaw = String(req.headers.host || '').trim();
     const hostName = hostRaw.includes(':') ? hostRaw.split(':')[0] : hostRaw;
     const safeHost = hostName || 'localhost';
@@ -5716,6 +5775,8 @@ const listEncaissementDailyTotals = async ({ fromSql = '', toSql = '' } = {}) =>
     FROM ${TABLE_PAYMENTS} c
     WHERE TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) >= TRY_CONVERT(date, '${startSql}', 23)
       AND TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) <= TRY_CONVERT(date, '${endSql}', 23)
+      AND c.RG_TypeReg IN (0, 1)
+      AND ISNULL(c.CA_No, 0) > 0
     GROUP BY TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL})
     ORDER BY TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) DESC
   `);
@@ -5817,6 +5878,8 @@ const buildEncaissementReportForDay = async ({ daySql = '', remarks = '', ecartC
     FROM ${TABLE_PAYMENTS} c
     LEFT JOIN P_REGLEMENT p ON p.cbIndice = c.N_Reglement
     WHERE TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) = TRY_CONVERT(date, '${targetDay}', 23)
+      AND c.RG_TypeReg IN (0, 1)
+      AND ISNULL(c.CA_No, 0) > 0
     GROUP BY ISNULL(NULLIF(LTRIM(RTRIM(CAST(p.R_Intitule AS NVARCHAR(120)))), ''), '(Sans mode)')
     ORDER BY ISNULL(NULLIF(LTRIM(RTRIM(CAST(p.R_Intitule AS NVARCHAR(120)))), ''), '(Sans mode)') ASC
   `);
@@ -5920,7 +5983,7 @@ const createReportAttachments = (report = null) => {
 // Page "Cahier d'encaissement" (Artifact) : CA du jour + cumul du mois, alimentée par une tâche
 // planifiée quotidienne (voir scripts\push-encaissement-report.*). Lien inclus dans chaque email.
 const ENCAISSEMENT_REPORT_PAGE_URL = process.env.ENCAISSEMENT_REPORT_PAGE_URL
-  || 'https://claude.ai/code/artifact/085e60fa-35f9-4393-96ce-ec913a70ea26';
+  || `http://127.0.0.1:${PORT}/cahier-encaissement`;
 const buildEncaissementEmailContent = (report = null) => {
   const rep = report && typeof report === 'object' ? report : {};
   const subject = `Rapport d'encaissement du ${rep.dateLabel || rep.daySql || ''}`;
@@ -6283,21 +6346,16 @@ const refreshEmailReportScheduler = () => {
   return getEmailReportStatus();
 };
 
-// Pousse le rapport d'encaissement du jour vers la page "Cahier d'encaissement" (Artifact). Planning
+// Alimente le Cahier d'encaissement natif de HubMarketing. Planning
 // INDÉPENDANT de celui du rapport email (fichier séparé ARTIFACT_PUSH_CONFIG_PATH) : les deux ont
 // partagé le même schedule.times un temps, mais l'email doit rester ~1x/jour alors que la page publique
 // veut des pushs horaires pendant les heures d'ouverture — les conflater aurait fait partir 9 emails/jour
 // dès que l'envoi email serait réactivé.
-// Contrairement à l'envoi d'email (que ce process fait lui-même via SMTP), écrire dans la base d'un
-// Artifact est réservé à l'agent Claude Code (garde-fou produit, pas une simple API HTTP) : ce process
-// spawn donc un `claude -p` non-interactif en --permission-mode auto (laisse passer une écriture db
-// étroite déjà autorisée dans la conversation, sans désactiver les autres garde-fous — dontAsk bloque
-// write_db même avec --allowedTools, testé le 09/09/2026). Le déclenchement passe par ce process serveur
-// (déjà supervisé/relancé automatiquement) plutôt que par une tâche planifiée Windows : testé le
-// 09/09/2026, le Planificateur de tâches bloque indéfiniment le lancement de claude -p (tous types de
-// connexion essayés), alors qu'un process détaché direct fonctionne en ~1 minute.
+// Le stockage est un document JSON local avec deux collections logiques : reports/{daySql} et
+// months/{monthId}. Le flux est entièrement déterministe et ne dépend d'aucun agent IA.
 const ARTIFACT_PUSH_CONFIG_PATH = path.join(OFFLINE_CACHE_DIR, 'artifact-push-config.json');
 const ARTIFACT_PUSH_STATE_PATH = path.join(OFFLINE_CACHE_DIR, 'artifact-push-state.json');
+const ENCAISSEMENT_CAHIER_DB_PATH = path.join(OFFLINE_CACHE_DIR, 'encaissement-cahier.json');
 function loadArtifactPushConfig() {
   const json = readJsonFileObjectSafe(ARTIFACT_PUSH_CONFIG_PATH) || {};
   const times = Array.isArray(json?.times) ? json.times.filter((t) => /^\d{2}:\d{2}$/.test(String(t || ''))) : [];
@@ -6306,10 +6364,9 @@ function loadArtifactPushConfig() {
     timezone: String(json?.timezone || 'Pacific/Noumea'),
   };
 }
-const ENCAISSEMENT_ARTIFACT_URL = process.env.ENCAISSEMENT_REPORT_PAGE_URL
-  || 'https://claude.ai/code/artifact/085e60fa-35f9-4393-96ce-ec913a70ea26';
 let artifactPushStateRuntime = { sentKeys: {}, lastPushAt: '', lastError: '' };
 let artifactPushSchedulerTimer = null;
+let encaissementPushInProgress = null;
 function loadArtifactPushState() {
   const json = readJsonFileObjectSafe(ARTIFACT_PUSH_STATE_PATH) || {};
   artifactPushStateRuntime = {
@@ -6327,73 +6384,85 @@ function stopArtifactPushScheduler() {
     artifactPushSchedulerTimer = null;
   }
 }
-function resolveClaudeExecutable() {
-  const candidates = [
-    'C:\\nvm4w\\nodejs\\claude.ps1',
-    path.join(process.env.APPDATA || '', 'npm', 'claude.ps1'),
-  ];
-  return candidates.find((p) => { try { return fs.existsSync(p); } catch { return false; } }) || null;
+function writeEncaissementCahier({ day, monthId, monthLabel, monthDays = [] }) {
+  const current = readJsonFileObjectSafe(ENCAISSEMENT_CAHIER_DB_PATH) || {};
+  const next = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    reports: current?.reports && typeof current.reports === 'object' ? { ...current.reports } : {},
+    months: current?.months && typeof current.months === 'object' ? { ...current.months } : {},
+  };
+  // Le cumul mensuel fournit aussi les jours précédents. On les conserve sans
+  // remplacer un rapport détaillé déjà enregistré localement.
+  for (const item of Array.isArray(monthDays) ? monthDays : []) {
+    const daySql = String(item?.day || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(daySql)) continue;
+    const existingModes = next.reports[daySql]?.modes;
+    if (existingModes && Object.values(existingModes).some((value) => Number(value) !== 0)) continue;
+    const amount = Number(item?.amount) || 0;
+    const regs = Number(item?.regs) || 0;
+    const dateLabel = new Intl.DateTimeFormat('fr-FR', {
+      weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
+    }).format(new Date(`${daySql}T12:00:00Z`));
+    next.reports[daySql] = {
+      daySql,
+      dateLabel,
+      totalAmount: amount,
+      totalRegs: regs,
+      panierMoyen: regs > 0 ? amount / regs : 0,
+      modes: item?.modes && typeof item.modes === 'object' ? item.modes : {},
+      settlement: item?.settlement && typeof item.settlement === 'object' ? item.settlement : {},
+      rows: Array.isArray(item?.rows) ? item.rows : [],
+    };
+  }
+  next.reports[day.daySql] = day;
+  next.months[monthId] = { monthLabel };
+  if (!saveJsonFileSafe(ENCAISSEMENT_CAHIER_DB_PATH, next)) {
+    throw new Error('Impossible d\'enregistrer le Cahier d\'encaissement local.');
+  }
+  return next;
 }
-function pushEncaissementReportToArtifact() {
-  return new Promise((resolve, reject) => {
-    const claudeExe = resolveClaudeExecutable();
-    if (!claudeExe) { reject(new Error('Binaire claude introuvable (chemins connus).')); return; }
-    const curlCmd = 'curl -s http://127.0.0.1:4000/api/sage/encaissement-report-with-month';
-    const promptText = [
-      `Pousse le rapport d'encaissement du jour vers la page "Cahier d'encaissement" (Artifact). Étapes exactes, sans rien demander ni faire d'autre :`,
-      `1. Exécute exactement cette commande (sans guillemets autour de l'URL) : ${curlCmd}`,
-      `2. Parse le JSON. Prends l'objet "day" tel quel (il contient déjà daySql, dateLabel, totalAmount, totalRegs, panierMoyen, modes, settlement).`,
-      `3. Calcule monthId = les 7 premiers caractères de day.daySql (format YYYY-MM), et monthLabel = le nom du mois en français + l'année pour cette date (ex: "septembre 2026").`,
-      `4. Appelle l'outil Artifact avec action "write_db", url "${ENCAISSEMENT_ARTIFACT_URL}", db_op "batch", writes: [`,
-      `     { "op": "set", "collection": "reports", "doc_id": day.daySql, "data": day },`,
-      `     { "op": "set", "collection": "months", "doc_id": monthId, "data": { "monthLabel": monthLabel } }`,
-      `   ]`,
-      `5. Termine par une seule ligne indiquant succès ou échec. N'écris rien d'autre.`,
-    ].join('\n');
-    // Passing the multi-line prompt (embedded double quotes AND apostrophes) as a discrete argv
-    // element via spawn's array form gets mangled by Windows CreateProcess command-line quoting —
-    // that silently produced a 3-minute hang with zero output. Building the whole invocation as a
-    // PowerShell script and shipping it via -EncodedCommand (base64 UTF-16LE) sidesteps argv
-    // quoting entirely: the prompt lives inside a single-quoted here-string, parsed by PowerShell
-    // itself rather than split by CreateProcess.
-    const claudeExeEsc = claudeExe.replace(/'/g, "''");
-    const curlCmdEsc = curlCmd.replace(/'/g, "''");
-    const psScript = [
-      "$ErrorActionPreference = 'Stop'",
-      "$prompt = @'",
-      promptText,
-      "'@",
-      `$claudeExe = '${claudeExeEsc}'`,
-      `$curlCmd = '${curlCmdEsc}'`,
-      '& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $claudeExe -p $prompt --permission-mode auto --allowedTools "Bash($curlCmd*),Artifact"',
-    ].join('\n');
-    const encodedCommand = Buffer.from(psScript, 'utf16le').toString('base64');
-    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand];
-    const child = spawn('powershell.exe', args, { windowsHide: true, detached: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    child.stdout.on('data', (d) => { out += d.toString(); });
-    child.stderr.on('data', (d) => { out += d.toString(); });
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch {}
-      reject(new Error('Timeout (3 min) sans réponse de claude -p.'));
-    }, 3 * 60 * 1000);
-    child.on('error', (err) => { clearTimeout(timer); reject(err); });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(out.trim());
-      else reject(new Error(`claude -p a quitté avec le code ${code}: ${out.trim().slice(0, 500)}`));
-    });
-  });
+async function pushEncaissementReportToArtifact() {
+  if (encaissementPushInProgress) return encaissementPushInProgress;
+  encaissementPushInProgress = (async () => {
+    const payload = await buildEncaissementReportWithMonth();
+    const day = payload?.day;
+    const daySql = String(day?.daySql || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(daySql)) {
+      throw new Error('Rapport invalide: day.daySql absent ou incorrect.');
+    }
+    const monthId = daySql.slice(0, 7);
+    const monthDate = new Date(`${monthId}-01T12:00:00Z`);
+    const monthLabel = new Intl.DateTimeFormat('fr-FR', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(monthDate);
+    const monthDays = Array.isArray(payload?.month?.days) ? payload.month.days : [];
+    const enrichedMonthDays = await Promise.all(monthDays.map(async (item) => {
+      const historicalDay = String(item?.day || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(historicalDay) || historicalDay === daySql) return item;
+      try {
+        const detail = await buildEncaissementReportForDay({ daySql: historicalDay });
+        return { ...item, ...detail };
+      } catch {
+        return item;
+      }
+    }));
+    writeEncaissementCahier({ day, monthId, monthLabel, monthDays: enrichedMonthDays });
+    return `Cahier mis à jour: reports/${daySql} et months/${monthId}.`;
+  })();
+  try {
+    return await encaissementPushInProgress;
+  } finally {
+    encaissementPushInProgress = null;
+  }
 }
-// Deux garde-fous ajoutés le 10/09/2026 après un incident réel : pickDueScheduleTime() renvoie le
-// PREMIER créneau du jour non marqué "envoyé", sans notion d'échec récent — avec 9 créneaux/jour et
-// un tick toutes les 30s, une seule panne (ex: limite de session claude -p atteinte) a fait marteler
-// le CLI en boucle pendant des heures sur le même créneau, sans jamais avancer ni reculer.
+// Garde-fous du scheduler : pickDueScheduleTime() renvoie le premier créneau du jour non traité.
 // - ARTIFACT_PUSH_STALE_MINUTES : un créneau dû depuis plus longtemps que ça est abandonné (marqué
 //   comme géré sans tenter de push) plutôt que rattrapé indéfiniment — inutile d'envoyer un instantané
 //   d'il y a 3h quand le créneau suivant arrive bientôt.
-// - ARTIFACT_PUSH_RETRY_COOLDOWN_MS : après un échec, on n'retente pas avant ce délai, plutôt qu'à
-//   chaque tick de 30s.
+// - ARTIFACT_PUSH_RETRY_COOLDOWN_MS : après un échec réseau/API, on ne retente pas à chaque tick.
 const ARTIFACT_PUSH_STALE_MINUTES = 20;
 const ARTIFACT_PUSH_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 const startArtifactPushScheduler = () => {
@@ -7188,6 +7257,12 @@ const isColorLabel = (label = '') => {
   return false;
 };
 
+const ATTRIBUTE_GROUP_SYNONYMS = [
+  ['coloris', 'couleur', 'couleurs', 'color', 'colour', 'colors', 'teinte', 'teintes'],
+  ['dimension', 'dimensions', 'taille', 'tailles', 'size', 'format', 'formats'],
+  ['declinaison', 'declinaisons', 'modele', 'modeles', 'variante', 'variantes'],
+];
+
 async function resolvePrestaAttributeGroupId(groupName, langIds = [], options = {}) {
   const { createIfMissing = true } = options || {};
   const target = normalizeText(groupName);
@@ -7201,6 +7276,13 @@ async function resolvePrestaAttributeGroupId(groupName, langIds = [], options = 
   const exact = rows.find(r => normalizeText(readLocalizedValue(r?.name)) === target
     || normalizeText(readLocalizedValue(r?.public_name)) === target);
   if (exact?.id) return Number(exact.id);
+  // Réutilise un attribut équivalent déjà présent (Coloris ↔ Couleur…) avant d'en créer un nouveau.
+  const family = ATTRIBUTE_GROUP_SYNONYMS.find(words => words.includes(target));
+  if (family) {
+    const synonym = rows.find(r => family.includes(normalizeText(readLocalizedValue(r?.name)))
+      || family.includes(normalizeText(readLocalizedValue(r?.public_name))));
+    if (synonym?.id) return Number(synonym.id);
+  }
   if (!createIfMissing) return 0;
 
   const payload = {
@@ -9453,15 +9535,13 @@ app.post('/api/sage/first-arrivals', async (req, res) => {
     }
 
     const skipCache = req.query.nocache === '1' || req.body?.nocache === 1 || req.body?.nocache === '1';
-    const docTypes = [...new Set(
-      (SAGE_PURCHASE_WORKFLOW_DOC_TYPES.length ? SAGE_PURCHASE_WORKFLOW_DOC_TYPES : [12])
-        .map(v => Number(v))
-        .filter(v => Number.isFinite(v))
-        .map(v => Math.trunc(v))
-    )];
-    const docTypesSql = docTypes.length ? docTypes.join(',') : '12';
+    // Arrivée = ligne qui fait réellement entrer du stock (DL_MvtStock = 1) :
+    // réception / facture achat (domaine 1) ou mouvement d'entrée (2/20).
+    // Les bons de commande (1/12, DL_MvtStock = 0) ne sont pas des arrivées.
+    // À défaut, le premier transfert reçu (2/23) prouve la présence physique.
+    const docTypes = [13, 16, 17, 20];
     const refsHash = createHash('sha1').update(refs.join('|')).digest('hex').slice(0, 24);
-    const cacheKey = makeCacheKey('sage/first-arrivals', `${docTypesSql}|${refs.length}|${refsHash}`);
+    const cacheKey = makeCacheKey('sage/first-arrivals', `stock-in-v2|${refs.length}|${refsHash}`);
 
     const payload = await cachedFetch({
       key: cacheKey,
@@ -9477,37 +9557,34 @@ app.post('/api/sage/first-arrivals', async (req, res) => {
           // Basculé sur HOUSE_REPORTING (synchro ~60s) — voir /api/sage/promotions.
           const rows = await runReportingQuery(`
             SELECT
-              UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) AS ref,
-              MIN(COALESCE(
-                NULLIF(TRY_CONVERT(datetime, l.DL_DateBL), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DL_DatePL), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DO_Date), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DL_DateBC), '1753-01-01')
-              )) AS firstArrivalDate,
-              MAX(COALESCE(
-                NULLIF(TRY_CONVERT(datetime, l.DL_DateBL), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DL_DatePL), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DO_Date), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DL_DateBC), '1753-01-01')
-              )) AS lastArrivalDate,
-              COUNT(*) AS lines
-            FROM ${TABLE_SALES_LINES} l
-            WHERE TRY_CONVERT(int, l.DO_Domaine) = 1
-              AND TRY_CONVERT(int, l.DO_Type) IN (${docTypesSql})
-              AND ISNULL(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))), '') <> ''
-              AND UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) IN (${inClause})
-              AND (
-                TRY_CONVERT(float, l.DL_QteBL) > 0
-                OR TRY_CONVERT(float, l.DL_Qte) > 0
-                OR TRY_CONVERT(float, l.DL_QteBC) > 0
-              )
-              AND COALESCE(
-                NULLIF(TRY_CONVERT(datetime, l.DL_DateBL), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DL_DatePL), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DO_Date), '1753-01-01'),
-                NULLIF(TRY_CONVERT(datetime, l.DL_DateBC), '1753-01-01')
-              ) IS NOT NULL
-            GROUP BY UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))))
+              x.ref,
+              COALESCE(MIN(CASE WHEN x.kind = 'in' THEN x.d END), MIN(CASE WHEN x.kind = 'xfer' THEN x.d END)) AS firstArrivalDate,
+              COALESCE(MAX(CASE WHEN x.kind = 'in' THEN x.d END), MIN(CASE WHEN x.kind = 'xfer' THEN x.d END)) AS lastArrivalDate,
+              SUM(CASE WHEN x.kind = 'in' THEN 1 ELSE 0 END) AS lines
+            FROM (
+              SELECT
+                UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) AS ref,
+                CASE
+                  WHEN TRY_CONVERT(int, l.DO_Domaine) = 1
+                    OR (TRY_CONVERT(int, l.DO_Domaine) = 2 AND TRY_CONVERT(int, l.DO_Type) = 20) THEN 'in'
+                  ELSE 'xfer'
+                END AS kind,
+                COALESCE(
+                  NULLIF(TRY_CONVERT(datetime, l.DL_DateBL), '1753-01-01'),
+                  NULLIF(TRY_CONVERT(datetime, l.DO_Date), '1753-01-01')
+                ) AS d
+              FROM ${TABLE_SALES_LINES} l
+              WHERE TRY_CONVERT(int, l.DL_MvtStock) = 1
+                AND (
+                  TRY_CONVERT(int, l.DO_Domaine) = 1
+                  OR (TRY_CONVERT(int, l.DO_Domaine) = 2 AND TRY_CONVERT(int, l.DO_Type) IN (20, 23))
+                )
+                AND TRY_CONVERT(float, l.DL_Qte) > 0
+                AND ISNULL(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))), '') <> ''
+                AND UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) IN (${inClause})
+            ) x
+            WHERE x.d IS NOT NULL
+            GROUP BY x.ref
           `);
           allRows.push(...(Array.isArray(rows) ? rows : []));
         }
@@ -9562,6 +9639,7 @@ app.post('/api/sage/first-arrivals', async (req, res) => {
       docTypes,
       rows: Array.isArray(payload?.rows) ? payload.rows : [],
       map: payload?.map && typeof payload.map === 'object' ? payload.map : {},
+      lastMap: payload?.lastMap && typeof payload.lastMap === 'object' ? payload.lastMap : {},
     });
   } catch (error) {
     return res.status(500).json({ ok: false, source: 'sage', message: error.message });
@@ -11829,60 +11907,115 @@ app.get('/api/sage/sales-today-products', async (req, res) => {
 // pour alimenter la page "House Insight" (Artifact) liée depuis l'email. Lecture jour = prod (léger,
 // même requête que l'email existant) ; cumul mois = HOUSE_REPORTING (scan plus large, cf. leçons de
 // cette session sur ne pas taper la prod pour des requêtes multi-jours).
+async function buildEncaissementReportWithMonth(dayValue = '') {
+  const toSqlDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const now = new Date();
+  const daySql = parseIsoDayValue(dayValue) || toSqlDate(now);
+  const dayDate = new Date(`${daySql}T00:00:00`);
+  const monthStartSql = `${dayDate.getFullYear()}-${String(dayDate.getMonth() + 1).padStart(2, '0')}-01`;
+
+  const report = await buildEncaissementReportForDay({ daySql });
+
+  const monthRows = await runReportingQuery(`
+    SELECT
+      TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) AS PayDay,
+      SUM(ISNULL(TRY_CONVERT(float, c.${SAGE_PAYMENTS_AMOUNT_SQL}), 0)) AS Amount,
+      COUNT(*) AS RegCount
+    FROM ${TABLE_PAYMENTS} c
+    WHERE c.${SAGE_PAYMENTS_DATE_SQL} >= @monthStart
+      AND c.${SAGE_PAYMENTS_DATE_SQL} < DATEADD(day, 1, @daySql)
+      AND c.RG_TypeReg IN (0, 1)
+      AND ISNULL(c.CA_No, 0) > 0
+    GROUP BY TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL})
+    ORDER BY PayDay
+  `, { monthStart: monthStartSql, daySql });
+
+  const toNum = (v) => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
+  const days = (monthRows || []).map((r) => ({
+    day: toIsoDateOnly(r?.PayDay),
+    amount: Math.max(0, toNum(r?.Amount)),
+    regs: Math.max(0, toNum(r?.RegCount)),
+  }));
+  const monthTotalAmount = days.reduce((s, d) => s + d.amount, 0);
+  const monthTotalRegs = days.reduce((s, d) => s + d.regs, 0);
+
+  return {
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    day: {
+      daySql: report.daySql,
+      dateLabel: report.dateLabel,
+      totalAmount: report.totalAmount,
+      totalRegs: report.totalRegs,
+      panierMoyen: report.panierMoyen,
+      modes: report.modes,
+      settlement: report.settlement,
+    },
+    month: {
+      monthSql: monthStartSql.slice(0, 7),
+      monthLabel: dayDate.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }),
+      totalAmount: monthTotalAmount,
+      totalRegs: monthTotalRegs,
+      days,
+    },
+  };
+}
+
 app.get('/api/sage/encaissement-report-with-month', async (req, res) => {
   try {
-    const toSqlDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const now = new Date();
-    const daySql = parseIsoDayValue(req.query.day || '') || toSqlDate(now);
-    const dayDate = new Date(`${daySql}T00:00:00`);
-    const monthStartSql = `${dayDate.getFullYear()}-${String(dayDate.getMonth() + 1).padStart(2, '0')}-01`;
-
-    const report = await buildEncaissementReportForDay({ daySql });
-
-    const monthRows = await runReportingQuery(`
-      SELECT
-        TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) AS PayDay,
-        SUM(ISNULL(TRY_CONVERT(float, c.${SAGE_PAYMENTS_AMOUNT_SQL}), 0)) AS Amount,
-        COUNT(*) AS RegCount
-      FROM ${TABLE_PAYMENTS} c
-      WHERE c.${SAGE_PAYMENTS_DATE_SQL} >= @monthStart
-        AND c.${SAGE_PAYMENTS_DATE_SQL} < DATEADD(day, 1, @daySql)
-      GROUP BY TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL})
-      ORDER BY PayDay
-    `, { monthStart: monthStartSql, daySql });
-
-    const toNum = (v) => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
-    const days = (monthRows || []).map((r) => ({
-      day: toIsoDateOnly(r?.PayDay),
-      amount: Math.max(0, toNum(r?.Amount)),
-      regs: Math.max(0, toNum(r?.RegCount)),
-    }));
-    const monthTotalAmount = days.reduce((s, d) => s + d.amount, 0);
-    const monthTotalRegs = days.reduce((s, d) => s + d.regs, 0);
-
-    res.json({
-      ok: true,
-      generatedAt: new Date().toISOString(),
-      day: {
-        daySql: report.daySql,
-        dateLabel: report.dateLabel,
-        totalAmount: report.totalAmount,
-        totalRegs: report.totalRegs,
-        panierMoyen: report.panierMoyen,
-        modes: report.modes,
-        settlement: report.settlement,
-      },
-      month: {
-        monthSql: monthStartSql.slice(0, 7),
-        monthLabel: dayDate.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }),
-        totalAmount: monthTotalAmount,
-        totalRegs: monthTotalRegs,
-        days,
-      },
-    });
+    res.json(await buildEncaissementReportWithMonth(req.query.day || ''));
   } catch (error) {
     res.status(500).json({ ok: false, source: 'sage', message: error.message });
   }
+});
+
+app.get('/api/sage/encaissement-cahier', (req, res) => {
+  const store = readJsonFileObjectSafe(ENCAISSEMENT_CAHIER_DB_PATH) || { reports: {}, months: {} };
+  const requestedMonth = String(req.query.month || '').trim();
+  const reports = Object.values(store?.reports && typeof store.reports === 'object' ? store.reports : {})
+    .filter((report) => !requestedMonth || String(report?.daySql || '').startsWith(requestedMonth))
+    .sort((a, b) => String(b?.daySql || '').localeCompare(String(a?.daySql || '')));
+  const months = Object.entries(store?.months && typeof store.months === 'object' ? store.months : {})
+    .map(([monthId, data]) => ({ monthId, monthLabel: String(data?.monthLabel || monthId) }))
+    .sort((a, b) => b.monthId.localeCompare(a.monthId));
+  res.json({ ok: true, updatedAt: store?.updatedAt || null, months, reports });
+});
+
+// Planificateur de campagnes : page web autonome (hors application), servie par le serveur central.
+// En dev la page est dans public/ ; dans l'installeur, seul dist/ (copie de public/ par Vite) est embarqué.
+const CAMPAIGNS_PAGE_DIR = [
+  path.join(__dirname, '..', 'public', 'campagnes'),
+  path.join(__dirname, '..', 'dist', 'campagnes'),
+].find((dir) => fs.existsSync(path.join(dir, 'index.html'))) || path.join(__dirname, '..', 'dist', 'campagnes');
+// /campagne (adresse donnée aux utilisateurs : http://house/campagne) et /campagnes servent la même page.
+app.get(['/campagne', '/campagne/', '/campagnes', '/campagnes/'], (_req, res) => {
+  res.sendFile(path.join(CAMPAIGNS_PAGE_DIR, 'index.html'));
+});
+app.use('/campagnes', express.static(CAMPAIGNS_PAGE_DIR, { index: false, maxAge: 0 }));
+// Icônes servies en local (pas de dépendance à un CDN sur le réseau du magasin).
+app.use('/campagnes/vendor/fontawesome', express.static(
+  path.join(__dirname, '..', 'node_modules', '@fortawesome', 'fontawesome-free'),
+  { index: false, maxAge: '7d' }
+));
+
+app.get('/cahier-encaissement', (_req, res) => {
+  return res.sendFile(path.join(__dirname, '..', 'public', 'cahier-encaissement.html'));
+  res.type('html').send(`<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cahier d'encaissement HOUSE</title>
+<style>
+body{margin:0;background:#f4f1ed;color:#231f20;font-family:Inter,Arial,sans-serif}.wrap{max-width:1180px;margin:auto;padding:28px 18px 48px}
+header{background:#231f20;color:#fff;border-radius:22px;padding:24px 26px;display:flex;justify-content:space-between;gap:18px;align-items:flex-end;flex-wrap:wrap}
+h1{margin:0;font:800 34px Georgia,serif}.sub{color:#cbd5e1;margin-top:7px;font-size:13px}.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+select,button{height:38px;border-radius:11px;border:1px solid #d7dce3;background:#fff;padding:0 12px;font-weight:700;color:#231f20}button{cursor:pointer;background:#ad813f;color:#fff;border-color:#ad813f}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:16px 0}.card{background:#fff;border:1px solid #dde2e8;border-radius:16px;padding:14px}.label{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:#7b8794;font-weight:800}.value{font-size:24px;font-weight:900;margin-top:6px}.table{background:#fff;border:1px solid #dde2e8;border-radius:18px;overflow:auto}table{width:100%;border-collapse:collapse;min-width:840px}th,td{padding:12px 14px;text-align:left;border-bottom:1px solid #edf0f3;font-size:12px}th{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#7b8794;background:#f8fafc}.amount{font-weight:900;color:#159669}.muted{color:#7b8794}.empty{text-align:center;padding:34px;color:#7b8794}.error{color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;border-radius:12px;padding:12px;margin-top:14px}
+</style></head><body><main class="wrap"><header><div><h1>Cahier d'encaissement</h1><div class="sub">Historique déterministe HubMarketing · sans agent IA</div></div><div class="controls"><select id="month"></select><button id="refresh">Actualiser</button></div></header><div id="status"></div><section id="summary" class="summary"></section><section class="table"><table><thead><tr><th>Date</th><th>CA</th><th>Règlements</th><th>Panier moyen</th><th>Espèces</th><th>Carte</th><th>Virement</th><th>Chèque</th></tr></thead><tbody id="rows"></tbody></table></section></main>
+<script>
+const fmt=new Intl.NumberFormat('fr-FR',{style:'currency',currency:'XPF',maximumFractionDigits:0});
+const esc=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function load(){const month=document.querySelector('#month').value;const url='/api/sage/encaissement-cahier'+(month?'?month='+encodeURIComponent(month):'');try{const r=await fetch(url,{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.message||('HTTP '+r.status));const select=document.querySelector('#month');const selected=month;if(!select.options.length){select.innerHTML='<option value="">Tous les mois</option>'+j.months.map(m=>'<option value="'+esc(m.monthId)+'">'+esc(m.monthLabel)+'</option>').join('');if(selected)select.value=selected;}const total=j.reports.reduce((s,x)=>s+Number(x.totalAmount||0),0);const regs=j.reports.reduce((s,x)=>s+Number(x.totalRegs||0),0);document.querySelector('#summary').innerHTML=[['Jours',j.reports.length],['Encaissements',fmt.format(total)],['Règlements',regs],['Mise à jour',j.updatedAt?new Date(j.updatedAt).toLocaleString('fr-FR'):'—']].map(x=>'<div class="card"><div class="label">'+esc(x[0])+'</div><div class="value">'+esc(x[1])+'</div></div>').join('');document.querySelector('#rows').innerHTML=j.reports.length?j.reports.map(x=>'<tr><td><b>'+esc(x.dateLabel||x.daySql)+'</b><div class="muted">'+esc(x.daySql)+'</div></td><td class="amount">'+fmt.format(Number(x.totalAmount||0))+'</td><td>'+esc(x.totalRegs||0)+'</td><td>'+fmt.format(Number(x.panierMoyen||0))+'</td><td>'+fmt.format(Number(x.modes?.especes||0))+'</td><td>'+fmt.format(Number(x.modes?.carte||0))+'</td><td>'+fmt.format(Number(x.modes?.virement||0))+'</td><td>'+fmt.format(Number(x.modes?.cheque||0))+'</td></tr>').join(''):'<tr><td colspan="8" class="empty">Aucun rapport enregistré.</td></tr>';document.querySelector('#status').innerHTML='';}catch(e){document.querySelector('#status').innerHTML='<div class="error">'+esc(e.message||e)+'</div>';}}
+document.querySelector('#refresh').addEventListener('click',load);document.querySelector('#month').addEventListener('change',load);load();
+</script></body></html>`);
 });
 
 app.post('/api/sage/encaissement-artifact-push-now', async (req, res) => {
@@ -11931,6 +12064,8 @@ app.get('/api/sage/payments-daily', async (req, res) => {
           LEFT JOIN P_REGLEMENT p ON p.cbIndice = c.N_Reglement
           WHERE TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) >= TRY_CONVERT(date, '${startSql}', 23)
             AND TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) <= TRY_CONVERT(date, '${endSql}', 23)
+            AND c.RG_TypeReg IN (0, 1)
+            AND ISNULL(c.CA_No, 0) > 0
           GROUP BY
             TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}),
             ISNULL(NULLIF(LTRIM(RTRIM(CAST(p.R_Intitule AS NVARCHAR(120)))), ''), '(Sans mode)')
@@ -12755,6 +12890,291 @@ app.post('/api/sage/promotions/create-batch', async (req, res) => {
   }
 });
 
+const PROMO_REMOVE_REFS_MAX_ITEMS = 200;
+const removeRefsFromPromotion = async (promoIdInput = 0, refsInput = []) => {
+  const promoId = Math.max(0, Math.trunc(Number(promoIdInput || 0)));
+  const refs = normalizePromotionRefList(refsInput);
+  if (!promoId) throw promotionError(400, 'promoId requis.');
+  if (!refs.length) throw promotionError(400, 'refs requis (au moins une référence).');
+
+  const poolConn = await getPool();
+  let removed = 0;
+  const chunkSize = 900;
+  for (let offset = 0; offset < refs.length; offset += chunkSize) {
+    const chunk = refs.slice(offset, offset + chunkSize);
+    if (!chunk.length) continue;
+    const request = poolConn.request();
+    request.input('promoId', promoId);
+    const placeholders = chunk.map((ref, i) => {
+      const key = `rf${i}`;
+      request.input(key, ref);
+      return `@${key}`;
+    });
+    const result = await request.query(`
+      DELETE FROM F_TARIFSELECT
+      WHERE TF_No = @promoId
+        AND UPPER(LTRIM(RTRIM(CAST(TS_Ref AS NVARCHAR(64))))) IN (${placeholders.join(',')})
+    `);
+    removed += Number(result?.rowsAffected?.[0] || 0);
+  }
+  return { promoId, refs, removed };
+};
+
+const addRefsToPromotion = async (promoIdInput = 0, refsInput = []) => {
+  const promoId = Math.max(0, Math.trunc(Number(promoIdInput || 0)));
+  const refs = normalizePromotionRefList(refsInput);
+  if (!promoId) throw promotionError(400, 'promoId requis.');
+  if (!refs.length) throw promotionError(400, 'refs requis (au moins une référence).');
+
+  const poolConn = await getPool();
+  let added = 0;
+  const chunkSize = 900;
+  for (let offset = 0; offset < refs.length; offset += chunkSize) {
+    const chunk = refs.slice(offset, offset + chunkSize);
+    if (!chunk.length) continue;
+    const request = poolConn.request();
+    request.input('promoId', promoId);
+    const values = chunk.map((ref, i) => {
+      const key = `rf${i}`;
+      request.input(key, ref.slice(0, 19));
+      return `(@promoId, 1, @${key})`;
+    });
+    const result = await request.query(`
+      INSERT INTO F_TARIFSELECT (TF_No, TS_Interes, TS_Ref)
+      SELECT v.TF_No, v.TS_Interes, v.TS_Ref
+      FROM (VALUES ${values.join(',')}) AS v(TF_No, TS_Interes, TS_Ref)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM F_TARIFSELECT ex
+        WHERE ex.TF_No = v.TF_No
+          AND UPPER(LTRIM(RTRIM(CAST(ex.TS_Ref AS NVARCHAR(64))))) = UPPER(LTRIM(RTRIM(CAST(v.TS_Ref AS NVARCHAR(64)))))
+      )
+    `);
+    added += Number(result?.rowsAffected?.[0] || 0);
+  }
+  return { promoId, refs, added };
+};
+
+app.post('/api/sage/promotions/add-refs', async (req, res) => {
+  try {
+    const result = await addRefsToPromotion(req.body?.promoId, req.body?.refs);
+    invalidatePromotionCaches();
+    return res.json({
+      ok: true,
+      source: 'sage',
+      message: `${result.added} référence(s) ajoutée(s) à la promotion #${result.promoId}.`,
+      ...result,
+    });
+  } catch (error) {
+    const status = Number(error?.status || 500);
+    return res.status(status).json({
+      ok: false,
+      source: 'sage',
+      message: String(error?.message || 'Ajout des références impossible.'),
+    });
+  }
+});
+
+// Une fois une référence retirée d'une promo Sage, un prix spécifique PrestaShop hérité
+// de cette promo peut rester actif (la logique de remplacement du sync ne supprime que
+// les prix spécifiques dont les dates from/to sont identiques à celles de la NOUVELLE
+// promo — pas ceux d'une ancienne promo à des dates différentes). PrestaShop ne sait pas
+// prioriser deux prix spécifiques qui se chevauchent sur un même article: on les supprime
+// donc explicitement ici, dès le retrait côté Sage, pour éviter tout chevauchement.
+const deletePrestaSpecificPricesForRefs = async (refsInput = []) => {
+  const refs = [...new Set(
+    (Array.isArray(refsInput) ? refsInput : [])
+      .map((r) => String(r || '').trim().toUpperCase())
+      .filter(Boolean)
+  )];
+  if (!refs.length) return { total: 0, matched: 0, deleted: 0, unmatchedRefs: [], errors: [] };
+
+  const refsSet = new Set(refs);
+  const [productsRes, combinationsRes] = await Promise.all([
+    cachedFetch({
+      key: 'prestashop/catalog/products-min',
+      ttlMs: PRESTA_CATALOG_CACHE_TTL_MS,
+      fetcher: () => psGet('products', {
+        output_format: 'JSON',
+        display: '[id,reference]',
+        limit: '0,50000',
+        sort: '[id_ASC]',
+      }),
+    }),
+    cachedFetch({
+      key: 'prestashop/catalog/combinations-min',
+      ttlMs: PRESTA_CATALOG_CACHE_TTL_MS,
+      fetcher: () => psGet('combinations', {
+        output_format: 'JSON',
+        display: '[id,id_product,reference]',
+        limit: '0,50000',
+        sort: '[id_ASC]',
+      }),
+    }),
+  ]);
+  const productRows = toArray(productsRes?.prestashop?.products?.product || productsRes?.products || []);
+  const comboRows = toArray(combinationsRes?.prestashop?.combinations?.combination || combinationsRes?.combinations || []);
+
+  const productByRef = new Map();
+  productRows.forEach((p) => {
+    const ref = String(p?.reference || '').trim().toUpperCase();
+    const id = Number(p?.id || 0);
+    if (!ref || !id || !refsSet.has(ref) || productByRef.has(ref)) return;
+    productByRef.set(ref, { productId: id, combinationId: 0 });
+  });
+  const comboByRef = new Map();
+  comboRows.forEach((c) => {
+    const ref = String(c?.reference || '').trim().toUpperCase();
+    const cid = Number(c?.id || 0);
+    const pid = Number(c?.id_product || 0);
+    if (!ref || !cid || !pid || !refsSet.has(ref) || comboByRef.has(ref)) return;
+    comboByRef.set(ref, { productId: pid, combinationId: cid });
+  });
+
+  const targets = [];
+  const unmatchedRefs = [];
+  refs.forEach((ref) => {
+    const combo = comboByRef.get(ref);
+    if (combo) { targets.push({ ref, ...combo }); return; }
+    const product = productByRef.get(ref);
+    if (product) { targets.push({ ref, ...product }); return; }
+    unmatchedRefs.push(ref);
+  });
+
+  let deleted = 0;
+  const errors = [];
+  for (const target of targets) {
+    const attrId = Math.max(0, Number(target.combinationId || 0));
+    try {
+      const existingRes = await psGet('specific_prices', {
+        output_format: 'JSON',
+        display: '[id,id_product,id_product_attribute,id_specific_price_rule,from,to]',
+        'filter[id_product]': `[${Number(target.productId)}]`,
+        'filter[id_product_attribute]': `[${attrId}]`,
+        limit: '0,500',
+      });
+      const existingRows = toArray(
+        existingRes?.prestashop?.specific_prices?.specific_price
+        || existingRes?.specific_prices
+        || []
+      );
+      // On ne touche qu'aux prix spécifiques créés manuellement par ce module
+      // (id_specific_price_rule=0), jamais ceux générés par une règle catalogue Presta.
+      const toDelete = existingRows.filter((row) => Number(row?.id_specific_price_rule || 0) === 0);
+      for (const row of toDelete) {
+        const spId = Number(row?.id || 0);
+        if (!spId) continue;
+        try {
+          await psRequest(`specific_prices/${spId}`, { method: 'DELETE' });
+          deleted += 1;
+        } catch (error) {
+          errors.push(`${target.ref}: ${String(error?.message || 'DELETE specific_price échoué')}`);
+        }
+      }
+    } catch (error) {
+      errors.push(`${target.ref}: ${String(error?.message || 'Lecture specific_prices échouée')}`);
+    }
+  }
+  return { total: refs.length, matched: targets.length, deleted, unmatchedRefs, errors };
+};
+
+app.post('/api/sage/promotions/remove-refs', async (req, res) => {
+  try {
+    const result = await removeRefsFromPromotion(req.body?.promoId, req.body?.refs);
+    invalidatePromotionCaches();
+    let prestaCleanup = null;
+    if (req.body?.cleanupPrestaSpecificPrices !== false) {
+      try { prestaCleanup = await deletePrestaSpecificPricesForRefs(result.refs); } catch (e) {
+        prestaCleanup = { total: result.refs.length, matched: 0, deleted: 0, unmatchedRefs: [], errors: [String(e?.message || e)] };
+      }
+    }
+    return res.json({
+      ok: true,
+      source: 'sage',
+      message: `${result.removed} référence(s) retirée(s) de la promotion #${result.promoId}.`,
+      ...result,
+      prestaCleanup,
+    });
+  } catch (error) {
+    const status = Number(error?.status || 500);
+    return res.status(status).json({
+      ok: false,
+      source: 'sage',
+      message: String(error?.message || 'Retrait des références impossible.'),
+    });
+  }
+});
+
+app.post('/api/sage/promotions/remove-refs-batch', async (req, res) => {
+  try {
+    const srcItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const items = srcItems.slice(0, PROMO_REMOVE_REFS_MAX_ITEMS);
+    if (!items.length) {
+      return res.status(400).json({
+        ok: false,
+        source: 'sage',
+        message: 'items requis (tableau non vide).',
+      });
+    }
+    const cleanupPresta = req.body?.cleanupPrestaSpecificPrices !== false;
+    const results = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const candidate = items[i] && typeof items[i] === 'object' ? items[i] : {};
+      try {
+        const result = await removeRefsFromPromotion(candidate?.promoId, candidate?.refs);
+        let prestaCleanup = null;
+        if (cleanupPresta) {
+          try { prestaCleanup = await deletePrestaSpecificPricesForRefs(result.refs); } catch (e) {
+            prestaCleanup = { total: result.refs.length, matched: 0, deleted: 0, unmatchedRefs: [], errors: [String(e?.message || e)] };
+          }
+        }
+        results.push({
+          index: i,
+          ok: true,
+          promoId: result.promoId,
+          refs: result.refs,
+          removed: result.removed,
+          prestaCleanup,
+          message: `${result.removed} référence(s) retirée(s) de la promotion #${result.promoId}.`,
+        });
+      } catch (error) {
+        results.push({
+          index: i,
+          ok: false,
+          promoId: Math.max(0, Math.trunc(Number(candidate?.promoId || 0))),
+          removed: 0,
+          prestaCleanup: null,
+          message: String(error?.message || `Retrait impossible pour la promotion #${candidate?.promoId}.`),
+        });
+      }
+    }
+    invalidatePromotionCaches();
+    const removedTotal = results.reduce((s, r) => s + Number(r?.removed || 0), 0);
+    const prestaDeletedTotal = results.reduce((s, r) => s + Number(r?.prestaCleanup?.deleted || 0), 0);
+    const failedCount = results.filter((r) => !r.ok).length;
+    return res.status(failedCount ? 207 : 200).json({
+      ok: failedCount === 0,
+      source: 'sage',
+      count: results.length,
+      summary: {
+        total: results.length,
+        removedTotal,
+        prestaDeletedTotal,
+        failed: failedCount,
+      },
+      message: failedCount
+        ? `${removedTotal} référence(s) retirée(s) (+ ${prestaDeletedTotal} prix spécifique(s) Presta supprimé(s)), ${failedCount} échec(s) sur ${results.length} promotion(s).`
+        : `${removedTotal} référence(s) retirée(s) (+ ${prestaDeletedTotal} prix spécifique(s) Presta supprimé(s)) sur ${results.length} promotion(s).`,
+      results,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      ok: false,
+      source: 'sage',
+      message: String(error?.message || 'Retrait par lot impossible.'),
+    });
+  }
+});
+
 app.get('/api/sage/promotion-details', async (req, res) => {
   try {
     const promoIdRaw = Number(req.query.promoId || 0);
@@ -13070,6 +13490,61 @@ app.get('/api/sage/sales-monthly', async (req, res) => {
   }
 });
 
+// Classement global des ventes Sage (filtre ventes strict) sur une période :
+// rang de chaque article parmi tous les articles vendus, par quantité puis CA HT.
+app.get('/api/sage/sales-rank', async (req, res) => {
+  try {
+    const from = parseIsoDayValue(req.query.from || '');
+    const to = parseIsoDayValue(req.query.to || '');
+    if (!from || !to || from > to) {
+      return res.status(400).json({ ok: false, source: 'sage', message: 'Période from/to invalide.' });
+    }
+    const skipCache = req.query.nocache === '1';
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/sales-rank', `from=${from}|to=${to}`),
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache,
+      fetcher: async () => {
+        const p = await getReportingPool();
+        const request = p.request();
+        request.input('fromDate', from);
+        request.input('toDate', to);
+        const result = await request.query(`
+          SELECT ref, qty,
+                 RANK() OVER (ORDER BY qty DESC, amountHt DESC) AS rnk
+          FROM (
+            SELECT UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref,
+                   SUM(ISNULL(TRY_CONVERT(float, DL_Qte), 0)) AS qty,
+                   SUM(ISNULL(TRY_CONVERT(float, DL_MontantHT), 0)) AS amountHt
+            FROM ${TABLE_SALES_LINES}
+            WHERE ISNULL(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64)))), '') <> ''
+              AND TRY_CONVERT(date, ${SAGE_SALES_DATE_SQL}) >= TRY_CONVERT(date, @fromDate, 23)
+              AND TRY_CONVERT(date, ${SAGE_SALES_DATE_SQL}) < DATEADD(day, 1, TRY_CONVERT(date, @toDate, 23))
+              AND (${SAGE_SALES_FILTER})
+            GROUP BY UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64)))))
+          ) s
+          WHERE qty > 0
+            -- Exclut les articles non suivis en stock (DIVERS, frais, services).
+            AND NOT EXISTS (
+              SELECT 1 FROM ${TABLE_PRODUCTS} a
+              WHERE UPPER(LTRIM(RTRIM(CAST(a.AR_Ref AS NVARCHAR(64))))) = s.ref
+                AND TRY_CONVERT(int, a.AR_SuiviStock) = 0
+            )
+        `);
+        const rankMap = {};
+        (result.recordset || []).forEach((row) => {
+          const ref = String(row?.ref || '').trim().toUpperCase();
+          if (ref) rankMap[ref] = Number(row?.rnk || 0);
+        });
+        return { rankMap, total: Object.keys(rankMap).length };
+      },
+    });
+    return res.json({ ok: true, source: 'sage', from, to, total: payload?.total || 0, rankMap: payload?.rankMap || {} });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error?.message || 'Classement ventes indisponible.' });
+  }
+});
+
 app.post('/api/sage/sales-by-refs', async (req, res) => {
   try {
     const refsRaw = Array.isArray(req.body?.refs) ? req.body.refs : [];
@@ -13112,8 +13587,13 @@ app.post('/api/sage/sales-by-refs', async (req, res) => {
             : (year > 0
               ? `DATEPART(year, TRY_CONVERT(datetime, ${SAGE_SALES_DATE_SQL})) = @year`
               : `TRY_CONVERT(datetime, ${SAGE_SALES_DATE_SQL}) >= DATEADD(month, -${months}, GETDATE())`);
-          for (let offset = 0; offset < refs.length; offset += chunkSize) {
-            const chunk = refs.slice(offset, offset + chunkSize);
+          // Gros lot (catalogue entier) : le IN (...) découpé par 1000 relit toute la table
+          // à chaque paquet et dépasse le délai SQL (~4600 réfs). Une seule lecture groupée
+          // sur la période, puis filtrage en mémoire, répond en < 1 s.
+          const bulkMode = refs.length > 200;
+          const refSet = bulkMode ? new Set(refs) : null;
+          for (let offset = 0; offset < refs.length; offset += (bulkMode ? refs.length : chunkSize)) {
+            const chunk = bulkMode ? [] : refs.slice(offset, offset + chunkSize);
             const request = p.request();
             if (from && to) {
               request.input('fromDate', from);
@@ -13141,7 +13621,9 @@ app.post('/api/sage/sales-by-refs', async (req, res) => {
                        END
                      ) AS AmountHt
               FROM ${TABLE_SALES_LINES}
-              WHERE UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) IN (${placeholders.join(',')})
+              WHERE ${bulkMode
+                ? `ISNULL(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64)))), '') <> ''`
+                : `UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) IN (${placeholders.join(',')})`}
                 AND ${dateWhere}
                 ${whereFilter ? `AND (${whereFilter})` : ''}
               GROUP BY UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64)))))
@@ -13149,6 +13631,7 @@ app.post('/api/sage/sales-by-refs', async (req, res) => {
             const resultRows = await request.query(q);
             (resultRows.recordset || []).forEach(r => {
               const key = String(r.Ref || '').toUpperCase();
+              if (refSet && !refSet.has(key)) return;
               resultMap[key] = (resultMap[key] || 0) + Number(r.Qty || 0);
               amountMap[key] = (amountMap[key] || 0) + Number(r.AmountHt || 0);
             });
@@ -13164,26 +13647,8 @@ app.post('/api/sage/sales-by-refs', async (req, res) => {
           const filteredMap = await queryMap(SAGE_SALES_FILTER);
           const strictQtyMap = filteredMap.qtyMap || {};
           const strictAmountMap = filteredMap.amountMap || {};
-          const strictCount = mapCount(strictQtyMap);
-          const strictCoverage = refs.length > 0 ? (strictCount / refs.length) : 0;
-          const strictQty = mapQtyTotal(strictQtyMap);
-
-          // Fallback auto: certains environnements Sage utilisent des types/documents différents.
-          // Si la couverture stricte est faible, on compare avec un mode élargi et on retient la meilleure base.
-          const shouldProbeBroad = refs.length >= 25 && strictCoverage < 0.35;
-          if (shouldProbeBroad) {
-            const broadMap = await queryMap('');
-            const broadQtyMap = broadMap.qtyMap || {};
-            const broadAmountMap = broadMap.amountMap || {};
-            const broadCount = mapCount(broadQtyMap);
-            const broadQty = mapQtyTotal(broadQtyMap);
-            const broadHasMoreRows = broadCount > (strictCount + Math.max(4, Math.floor(refs.length * 0.05)));
-            const broadHasMoreQty = broadQty > (strictQty * 1.35);
-            if (broadHasMoreRows || broadHasMoreQty) {
-              return { map: broadQtyMap, amountMap: broadAmountMap, mode: 'all_docs_sparse_fallback' };
-            }
-          }
-
+          // Le filtre ventes strict fait foi. Pas de repli automatique vers le mode
+          // élargi : il compte transferts / BL internes comme des ventes et gonfle le CA.
           return { map: strictQtyMap, amountMap: strictAmountMap, mode: 'filtered_strict' };
         }
 
@@ -14687,6 +15152,149 @@ app.get('/api/prestashop/stock-availables', async (req, res) => {
   }
 });
 
+// Cherche les fiches PrestaShop qui correspondent déjà à un groupe de déclinaisons Sage,
+// avant de créer quoi que ce soit : par référence de déclinaison, par référence produit, puis par nom.
+app.get('/api/prestashop/find-matches', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const refs = String(req.query.refs || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(s => s && !/[\[\]|%]/.test(s))
+      .slice(0, 50);
+    const found = new Map();
+    const note = (id, matchedBy, extra = {}) => {
+      const pid = Number(id || 0);
+      if (!pid) return;
+      const prev = found.get(pid) || { id: pid, matchedBy: [], matchedRefs: [] };
+      if (!prev.matchedBy.includes(matchedBy)) prev.matchedBy.push(matchedBy);
+      if (extra.ref && !prev.matchedRefs.includes(extra.ref)) prev.matchedRefs.push(extra.ref);
+      found.set(pid, prev);
+    };
+    if (refs.length) {
+      try {
+        const combos = await psGet('combinations', {
+          output_format: 'JSON',
+          display: '[id,id_product,reference]',
+          'filter[reference]': `[${refs.join('|')}]`,
+          limit: '0,200',
+        });
+        toArray(combos?.prestashop?.combinations?.combination || combos?.combinations || [])
+          .forEach(c => note(c?.id_product, 'combination', { ref: String(c?.reference || '').trim() }));
+      } catch {}
+      try {
+        const prods = await psGet('products', {
+          output_format: 'JSON',
+          display: '[id,reference]',
+          'filter[reference]': `[${refs.join('|')}]`,
+          limit: '0,200',
+        });
+        toArray(prods?.prestashop?.products?.product || prods?.products || [])
+          .forEach(p => note(p?.id, 'reference', { ref: String(p?.reference || '').trim() }));
+      } catch {}
+    }
+    const safeQ = q.replace(/[\[\]|%]/g, ' ').trim();
+    if (safeQ.length >= 3) {
+      try {
+        const prods = await psGet('products', {
+          output_format: 'JSON',
+          display: '[id]',
+          'filter[name]': `%[${safeQ}]%`,
+          limit: '0,20',
+        });
+        toArray(prods?.prestashop?.products?.product || prods?.products || []).forEach(p => note(p?.id, 'name'));
+      } catch {}
+    }
+    const ids = [...found.keys()].slice(0, 30);
+    let details = [];
+    if (ids.length) {
+      const data = await psGet('products', {
+        output_format: 'JSON',
+        display: '[id,reference,name,active]',
+        'filter[id]': `[${ids.join('|')}]`,
+        limit: `0,${ids.length}`,
+      });
+      details = toArray(data?.prestashop?.products?.product || data?.products || []);
+    }
+    const comboCounts = new Map();
+    if (ids.length) {
+      try {
+        const combos = await psGet('combinations', {
+          output_format: 'JSON',
+          display: '[id,id_product]',
+          'filter[id_product]': `[${ids.join('|')}]`,
+          limit: '0,2000',
+        });
+        toArray(combos?.prestashop?.combinations?.combination || combos?.combinations || []).forEach(c => {
+          const pid = Number(c?.id_product || 0);
+          comboCounts.set(pid, (comboCounts.get(pid) || 0) + 1);
+        });
+      } catch {}
+    }
+    const rank = (m) => (m.matchedBy.includes('combination') ? 0 : m.matchedBy.includes('reference') ? 1 : 2);
+    const rows = details
+      .map(d => {
+        const meta = found.get(Number(d?.id || 0)) || { matchedBy: [], matchedRefs: [] };
+        return {
+          id: Number(d?.id || 0),
+          reference: String(d?.reference || '').trim(),
+          name: readLocalizedValue(d?.name),
+          active: String(d?.active || '0') === '1',
+          combinations: comboCounts.get(Number(d?.id || 0)) || 0,
+          matchedBy: meta.matchedBy,
+          matchedRefs: meta.matchedRefs,
+        };
+      })
+      .filter(r => r.id > 0)
+      .sort((a, b) => rank(a) - rank(b) || b.matchedRefs.length - a.matchedRefs.length || a.id - b.id);
+    res.json({ ok: true, rows });
+  } catch (error) {
+    res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
+  }
+});
+
+// Taxe de vente Sage d'un article : compte article (F_ARTCOMPTA, vente, catégorie 1),
+// sinon celui de sa famille (F_FAMCOMPTA). Taux lu dans F_TAXE (TC1 3%, TC2 6%, TC3 11%, TC4 22%).
+const PS_TAX_GROUP_BY_RATE = (() => {
+  const map = new Map();
+  String(process.env.PS_TAX_GROUP_BY_RATE || '22:20,11:19,6:8,3:13')
+    .split(',')
+    .forEach((pair) => {
+      const [rate, group] = pair.split(':').map((v) => Number(String(v || '').trim()));
+      if (Number.isFinite(rate) && group > 0) map.set(rate, group);
+    });
+  return map;
+})();
+async function resolveSageSaleTaxForRefs(refs = []) {
+  const list = [...new Set((refs || []).map((r) => String(r || '').trim().toUpperCase()).filter(Boolean))].slice(0, 500);
+  const out = new Map();
+  if (!list.length) return out;
+  const params = {};
+  const placeholders = list.map((ref, i) => { params[`r${i}`] = ref; return `@r${i}`; });
+  const rows = await runQuery(`
+    SELECT UPPER(LTRIM(RTRIM(a.AR_Ref))) AS ref,
+           COALESCE(NULLIF(ac.ACP_ComptaCPT_Taxe1, ''), NULLIF(fc.FCP_ComptaCPT_Taxe1, '')) AS code,
+           CASE WHEN NULLIF(ac.ACP_ComptaCPT_Taxe1, '') IS NOT NULL THEN 'article'
+                WHEN NULLIF(fc.FCP_ComptaCPT_Taxe1, '') IS NOT NULL THEN 'famille' ELSE '' END AS source,
+           t.TA_Taux AS rate
+    FROM ${TABLE_PRODUCTS} a
+    LEFT JOIN ${TABLE_ART_COMPTA} ac ON ac.AR_Ref = a.AR_Ref AND ac.ACP_Type = 0 AND ac.ACP_Champ = 1
+    LEFT JOIN ${TABLE_FAM_COMPTA} fc ON fc.FA_CodeFamille = a.FA_CodeFamille AND fc.FCP_Type = 0 AND fc.FCP_Champ = 1
+    LEFT JOIN ${TABLE_TAXES} t ON t.TA_Code = COALESCE(NULLIF(ac.ACP_ComptaCPT_Taxe1, ''), NULLIF(fc.FCP_ComptaCPT_Taxe1, ''))
+    WHERE UPPER(LTRIM(RTRIM(a.AR_Ref))) IN (${placeholders.join(',')})
+  `, params);
+  (rows || []).forEach((row) => {
+    const rate = row?.rate === null || row?.rate === undefined ? null : Number(row.rate);
+    out.set(String(row.ref || '').trim().toUpperCase(), {
+      code: String(row?.code || '').trim(),
+      source: String(row?.source || ''),
+      rate,
+      groupId: rate === null ? 0 : (PS_TAX_GROUP_BY_RATE.get(rate) || 0),
+    });
+  });
+  return out;
+}
+
 app.post('/api/prestashop/sync-product', async (req, res) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -14784,17 +15392,31 @@ app.post('/api/prestashop/sync-product', async (req, res) => {
     const supplierId = Number(product?.supplierId || 0) > 0
       ? Number(product.supplierId)
       : await resolvePrestaSupplierId(product?.supplier || '');
-    let taxRulesGroupId = Number(product?.taxRulesGroupId || 0);
+    // La taxe Sage de l'article fait foi (référence, sinon ses déclinaisons) : l'interface ne la
+    // connaît pas et envoyait 0, ce qui créait des produits sans taxe / au groupe par défaut (0 %).
+    let taxRulesGroupId = 0;
+    let sageTax = null;
+    try {
+      const taxByRef = await resolveSageSaleTaxForRefs([ref, ...variants.map((v) => v?.ref)]);
+      sageTax = taxByRef.get(String(ref || '').toUpperCase())
+        || [...taxByRef.values()].find((t) => t.groupId > 0)
+        || null;
+      taxRulesGroupId = Number(sageTax?.groupId || 0);
+    } catch {}
     if (!taxRulesGroupId) {
-      const rate = parseNumber(product?.taxRate || 0);
-      if (rate > 0) {
-        try {
-          const map = await getPrestaTaxRateMap();
-          taxRulesGroupId = resolvePrestaTaxRulesGroupIdFromRate(rate, map);
-        } catch {}
-      }
+      const clientGroup = Number(product?.taxRulesGroupId || 0);
+      const clientRate = parseNumber(product?.taxRate || 0);
+      if (clientRate > 0 && PS_TAX_GROUP_BY_RATE.get(clientRate)) taxRulesGroupId = PS_TAX_GROUP_BY_RATE.get(clientRate);
+      else if ([...PS_TAX_GROUP_BY_RATE.values()].includes(clientGroup)) taxRulesGroupId = clientGroup;
     }
-    if (!taxRulesGroupId) taxRulesGroupId = PS_DEFAULT_TAX_RULES_GROUP_ID;
+    if (!taxRulesGroupId) {
+      return res.status(400).json({
+        ok: false,
+        message: sageTax && sageTax.rate !== null
+          ? `Taux de taxe Sage ${sageTax.rate}% sans groupe PrestaShop associé (PS_TAX_GROUP_BY_RATE) pour ${ref}. Produit non envoyé.`
+          : `Aucune taxe de vente trouvée dans Sage pour ${ref} (article ni famille). Renseigner la taxe dans Sage avant l'envoi.`,
+      });
+    }
 
     const desc = String(product?.description || '').trim();
     const descShortInput = String(product?.descriptionShort || product?.description_short || '').trim();
@@ -15000,7 +15622,22 @@ app.post('/api/prestashop/sync-product', async (req, res) => {
     let prestaId = null;
     let reusedExistingProduct = false;
 
-    if (reuseExistingByRef) {
+    const targetPrestaId = Number(product?.targetPrestaId || 0);
+    if (targetPrestaId > 0) {
+      // Fiche PrestaShop existante choisie explicitement : on y ajoute les déclinaisons au lieu d'en créer une.
+      const check = await psGet('products', {
+        output_format: 'JSON',
+        display: '[id]',
+        'filter[id]': `[${targetPrestaId}]`,
+        limit: '0,1',
+      });
+      const exists = toArray(check?.prestashop?.products?.product || check?.products || []).some(r => Number(r?.id || 0) === targetPrestaId);
+      if (!exists) return res.status(404).json({ ok: false, message: `Fiche PrestaShop #${targetPrestaId} introuvable.` });
+      prestaId = targetPrestaId;
+      reusedExistingProduct = true;
+    }
+
+    if (!prestaId && reuseExistingByRef) {
       try {
         const existingRes = await psGet('products', {
           output_format: 'JSON',

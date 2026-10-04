@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cahier d'encaissement</title>
+  <style>
+    :root{--ink:#20252e;--muted:#657386;--line:#dce3eb;--paper:#fff;--brand:#a97834;--green:#069669;--pale:#f5f7fa}
+    *{box-sizing:border-box} body{margin:0;background:linear-gradient(135deg,#f8f5ef,#eef3f8);color:var(--ink);font:14px/1.4 Inter,Segoe UI,Arial,sans-serif}
+    .wrap{max-width:1500px;margin:auto;padding:32px}.hero{padding:26px 30px;border-radius:22px;background:#252122;color:#fff;display:flex;justify-content:space-between;gap:20px;align-items:end;box-shadow:0 16px 38px #1d22262e}
+    h1{margin:0;font:800 clamp(28px,3vw,38px)/1.05 Georgia,serif}.subtitle{margin-top:8px;color:#d6dae1;font-size:12px}.controls{display:flex;gap:10px;align-items:center}select,button{height:40px;border-radius:10px;padding:0 13px;font-weight:750;border:1px solid #d3d9e1;background:#fff;color:var(--ink)}button{border-color:var(--brand);background:var(--brand);color:#fff;cursor:pointer}.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:18px 0}.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:17px;box-shadow:0 5px 18px #2434470d}.label{color:var(--muted);font-size:10px;font-weight:800;letter-spacing:.09em;text-transform:uppercase}.value{font-size:25px;font-weight:850;margin-top:6px;color:var(--green)}
+    .table-card{overflow:auto;border:1px solid var(--line);border-radius:18px;background:var(--paper);box-shadow:0 8px 24px #24344712}table{border-collapse:collapse;width:100%;min-width:1120px}th,td{text-align:left;padding:13px 15px;border-bottom:1px solid #edf0f4;font-size:12px;white-space:nowrap}th{position:sticky;top:0;z-index:2;background:#f4f7fa;color:var(--muted);font-size:10px;letter-spacing:.08em;text-transform:uppercase}tbody tr:hover{background:#f8fbfa}.amount{font-weight:850;color:var(--green)}.date{white-space:normal;min-width:180px}.muted{display:block;color:var(--muted);font-size:11px;margin-top:2px}.empty{text-align:center;padding:35px;color:var(--muted)}.error{margin:15px 0;padding:12px 14px;background:#fff0f0;border:1px solid #f4c6c6;color:#a11f1f;border-radius:12px}
+    @media(max-width:760px){.wrap{padding:16px}.hero{padding:22px;align-items:start;flex-direction:column;border-radius:16px}.summary{grid-template-columns:repeat(2,1fr)}.value{font-size:20px}.controls{width:100%}select,button{flex:1;min-width:0}}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="hero"><div><h1>Cahier d'encaissement</h1><div class="subtitle">Historique déterministe HubMarketing · sans agent IA</div></div><div class="controls"><select id="month" aria-label="Mois"></select><button id="refresh">Actualiser</button></div></header>
+    <div id="status"></div><section id="summary" class="summary"></section>
+    <section class="table-card"><table><thead><tr><th>Date</th><th>CA</th><th>Règlements</th><th>Panier moyen</th><th>Espèces</th><th>Carte</th><th>Virement</th><th>Chèque</th><th>Comptant</th><th>Différé</th></tr></thead><tbody id="rows"></tbody></table></section>
+  </main>
+  <script>
+    const fmt=new Intl.NumberFormat('fr-FR',{style:'currency',currency:'XPF',maximumFractionDigits:0});
+    const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const cash=(x,key)=>fmt.format(Number(x?.[key]||0));
+    async function load(){const select=document.querySelector('#month');const month=select.value;try{const r=await fetch('/api/sage/encaissement-cahier'+(month?'?month='+encodeURIComponent(month):''),{cache:'no-store'});const data=await r.json();if(!r.ok||!data.ok)throw new Error(data.message||`HTTP ${r.status}`);if(!select.options.length){select.innerHTML='<option value="">Tous les mois</option>'+data.months.map(m=>`<option value="${esc(m.monthId)}">${esc(m.monthLabel)}</option>`).join('');select.value=month;}const total=data.reports.reduce((n,x)=>n+Number(x.totalAmount||0),0);const regs=data.reports.reduce((n,x)=>n+Number(x.totalRegs||0),0);document.querySelector('#summary').innerHTML=[['Jours',data.reports.length],['Encaissements',fmt.format(total)],['Règlements',regs],['Mise à jour',data.updatedAt?new Date(data.updatedAt).toLocaleString('fr-FR'):'—']].map(([l,v])=>`<div class="card"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div></div>`).join('');document.querySelector('#rows').innerHTML=data.reports.length?data.reports.map(x=>`<tr><td class="date"><b>${esc(x.dateLabel||x.daySql)}</b><span class="muted">${esc(x.daySql)}</span></td><td class="amount">${cash(x,'totalAmount')}</td><td>${esc(x.totalRegs||0)}</td><td>${cash(x,'panierMoyen')}</td><td>${cash(x.modes,'especes')}</td><td>${cash(x.modes,'carte')}</td><td>${cash(x.modes,'virement')}</td><td>${cash(x.modes,'cheque')}</td><td>${cash(x.settlement,'comptant')}</td><td>${cash(x.settlement,'differe')}</td></tr>`).join(''):'<tr><td class="empty" colspan="10">Aucun rapport enregistré.</td></tr>';document.querySelector('#status').innerHTML='';}catch(e){document.querySelector('#status').innerHTML=`<div class="error">${esc(e.message||e)}</div>`;}}
+    document.querySelector('#refresh').addEventListener('click',load);document.querySelector('#month').addEventListener('change',load);load();
+  </script>
+</body>
+</html>

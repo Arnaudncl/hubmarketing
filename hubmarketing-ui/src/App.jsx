@@ -11,6 +11,7 @@ import RemotionExportModule from "./components/RemotionExportModule.jsx";
 import LabelPrintModule from "./components/LabelPrintModule.jsx";
 import TemplateGeneratorModule from "./components/TemplateGeneratorModule.jsx";
 import CatalogueBetaView from "./components/CatalogueBetaView.jsx";
+import CompactProductPanel from "./components/CompactProductPanel.jsx";
 
 const PACK_FORMATS = ["Post Carre (1:1)", "Story (9:16)", "Banniere Web"];
 const isRenderableImageSrc = (src) => {
@@ -208,7 +209,7 @@ const HOUSE_MODULE_META = {
     eyebrow: "Infra",
     subtitle: "Services API",
     accent: HOUSE.red,
-    chips: ["API", "VPN", "Sync"],
+    chips: ["API", "Sync"],
     rows: [70, 86, 60],
   },
   profiles: {
@@ -2466,6 +2467,38 @@ const formatDeclinationDimensionLabel = (raw = "") => {
   const unit = (m[4] || "cm").toLowerCase();
   return `${dims.join(" x ")} ${unit}`;
 };
+const attributeKey = (s = "") => normalizeQueryText(s).replace(/[^a-z0-9]+/g, " ").trim();
+const ATTRIBUTE_GROUP_SYNONYMS = [
+  ["coloris", "couleur", "couleurs", "color", "colour", "colors", "teinte", "teintes"],
+  ["dimension", "dimensions", "taille", "tailles", "size", "format", "formats"],
+  ["declinaison", "declinaisons", "modele", "modeles", "variante", "variantes"],
+];
+// Retrouve l'attribut PrestaShop existant pour une déclinaison : d'abord le groupe qui contient
+// déjà le plus de valeurs de la sélection (ex. BLEU, NOIR dans « Couleur »), puis le nom exact,
+// puis un synonyme. Retourne null si rien n'existe vraiment sur PrestaShop.
+const findExistingPrestaAttributeGroup = (name = "", labels = [], groups = [], values = []) => {
+  const list = Array.isArray(groups) ? groups.filter(g => toNum(g?.id || 0) > 0) : [];
+  if (!list.length) return null;
+  const labelKeys = new Set((labels || []).map(attributeKey).filter(Boolean));
+  if (labelKeys.size) {
+    const scoreByGroup = new Map();
+    (values || []).forEach(v => {
+      if (!labelKeys.has(attributeKey(v?.name))) return;
+      const gid = toNum(v?.idAttributeGroup || 0);
+      scoreByGroup.set(gid, (scoreByGroup.get(gid) || 0) + 1);
+    });
+    const best = [...scoreByGroup.entries()].sort((a, b) => b[1] - a[1])[0];
+    const bestGroup = best ? list.find(g => toNum(g.id) === best[0]) : null;
+    if (bestGroup) return bestGroup;
+  }
+  const key = attributeKey(name);
+  if (!key) return null;
+  const exact = list.find(g => attributeKey(g?.name) === key);
+  if (exact) return exact;
+  const family = ATTRIBUTE_GROUP_SYNONYMS.find(words => words.includes(key));
+  if (!family) return null;
+  return list.find(g => family.includes(attributeKey(g?.name))) || null;
+};
 
 const resolveTaxRulesGroupIdForRate = (rateRaw, taxRateMap = {}) => {
   const rate = normalizeTaxRate(rateRaw);
@@ -3745,6 +3778,32 @@ const UiStatusBadge = ({ label = "", tone = "neutral", style = {} }) => {
   );
 };
 
+// Section de la fiche article grand format (style maquette « House Catalogue ») :
+// carte blanche, titre en capitales avec filet, contenu aéré.
+const FicheSection = ({ title = "", subtitle = "", children, style = {}, contentStyle = {} }) => (
+  <section
+    style={{
+      borderRadius: 16,
+      border: "1px solid rgba(226,232,240,.9)",
+      background: "#fff",
+      boxShadow: "0 1px 2px rgba(15,23,42,.05)",
+      overflow: "hidden",
+      ...style,
+    }}
+  >
+    {(title || subtitle) && (
+      <div style={{ padding: "18px 22px 14px", borderBottom: "1px solid #f1f5f9" }}>
+        {title && (
+          <div style={{ fontSize: 13, color: "#0f172a", textTransform: "uppercase", letterSpacing: 0.8, fontWeight: 800 }}>
+            {title}
+          </div>
+        )}
+        {subtitle && <div style={{ marginTop: 4, fontSize: 12, color: "#64748b", lineHeight: 1.5 }}>{subtitle}</div>}
+      </div>
+    )}
+    <div style={{ padding: "18px 22px 22px", ...contentStyle }}>{children}</div>
+  </section>
+);
 const GlassSection = ({ title = "", subtitle = "", children, style = {}, contentStyle = {} }) => (
   <section
     style={{
@@ -3902,9 +3961,11 @@ function ProductModal({
   prestaFeatureGroups = [],
   prestaFeatureValues = [],
   webDesktopMode = false,
+  docked = false,
 }) {
   const [tab, setTab] = useState("fiche");
   const [desktopTab, setDesktopTab] = useState("general");
+  const [compactAdvanced, setCompactAdvanced] = useState(false);
   const [modalViewportWidth, setModalViewportWidth] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1366));
   const modalMobile = modalViewportWidth <= 980;
   const modalPhone = modalViewportWidth <= 640;
@@ -4147,9 +4208,6 @@ function ProductModal({
       });
       return { qtyMap, amountMap };
     };
-    const hasData = (payload = {}) => (
-      Object.keys(payload?.qtyMap || {}).length + Object.keys(payload?.amountMap || {}).length
-    ) > 0;
     const req = async (strictFlag = true) => {
       const r = await fetch(
         `${API_BASE}/sage/sales-by-refs?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&strict=${strictFlag ? 1 : 0}&nocache=1`,
@@ -4165,16 +4223,15 @@ function ProductModal({
       return normalizePayload(j);
     };
     (async () => {
-      setLiveSageSalesState((prev) => ({ ...prev, loading: true, error: "", from, to }));
+      setLiveSageSalesState((prev) => ({ ...prev, loading: true, loaded: false, error: "", from, to }));
       try {
-        let strictRes = { qtyMap: {}, amountMap: {} };
-        try {
-          strictRes = await req(true);
-        } catch {}
-        const finalRes = hasData(strictRes) ? strictRes : await req(false);
+        // Filtre ventes strict uniquement : un résultat vide signifie "aucune vente".
+        // Le mode non strict compte aussi transferts / BL internes et gonfle les ventes.
+        const finalRes = await req(true);
         if (!active) return;
         setLiveSageSalesState({
           loading: false,
+          loaded: true,
           error: "",
           qtyMap: finalRes?.qtyMap || {},
           amountMap: finalRes?.amountMap || {},
@@ -4247,9 +4304,6 @@ function ProductModal({
       });
       return { qtyByRef, amountByRef };
     };
-    const hasData = (payload = {}) => (
-      Object.keys(payload?.qtyByRef || {}).length + Object.keys(payload?.amountByRef || {}).length
-    ) > 0;
     const req = async (strictFlag = true) => {
       const r = await fetch(
         `${API_BASE}/sage/sales-by-refs?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}&strict=${strictFlag ? 1 : 0}&nocache=1`,
@@ -4267,11 +4321,7 @@ function ProductModal({
     (async () => {
       setVariationsSalesData((prev) => ({ ...prev, loading: true, error: "" }));
       try {
-        let strictRes = { qtyByRef: {}, amountByRef: {} };
-        try {
-          strictRes = await req(true);
-        } catch {}
-        const finalRes = hasData(strictRes) ? strictRes : await req(false);
+        const finalRes = await req(true);
         if (!active) return;
         setVariationsSalesData({
           loading: false,
@@ -5250,7 +5300,7 @@ function ProductModal({
     (sum, ref) => sum + toNum(liveSageSalesState?.amountMap?.[String(ref || "").trim().toUpperCase()] || 0),
     0
   );
-  const hasLiveSageSalesData = (
+  const hasLiveSageSalesData = !!liveSageSalesState?.loaded || (
     Object.keys(liveSageSalesState?.qtyMap || {}).length + Object.keys(liveSageSalesState?.amountMap || {}).length
   ) > 0;
   const salesRowsDisplay = (() => {
@@ -5288,7 +5338,7 @@ function ProductModal({
   const salesTotalQty = Math.max(
     0,
     Math.round(
-      salesRows.length > 0
+      salesRows.length > 0 || hasLiveSageSalesData
         ? salesSageQty + salesPrestaQty
         : Math.max(toNum(product.sales || 0), salesSageQty + salesPrestaQty)
     )
@@ -5324,6 +5374,7 @@ function ProductModal({
     : "Le prix de vente Sage peut être renvoyé sur PrestaShop pour confirmer l'alignement.";
   const syncStatusTone = product.sage && product.presta ? "success" : product.sage || product.presta ? "warning" : "danger";
   const desktopWebPanel = !!webDesktopMode && !modalMobile;
+  const richPanelMode = docked || desktopWebPanel;
   const unitCostHt = Math.max(0, resolveUnitCostHt(product));
   const marginPct = resolveProductMarginPct(product);
   const marginLabel = formatMarginPct(marginPct, 1);
@@ -5378,166 +5429,314 @@ function ProductModal({
     return createPortal(node, document.body);
   }, []);
 
-  if (desktopWebPanel) {
-    const desktopTabs = [
-      { id: "general", label: "Essentiel", icon: "◉" },
-      { id: "declinations", label: "Déclinaisons", icon: "⧉" },
-      { id: "stock", label: "Stocks & Sage", icon: "◌" },
-      { id: "presta", label: "PrestaShop", icon: "◎" },
-      { id: "media", label: "Média", icon: "▣" },
-    ];
+  if (docked) {
+    return <>
+      <CompactProductPanel key={`${product.id}-${product.ref}`} product={product} gallery={gallery} setGallery={setGallery}
+        categories={prestaCategories} apiBase={API_BASE} refresh={onRefreshData} money={money} status={ss}
+        stockSage={stockSage} stockPresta={stockPresta} cost={unitCostHt}
+        syncStock={syncStockToPresta} syncPrice={syncPriceToPresta} canSyncStock={canSyncProductStock} canSyncPrice={canSyncProductPrice}
+        stockState={stockSyncState} priceState={priceSyncState} onAdvanced={() => setCompactAdvanced(true)}
+        uploadInput={uploadInputRef} onPickImages={onPickProductImages} uploadState={uploadState} />
+      {compactAdvanced && <ProductModal product={product} onClose={() => setCompactAdvanced(false)} promoMeta={promoMeta}
+        onRefreshData={onRefreshData} onOpenProduct={onOpenProduct} onToggleRuptureExclusion={onToggleRuptureExclusion}
+        copyPromptTemplate={copyPromptTemplate} prestaCategories={prestaCategories} prestaOptionGroups={prestaOptionGroups}
+        prestaOptionValues={prestaOptionValues} prestaTaxRuleGroups={prestaTaxRuleGroups}
+        prestaFeatureGroups={prestaFeatureGroups} prestaFeatureValues={prestaFeatureValues} webDesktopMode />}
+    </>;
+  }
 
-    return renderProductModalLayer(
+  if (richPanelMode) {
+    // L'onglet Déclinaisons n'apparaît que si l'article en a sur PrestaShop.
+    const hasDeclinations = Array.isArray(product?.variations) && product.variations.length > 0;
+    const desktopTabs = [
+      { id: "general", label: "Essentiel", icon: "◉", faIcon: "fa-circle-dot" },
+      ...(hasDeclinations ? [{ id: "declinations", label: `Déclinaisons (${product.variations.length})`, icon: "⧉", faIcon: "fa-clone" }] : []),
+      { id: "stock", label: "Stocks & Sage", icon: "◌", faIcon: "fa-boxes-stacked" },
+      { id: "presta", label: "PrestaShop", icon: "◎", faIcon: "fa-globe" },
+      { id: "media", label: "Média", icon: "▣", faIcon: "fa-photo-film" },
+    ];
+    const activeDesktopTab = desktopTabs.some((t) => t.id === desktopTab) ? desktopTab : "general";
+    // Dans la fiche grand format, les sections prennent le style carte blanche de la maquette.
+    const GlassSection = FicheSection;
+
+    const richPanelNode = (
       <div
-        onClick={onClose}
-        style={{
-          position: "fixed",
-          inset: 0,
-          zIndex: 1000,
-          background: "linear-gradient(180deg, rgba(15,23,42,.16), rgba(15,23,42,.42))",
-          backdropFilter: "blur(14px)",
+        onClick={docked ? undefined : onClose}
+        style={docked ? {
+          position: "static",
+          width: "100%",
+          height: "100%",
           display: "flex",
-          justifyContent: "flex-end",
-          padding: "calc(var(--topbar-h, 72px) + 24px) clamp(22px, 5vw, 100px) 28px",
+          flexDirection: "column",
+        } : {
+          position: "fixed",
+          top: "var(--topbar-h, 72px)",
+          left: 0,
+          right: 0,
+          bottom: 0,
+          zIndex: 1000,
+          background: "#f8fafc",
+          display: "flex",
         }}
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          style={{
-            width: "min(980px, calc(100vw - clamp(44px, 14vw, 220px)))",
-            height: "calc(100vh - var(--topbar-h, 72px) - 50px)",
-            maxHeight: "calc(100vh - var(--topbar-h, 72px) - 50px)",
-            borderRadius: 30,
+          style={docked ? {
+            width: "100%",
+            height: "100%",
+            maxHeight: "100%",
+            borderRadius: 16,
             overflow: "hidden",
-            border: "1px solid rgba(255,255,255,.18)",
+            border: `1px solid ${T.border}`,
             background: "linear-gradient(180deg, rgba(255,255,255,.98), rgba(244,247,251,.95))",
-            boxShadow: "0 40px 120px rgba(15,23,42,.28)",
-            animation: "modalIn .28s cubic-bezier(.2,.8,.2,1)",
+            display: "flex",
+            flexDirection: "column",
+          } : {
+            width: "100%",
+            height: "100%",
+            maxHeight: "100%",
+            overflow: "hidden",
+            background: "#f8fafc",
             display: "flex",
             flexDirection: "column",
           }}
         >
-          <div
-            style={{
-              padding: "22px 28px 20px",
-              background: "radial-gradient(circle at 0% 0%, rgba(129,140,248,.28), transparent 34%), linear-gradient(135deg, #1e293b 0%, #172554 58%, #0f172a 100%)",
-              color: "#fff",
-              borderBottom: "1px solid rgba(148,163,184,.18)",
-              position: "relative",
-            }}
-          >
-            <div style={{ display: "flex", gap: 18, alignItems: "flex-start" }}>
-              <div style={{ width: 64, height: 64, borderRadius: 20, overflow: "hidden", border: "1px solid rgba(255,255,255,.18)", boxShadow: "0 16px 34px rgba(15,23,42,.25)" }}>
-                <ProductThumb product={product} size={64} />
+          <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: docked ? "16px" : "20px max(24px, calc((100% - 1280px) / 2)) 32px", display: "flex", flexDirection: "column", gap: 18, background: "#f8fafc" }}>
+            {!docked && (
+              <div style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 10, fontSize: 13, color: "#64748b" }}>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 36, padding: "0 14px", borderRadius: 10, border: "1px solid #e2e8f0", background: "#fff", color: "#334155", fontSize: 13, fontWeight: 700, cursor: "pointer" }}
+                >
+                  <i className="fa-solid fa-arrow-left" />
+                  Retour au catalogue
+                </button>
+                <span style={{ color: "#cbd5e1" }}>/</span>
+                <span style={{ fontWeight: 600, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{mojibakeFix(product?.name || "Produit")}</span>
               </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}>
+            )}
+            <div style={{ flexShrink: 0, background: "#fff", borderRadius: 16, border: "1px solid rgba(226,232,240,.9)", boxShadow: "0 1px 2px rgba(15,23,42,.05)", padding: "20px 22px" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 14, paddingBottom: 18, borderBottom: "1px solid #f1f5f9" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0, flex: "1 1 320px" }}>
+                  <div style={{ width: 56, height: 56, borderRadius: 14, overflow: "hidden", border: "1px solid #e2e8f0", flexShrink: 0 }}>
+                    <ProductThumb product={product} size={56} />
+                  </div>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{
-                      fontSize: 34,
-                      lineHeight: 1.04,
-                      fontWeight: 900,
-                      letterSpacing: -1.2,
-                      overflow: "hidden",
-                      display: "-webkit-box",
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: "vertical",
-                      maxWidth: "100%",
-                    }}>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#eef2ff", color: "#4338ca", border: "1px solid #e0e7ff", fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999, marginBottom: 8 }}>
+                      <i className="fa-solid fa-barcode" style={{ color: "#6366f1" }} />
+                      RÉFÉRENCE : {mojibakeFix(product?.displayRef || product?.ref || "—")}
+                    </div>
+                    <div style={{ fontSize: 28, lineHeight: 1.1, fontWeight: 800, letterSpacing: -0.6, color: "#0f172a", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
                       {mojibakeFix(product?.name || "Produit")}
                     </div>
-                    <div style={{ marginTop: 8, fontSize: 12, fontWeight: 800, color: "#8b5cf6", letterSpacing: 0.4 }}>
-                      RÉFÉRENCE: {mojibakeFix(product?.displayRef || product?.ref || "—")}
-                    </div>
-                    <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      <UiStatusBadge label={product?.sage ? "Sage" : "Sage absent"} tone={product?.sage ? "success" : "warning"} style={{ background: "rgba(16,185,129,.16)", color: product?.sage ? "#c7f9e5" : "#fbbf24", borderColor: product?.sage ? "rgba(16,185,129,.28)" : "rgba(251,191,36,.3)" }} />
-                      <UiStatusBadge label={product?.presta ? "PrestaShop" : "Presta absent"} tone={product?.presta ? "info" : "warning"} style={{ background: "rgba(59,130,246,.18)", color: product?.presta ? "#dbeafe" : "#fbbf24", borderColor: product?.presta ? "rgba(59,130,246,.28)" : "rgba(251,191,36,.3)" }} />
-                      {hasStockMismatch && <UiStatusBadge label={`Écart ${stockDiff > 0 ? "+" : ""}${stockDiff}`} tone="warning" style={{ background: "rgba(249,115,22,.16)", color: "#fed7aa", borderColor: "rgba(249,115,22,.24)" }} />}
-                    </div>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <UiActionButton
-                      tone="secondary"
-                      size="md"
-                      onClick={() => product?.productUrl && window.open(product.productUrl, "_blank", "noopener,noreferrer")}
-                      disabled={!product?.productUrl}
-                      style={{
-                        minWidth: 240,
-                        background: product?.productUrl ? "rgba(37,99,235,.22)" : "rgba(71,85,105,.18)",
-                        color: product?.productUrl ? "#dbeafe" : "rgba(203,213,225,.72)",
-                        borderColor: product?.productUrl ? "rgba(59,130,246,.36)" : "rgba(148,163,184,.2)",
-                      }}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => product?.productUrl && window.open(product.productUrl, "_blank", "noopener,noreferrer")}
+                    disabled={!product?.productUrl}
+                    title={product?.productUrl ? "Ouvrir la fiche sur la boutique" : "Aucune fiche PrestaShop liée"}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 42, padding: "0 16px", borderRadius: 12, border: "1px solid #e2e8f0", background: "#f1f5f9", color: "#334155", fontSize: 13, fontWeight: 700, cursor: product?.productUrl ? "pointer" : "not-allowed", opacity: product?.productUrl ? 1 : 0.55 }}
+                  >
+                    <i className="fa-solid fa-arrow-up-right-from-square" style={{ color: "#4f46e5" }} />
+                    Ouvrir dans PrestaShop
+                  </button>
+                  {!docked && (
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      title="Fermer"
+                      style={{ width: 42, height: 42, borderRadius: 12, border: "1px solid #e2e8f0", background: "#f1f5f9", color: "#64748b", fontSize: 18, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
                     >
-                      Ouvrir dans PrestaShop
-                    </UiActionButton>
-                    <UiActionButton onClick={onClose} tone="ghost" size="md" style={{ width: 42, padding: 0, borderColor: "rgba(255,255,255,.14)", color: "#cbd5e1", background: "rgba(255,255,255,.06)" }}>
-                      ×
-                    </UiActionButton>
+                      <i className="fa-solid fa-xmark" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div
+                onDragEnter={onGalleryDragEnter}
+                onDragOver={onGalleryDragOver}
+                onDragLeave={onGalleryDragLeave}
+                onDrop={onGalleryDrop}
+                style={{ padding: "18px 0", borderBottom: "1px solid #f1f5f9", borderRadius: galleryDropActive ? 12 : 0, outline: galleryDropActive ? "2px dashed #6366f1" : "none", outlineOffset: 4 }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 12 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 800, color: "#475569", textTransform: "uppercase", letterSpacing: 0.8 }}>
+                    <i className="fa-solid fa-images" style={{ color: "#4f46e5" }} />
+                    Médias & visuels du produit
+                    {gallery.images.length > 0 && <span style={{ color: "#94a3b8", fontWeight: 600 }}>({gallery.images.length})</span>}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => { setUploadState({ loading: false, error: "", success: "" }); uploadInputRef.current?.click(); }}
+                    disabled={uploadState.loading}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 6, border: "none", background: "none", color: "#4f46e5", fontSize: 12.5, fontWeight: 700, cursor: uploadState.loading ? "wait" : "pointer", padding: 0 }}
+                  >
+                    <i className="fa-solid fa-plus" />
+                    {uploadState.loading ? "Envoi en cours…" : "Ajouter une image"}
+                  </button>
                 </div>
+                <div style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 4 }}>
+                  {gallery.loading && gallery.images.length === 0 && (
+                    <div style={{ width: 150, height: 150, flexShrink: 0, borderRadius: 12, background: "#f1f5f9", display: "flex", alignItems: "center", justifyContent: "center", color: "#94a3b8", fontSize: 12 }}>
+                      <i className="fa-solid fa-spinner fa-spin" style={{ marginRight: 6 }} /> Chargement…
+                    </div>
+                  )}
+                  {gallery.images.map((img, i) => {
+                    const active = i === gallery.index;
+                    return (
+                      <button
+                        key={`hdr-media-${img.imageId || i}-${i}`}
+                        type="button"
+                        onClick={() => { setGallery(prev => ({ ...prev, index: i })); setDesktopTab("media"); }}
+                        title={i === 0 ? "Image principale — ouvrir l'onglet Média" : `Image ${i + 1} — ouvrir l'onglet Média`}
+                        style={{ position: "relative", width: 150, height: 150, flexShrink: 0, padding: 0, borderRadius: 12, overflow: "hidden", cursor: "pointer", background: "#f8fafc", border: active ? "2px solid #4f46e5" : "1px solid #e2e8f0", boxShadow: active ? "0 0 0 3px rgba(79,70,229,.15)" : "none" }}
+                      >
+                        <img src={img.src} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                        <span style={{ position: "absolute", top: 8, left: 8, fontSize: 10, fontWeight: 800, color: "#fff", background: i === 0 ? "#4f46e5" : "rgba(15,23,42,.8)", padding: "2px 7px", borderRadius: 6 }}>
+                          {i === 0 ? "Principale" : `#${i + 1}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => { setUploadState({ loading: false, error: "", success: "" }); uploadInputRef.current?.click(); }}
+                    disabled={uploadState.loading}
+                    title="Ajouter des images (ou glissez-déposez des fichiers ici)"
+                    style={{ width: 150, height: 150, flexShrink: 0, borderRadius: 12, border: "2px dashed #cbd5e1", background: "#f8fafc", color: "#94a3b8", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, cursor: uploadState.loading ? "wait" : "pointer", fontSize: 11, fontWeight: 800, letterSpacing: 0.8, textTransform: "uppercase" }}
+                  >
+                    <i className={`fa-solid ${uploadState.loading ? "fa-spinner fa-spin" : "fa-cloud-arrow-up"}`} style={{ fontSize: 22 }} />
+                    {uploadState.loading ? "Envoi…" : "Ajouter"}
+                  </button>
+                </div>
+                {activeDesktopTab !== "media" && (
+                  <input ref={uploadInputRef} type="file" accept="image/*" multiple onChange={onPickProductImages} style={{ display: "none" }} />
+                )}
+                {(uploadState.error || uploadState.success || gallery.error) && (
+                  <div style={{ marginTop: 8, fontSize: 12, fontWeight: 600, color: (uploadState.error || gallery.error) ? "#e11d48" : "#059669" }}>
+                    {uploadState.error || gallery.error || uploadState.success}
+                  </div>
+                )}
+              </div>
+
+              {(() => {
+                const tones = {
+                  ok: { bg: "rgba(236,253,245,.8)", border: "rgba(167,243,208,.7)", icon: "#10b981", title: "#065f46", text: "#059669" },
+                  ko: { bg: "rgba(255,241,242,.8)", border: "rgba(254,205,211,.7)", icon: "#f43f5e", title: "#9f1239", text: "#e11d48" },
+                  warn: { bg: "rgba(255,251,235,.8)", border: "rgba(253,230,138,.8)", icon: "#f59e0b", title: "#92400e", text: "#d97706" },
+                };
+                const cards = [
+                  product?.sage
+                    ? { tone: "ok", icon: "fa-check", title: "Sage OK", text: isRuptureExcluded ? "Exclu des KPI rupture" : "Article actif dans Sage" }
+                    : { tone: "ko", icon: "fa-triangle-exclamation", title: "Sage absent", text: "Article introuvable dans Sage" },
+                  product?.presta
+                    ? { tone: "ok", icon: "fa-globe", title: "PrestaShop OK", text: "Fiche liée à la boutique" }
+                    : { tone: "ko", icon: "fa-triangle-exclamation", title: "Presta absent", text: "Fiche non créée sur PrestaShop" },
+                  hasStockMismatch
+                    ? { tone: "warn", icon: "fa-arrow-trend-up", title: `Écart ${stockDiff > 0 ? "+" : ""}${stockDiff}`, text: "Différence de stock détectée" }
+                    : { tone: "ok", icon: "fa-scale-balanced", title: "Stocks alignés", text: "Sage et PrestaShop identiques" },
+                ];
+                return (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14, margin: "18px 0" }}>
+                    {cards.map((c) => {
+                      const t = tones[c.tone];
+                      return (
+                        <div key={c.title} style={{ display: "flex", alignItems: "center", gap: 12, background: t.bg, border: `1px solid ${t.border}`, padding: 14, borderRadius: 12 }}>
+                          <div style={{ width: 40, height: 40, borderRadius: 12, background: t.icon, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, flexShrink: 0 }}>
+                            <i className={`fa-solid ${c.icon}`} />
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.8, color: t.title }}>{c.title}</div>
+                            <div style={{ fontSize: 12, fontWeight: 500, color: t.text }}>{c.text}</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14 }}>
+                {[
+                  { label: "Prix TTC", value: money(retailPriceTtc), color: "#0f172a" },
+                  { label: "CMUP (Sage)", value: unitCostHt > 0 ? money(unitCostHt) : "—", color: "#0f172a" },
+                  { label: "Stock global", value: `${stockDisplay} u.`, color: toNum(stockDisplay) > 0 ? "#059669" : "#e11d48" },
+                ].map((k) => (
+                  <div key={k.label} style={{ background: "#f8fafc", border: "1px solid rgba(226,232,240,.8)", padding: 16, borderRadius: 12 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b", letterSpacing: 0.6, textTransform: "uppercase" }}>{k.label}</div>
+                    <div style={{ marginTop: 4, fontSize: 24, fontWeight: 900, color: k.color, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{k.value}</div>
+                  </div>
+                ))}
               </div>
             </div>
 
-            <div style={{ marginTop: 16, display: "grid", gridTemplateColumns: "minmax(0,1fr) 320px", gap: 16, alignItems: "center" }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0,1fr))", gap: 14, alignItems: "start" }}>
-                <div style={{ minWidth: 0, textAlign: "left" }}>
-                  <div style={{ fontSize: 10, letterSpacing: 1, textTransform: "uppercase", color: "rgba(191,219,254,.86)", fontWeight: 700 }}>Prix</div>
-                  <div style={{ marginTop: 2, fontSize: 30, lineHeight: 1.05, color: "#f8fafc", fontWeight: 900, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{money(retailPriceTtc)}</div>
+            <div style={{ flexShrink: 0, background: "linear-gradient(90deg, #312e81, #3730a3 45%, #0f172a)", color: "#fff", borderRadius: 16, padding: 18, border: "1px solid rgba(67,56,202,.5)", boxShadow: "0 10px 24px -8px rgba(49,46,129,.45)", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 12, flex: "1 1 320px", minWidth: 0 }}>
+                <div style={{ width: 40, height: 40, borderRadius: 12, background: "#fbbf24", color: "#0f172a", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, flexShrink: 0 }}>
+                  <i className="fa-solid fa-bolt" />
                 </div>
-                <div style={{ minWidth: 0, textAlign: "left" }}>
-                  <div style={{ fontSize: 10, letterSpacing: 1, textTransform: "uppercase", color: "rgba(191,219,254,.86)", fontWeight: 700 }}>CMUP</div>
-                  <div style={{ marginTop: 2, fontSize: 30, lineHeight: 1.05, color: "#f8fafc", fontWeight: 900, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{unitCostHt > 0 ? money(unitCostHt) : "—"}</div>
-                </div>
-                <div style={{ minWidth: 0, textAlign: "left" }}>
-                  <div style={{ fontSize: 10, letterSpacing: 1, textTransform: "uppercase", color: "rgba(191,219,254,.86)", fontWeight: 700 }}>Stock</div>
-                  <div style={{ marginTop: 2, fontSize: 30, lineHeight: 1.05, color: "#f8fafc", fontWeight: 900, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{stockDisplay} u.</div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700 }}>{stockSyncHint}</div>
+                  <div style={{ marginTop: 2, fontSize: 12, color: "#c7d2fe" }}>{priceSyncHint}</div>
                 </div>
               </div>
-              <div />
-            </div>
-            <div style={{ marginTop: 16, display: "grid", gridTemplateColumns: "minmax(0,1fr) 320px", gap: 16, alignItems: "end" }}>
-              <SegmentedTabs items={desktopTabs} value={desktopTab} onChange={setDesktopTab} style={{ background: "rgba(255,255,255,.12)", borderColor: "rgba(255,255,255,.08)" }} />
-              <div style={{ display: "grid", gap: 10 }}>
-                <div style={{ fontSize: 11, color: "rgba(226,232,240,.88)", lineHeight: 1.5 }}>
-                  {stockSyncHint}
-                </div>
-                <UiActionButton
-                  tone="primary"
-                  size="lg"
-                  block
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "flex-end" }}>
+                <button
+                  type="button"
                   onClick={syncStockToPresta}
-                  disabled={!canSyncProductStock}
-                  loading={stockSyncState.loading}
-                  style={{ background: "linear-gradient(135deg,#4f46e5,#4338ca 62%,#22c55e 150%)" }}
+                  disabled={!canSyncProductStock || stockSyncState.loading}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 40, padding: "0 16px", borderRadius: 12, border: "none", background: "#fbbf24", color: "#0f172a", fontSize: 11.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, cursor: (!canSyncProductStock || stockSyncState.loading) ? "not-allowed" : "pointer", opacity: canSyncProductStock ? 1 : 0.55 }}
                 >
+                  <i className={`fa-solid fa-rotate${stockSyncState.loading ? " fa-spin" : ""}`} />
                   {stockSyncCtaLabel}
-                </UiActionButton>
-                <div style={{ fontSize: 11, color: "rgba(226,232,240,.88)", lineHeight: 1.5 }}>
-                  {priceSyncHint}
-                </div>
-                <UiActionButton
-                  tone="primary"
-                  size="lg"
-                  block
+                </button>
+                <button
+                  type="button"
                   onClick={syncPriceToPresta}
-                  disabled={!canSyncProductPrice}
-                  loading={priceSyncState.loading}
-                  style={{ background: "linear-gradient(135deg,#2563eb,#1d4ed8 62%,#06b6d4 150%)" }}
+                  disabled={!canSyncProductPrice || priceSyncState.loading}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 40, padding: "0 16px", borderRadius: 12, border: "1px solid rgba(255,255,255,.2)", background: "rgba(255,255,255,.1)", color: "#fff", fontSize: 11.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.6, cursor: (!canSyncProductPrice || priceSyncState.loading) ? "not-allowed" : "pointer", opacity: canSyncProductPrice ? 1 : 0.55 }}
                 >
+                  <i className="fa-solid fa-tag" style={{ color: "#a5b4fc" }} />
                   {priceSyncCtaLabel}
-                </UiActionButton>
+                </button>
               </div>
             </div>
-            {stockSyncState.error && <UiFeedback tone="error" style={{ marginTop: 10 }}>{stockSyncState.error}</UiFeedback>}
-            {stockSyncState.success && <UiFeedback tone="success" style={{ marginTop: 10 }}>{stockSyncState.success}</UiFeedback>}
-            {priceSyncState.error && <UiFeedback tone="error" style={{ marginTop: 10 }}>{priceSyncState.error}</UiFeedback>}
-            {priceSyncState.success && <UiFeedback tone="success" style={{ marginTop: 10 }}>{priceSyncState.success}</UiFeedback>}
-          </div>
+            {(stockSyncState.error || stockSyncState.success || priceSyncState.error || priceSyncState.success) && (
+              <div style={{ flexShrink: 0, display: "grid", gap: 8 }}>
+                {stockSyncState.error && <UiFeedback tone="error">{stockSyncState.error}</UiFeedback>}
+                {stockSyncState.success && <UiFeedback tone="success">{stockSyncState.success}</UiFeedback>}
+                {priceSyncState.error && <UiFeedback tone="error">{priceSyncState.error}</UiFeedback>}
+                {priceSyncState.success && <UiFeedback tone="success">{priceSyncState.success}</UiFeedback>}
+              </div>
+            )}
 
-          <div style={{ flex: 1, overflow: "auto", padding: "22px 28px 28px" }}>
-            {desktopTab === "general" && (
+            <div role="tablist" style={{ flexShrink: 0, position: "sticky", top: 0, zIndex: 20, background: "#fff", borderRadius: 16, border: "1px solid rgba(226,232,240,.9)", boxShadow: "0 6px 16px -10px rgba(15,23,42,.35)", padding: 8, display: "flex", gap: 6, overflowX: "auto", minHeight: 56 }}>
+              {desktopTabs.map((tab) => {
+                const active = activeDesktopTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setDesktopTab(tab.id)}
+                    onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "#f1f5f9"; }}
+                    onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 40, padding: "0 18px", borderRadius: 12, border: "none", flexShrink: 0, cursor: "pointer", fontSize: 13.5, whiteSpace: "nowrap", fontWeight: active ? 800 : 600, background: active ? "#4f46e5" : "transparent", color: active ? "#fff" : "#475569", boxShadow: active ? "0 1px 2px rgba(15,23,42,.12)" : "none" }}
+                  >
+                    <i className={`fa-solid ${tab.faIcon}`} />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            {activeDesktopTab === "general" && (
               <div style={{ display: "grid", gap: 18 }}>
-                <GlassSection title="Vue principale" subtitle="Header glass inspiré de la maquette validée, avec le bloc opérationnel compact conservé en bas de fiche.">
+                <GlassSection title="Vue principale" subtitle="Désignation, dimensions, catégories et action principale.">
                   <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 280px", gap: 14 }}>
                     <div style={{ display: "grid", gap: 12 }}>
                       <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 280px", gap: 12 }}>
@@ -5669,7 +5868,7 @@ function ProductModal({
               </div>
             )}
 
-            {desktopTab === "stock" && (
+            {activeDesktopTab === "stock" && (
               <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.02fr) minmax(320px, .98fr)", gap: 18 }}>
                 <div style={{ display: "grid", gap: 18 }}>
                   <GlassSection title="État du stock" subtitle="Vue opérationnelle Sage / Presta avec rappel direct de l'écart à corriger.">
@@ -5840,7 +6039,7 @@ function ProductModal({
                       <StatTile label="Jours stock" value={`${product?.daysInStock || 0}j`} tone="#0f172a" style={{ padding: "16px 14px" }} />
                       <StatTile label="Ventes Sage" value={`${salesSageQty}`} tone="#16a34a" style={{ padding: "16px 14px" }} />
                       <StatTile label="Ventes Presta" value={`${salesPrestaQty}`} tone="#2563eb" style={{ padding: "16px 14px" }} />
-                      <StatTile label="Ventes / mois" value={salesPerMonth.toFixed(1)} tone="#2563eb" style={{ padding: "16px 14px" }} />
+                      <StatTile label="Ventes / mois" value={salesTotalQty > 0 ? salesPerMonth.toFixed(1) : "—"} tone="#2563eb" style={{ padding: "16px 14px" }} />
                     </div>
                   </GlassSection>
 
@@ -5865,7 +6064,7 @@ function ProductModal({
               </div>
             )}
 
-            {desktopTab === "presta" && (
+            {activeDesktopTab === "presta" && (
               <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.12fr) minmax(320px,.88fr)", gap: 18 }}>
                 <div style={{ display: "grid", gap: 18 }}>
                   <GlassSection title="Texte produit" subtitle="Édition et synchronisation des contenus web directement dans le panneau.">
@@ -5984,7 +6183,7 @@ function ProductModal({
               </div>
             )}
 
-            {desktopTab === "declinations" && (
+            {activeDesktopTab === "declinations" && (
               <GlassSection title="Gérer les déclinaisons" subtitle="Comme sur PrestaShop : impact prix, quantité, déclinaison par défaut.">
                 <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 14, padding: 10, borderRadius: 12, background: "#f8fafc", border: "1px solid rgba(226,232,240,.95)" }}>
                   <label style={{ display: "grid", gap: 4, fontSize: 10, color: "#94a3b8", minWidth: 220 }}>
@@ -6139,7 +6338,7 @@ function ProductModal({
               </GlassSection>
             )}
 
-            {desktopTab === "media" && (
+            {activeDesktopTab === "media" && (
               <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.1fr) 300px", gap: 18 }}>
                 <GlassSection title="Galerie produit" subtitle="Visuel central et actions média condensées dans le panneau latéral.">
                   <div style={{ display: "grid", gap: 14 }}>
@@ -6253,9 +6452,28 @@ function ProductModal({
               </div>
             )}
           </div>
+          <div style={{ flexShrink: 0, background: "#0f172a", color: "#fff", borderTop: "1px solid #1e293b", padding: "12px 24px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: 12, fontWeight: 500 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 18 }}>
+              {[
+                { label: "Statut", node: <span style={{ background: "rgba(16,185,129,.2)", color: "#34d399", fontWeight: 700, padding: "2px 8px", borderRadius: 6, border: "1px solid rgba(16,185,129,.3)" }}>{ss.label}</span> },
+                { label: "Stock Sage", node: <span style={{ fontWeight: 700 }}>{stockSage} u.</span> },
+                { label: "Stock Presta", node: <span style={{ fontWeight: 700, color: stockPresta > 0 ? "#fff" : "#fb7185" }}>{stockPresta} u.</span> },
+                { label: "Marge", node: <span style={{ fontWeight: 700, color: "#fbbf24" }}>{marginLabel}{coefficient > 0 ? ` (Coeff : ${coefficient.toFixed(2)})` : ""}</span> },
+              ].map((item) => (
+                <div key={item.label} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ color: "#94a3b8", textTransform: "uppercase", letterSpacing: 0.8, fontSize: 10 }}>{item.label} :</span>
+                  {item.node}
+                </div>
+              ))}
+            </div>
+            <div style={{ color: "#64748b", fontSize: 11, fontFamily: "monospace" }}>
+              #{mojibakeFix(product?.displayRef || product?.ref || "—")}
+            </div>
+          </div>
         </div>
       </div>
     );
+    return docked ? richPanelNode : renderProductModalLayer(richPanelNode);
   }
 
   return renderProductModalLayer(
@@ -7145,8 +7363,126 @@ function ProductModal({
 }
 
 /* ─── HOME DASHBOARD MODULE ─────────────────────────────────────────────── */
+function usePromotionPerformanceKpis(promotions = [], refreshKey = 0) {
+  const [performance, setPerformance] = useState({ loading: false, error: "", rows: [] });
+  const activePromotions = useMemo(
+    () => (promotions || []).filter((promo) => String(promo?.status || "").toLowerCase() === "en_cours"),
+    [promotions]
+  );
+  const productByRef = useMemo(() => {
+    const map = new Map();
+    (PRODUCTS || []).forEach((product) => {
+      [product?.ref, product?.displayRef, ...(Array.isArray(product?.refs) ? product.refs : [])]
+        .map((ref) => String(ref || "").trim().toUpperCase()).filter(Boolean).forEach((ref) => {
+          if (!map.has(ref)) map.set(ref, product);
+        });
+      (Array.isArray(product?.variations) ? product.variations : []).forEach((variation) => {
+        const ref = String(variation?.ref || "").trim().toUpperCase();
+        if (ref && !map.has(ref)) map.set(ref, product);
+      });
+    });
+    return map;
+  }, [refreshKey]);
+
+  useEffect(() => {
+    if (!activePromotions.length) {
+      setPerformance({ loading: false, error: "", rows: [] });
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    (async () => {
+      setPerformance((prev) => ({ ...prev, loading: true, error: "" }));
+      const results = await Promise.all(activePromotions.map(async (promo) => {
+        const promoId = toNum(promo?.id || 0);
+        try {
+          const response = await fetch(`${API_BASE}/sage/promotion-details?promoId=${promoId}`, { signal: controller.signal });
+          const json = await response.json().catch(() => ({}));
+          if (!response.ok || !json?.ok) throw new Error(json?.message || `HTTP ${response.status}`);
+          const details = Array.isArray(json?.rows) ? json.rows : [];
+          const remise = Math.max(0, Math.min(100, toNum(promo?.remise ?? json?.meta?.remise ?? 0))) / 100;
+          const metrics = details.reduce((acc, detail) => {
+            const product = productByRef.get(String(detail?.ref || "").trim().toUpperCase()) || null;
+            const before = toNum(detail?.qtyBefore || 0);
+            const during = toNum(detail?.qtyDuring || 0);
+            const unitPrice = Math.max(0, toNum(product?.priceShop || product?.priceSageTtc || product?.price || 0));
+            const unitCost = Math.max(0, resolveUnitCostHt(product));
+            acc.before += before;
+            acc.during += during;
+            acc.caBefore += before * unitPrice;
+            acc.caDuring += during * unitPrice;
+            acc.marginBefore += before * Math.max(0, unitPrice - unitCost);
+            acc.marginDuring += during * Math.max(0, unitPrice - unitCost);
+            acc.promoCost += during * unitPrice * remise;
+            acc.stock += Math.max(0, toNum(product?.stockSage ?? product?.stock ?? 0));
+            return acc;
+          }, { before: 0, during: 0, caBefore: 0, caDuring: 0, marginBefore: 0, marginDuring: 0, promoCost: 0, stock: 0 });
+          metrics.delta = metrics.during - metrics.before;
+          metrics.deltaPct = metrics.before > 0 ? (metrics.delta / metrics.before) * 100 : null;
+          metrics.impactCa = metrics.caDuring - metrics.caBefore;
+          metrics.impactMargin = metrics.marginDuring - metrics.marginBefore;
+          metrics.roi = metrics.promoCost > 0 ? metrics.impactMargin / metrics.promoCost : null;
+          return { id: promoId, promo: { ...promo, ...(json?.meta || {}) }, periods: json?.periods || null, articles: details.length, ...metrics, error: "" };
+        } catch (error) {
+          if (error?.name === "AbortError") return null;
+          return { id: promoId, promo, periods: null, articles: toNum(promo?.articles || 0), before: 0, during: 0, delta: 0, deltaPct: null, impactCa: 0, impactMargin: 0, promoCost: 0, roi: null, stock: 0, error: error?.message || "Détail indisponible." };
+        }
+      }));
+      if (cancelled) return;
+      const rows = results.filter(Boolean);
+      setPerformance({ loading: false, error: rows.some((row) => row.error) ? "Certaines promotions sont partiellement indisponibles." : "", rows });
+    })();
+    return () => { cancelled = true; controller.abort(); };
+  }, [activePromotions, productByRef, refreshKey]);
+
+  const summary = useMemo(() => {
+    const totals = (performance.rows || []).reduce((acc, row) => {
+      acc.articles += toNum(row?.articles || 0); acc.before += toNum(row?.before || 0); acc.during += toNum(row?.during || 0);
+      acc.delta += toNum(row?.delta || 0); acc.impactCa += toNum(row?.impactCa || 0); acc.impactMargin += toNum(row?.impactMargin || 0);
+      acc.promoCost += toNum(row?.promoCost || 0); acc.stock += toNum(row?.stock || 0); return acc;
+    }, { promotions: activePromotions.length, articles: 0, before: 0, during: 0, delta: 0, impactCa: 0, impactMargin: 0, promoCost: 0, stock: 0 });
+    totals.deltaPct = totals.before > 0 ? (totals.delta / totals.before) * 100 : null;
+    totals.roi = totals.promoCost > 0 ? totals.impactMargin / totals.promoCost : null;
+    return totals;
+  }, [activePromotions.length, performance.rows]);
+  return { performance, summary };
+}
+
+function PromotionPerformanceKpiPanel({ promotions = [], refreshKey = 0, mobile = false, title = "Performance des promotions" }) {
+  const { performance, summary } = usePromotionPerformanceKpis(promotions, refreshKey);
+  const fmtInt = (value) => Math.round(toNum(value || 0)).toLocaleString("fr-FR");
+  const signed = (value) => `${toNum(value) > 0 ? "+" : ""}${fmtInt(value)}`;
+  const signedPct = (value) => value === null || value === undefined ? "N/A" : `${toNum(value) > 0 ? "+" : ""}${toNum(value).toFixed(1)}%`;
+  const colorFor = (value) => toNum(value) > 0 ? T.green : (toNum(value) < 0 ? T.red : T.ivoryMuted);
+  return (
+    <section style={{ background: "#fff", border: `1px solid ${T.border}`, borderRadius: 18, padding: mobile ? 10 : 14, boxShadow: "0 10px 28px rgba(35,31,32,.05)", overflow: "hidden" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+        <div><div style={{ fontSize: mobile ? 15 : 18, fontWeight: 900, color: T.ink }}>{title}</div><div style={{ marginTop: 3, fontSize: 10, color: T.ivoryMuted }}>Synthèse globale et performance de chaque promotion en cours.</div></div>
+        <span style={{ borderRadius: 999, padding: "5px 10px", background: `${T.green}12`, color: T.green, fontSize: 10, fontWeight: 800 }}>{fmtInt(summary.promotions)} promotion(s)</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: mobile ? "repeat(2,minmax(0,1fr))" : "repeat(auto-fit,minmax(125px,1fr))", gap: 8, marginBottom: 12 }}>
+        {[["Promotions", fmtInt(summary.promotions), T.blue], ["Articles", fmtInt(summary.articles), T.ink], ["Ventes avant", fmtInt(summary.before), T.ink], ["Ventes pendant", fmtInt(summary.during), T.ink], ["Impact volume", signed(summary.delta), colorFor(summary.delta)], ["Évolution", signedPct(summary.deltaPct), colorFor(summary.deltaPct)], ["Impact CA", money(summary.impactCa), colorFor(summary.impactCa)], ["ROI estimé", summary.roi === null ? "N/A" : `${toNum(summary.roi).toFixed(2)}x`, colorFor(summary.roi)]].map(([label, value, color]) => (
+          <div key={`promotion-global-${label}`} style={{ border: `1px solid ${T.border}`, borderRadius: 12, padding: "9px 10px", background: "#fbfcfe", minWidth: 0 }}><div style={{ fontSize: 9, color: T.ivoryMuted, textTransform: "uppercase", letterSpacing: .6, fontWeight: 700 }}>{label}</div><div style={{ marginTop: 4, fontFamily: "'DM Mono',monospace", fontSize: mobile ? 16 : 19, fontWeight: 900, color, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div></div>
+        ))}
+      </div>
+      {performance.loading && <UiFeedback tone="info">Calcul des performances promotionnelles...</UiFeedback>}
+      {!!performance.error && <UiFeedback tone="warning">{performance.error}</UiFeedback>}
+      {!performance.loading && performance.rows.length === 0 ? <div style={{ padding: 12, color: T.ivoryMuted, fontSize: 11 }}>Aucune promotion en cours.</div> : (
+        <div style={{ overflowX: "auto", border: `1px solid ${T.border}`, borderRadius: 11 }}><table style={{ width: "100%", minWidth: 980, borderCollapse: "collapse", fontSize: 10.5 }}>
+          <thead><tr style={{ background: "#f8fafc" }}>{["Promotion", "Période", "Remise", "Articles", "Avant", "Pendant", "Impact", "Évolution", "Impact CA", "Impact marge", "ROI", "Stock"].map((head) => <th key={head} style={{ padding: "8px 9px", textAlign: "left", color: T.ivoryMuted, fontSize: 9, textTransform: "uppercase", letterSpacing: .45, whiteSpace: "nowrap" }}>{head}</th>)}</tr></thead>
+          <tbody>{performance.rows.map((row) => {
+            const period = row?.periods ? `${formatDateFr(row.periods.duringStart, "—")} → ${formatDateFr(row.periods.duringEnd, "—")}` : `${formatDateFr(row?.promo?.dateDebut, "—")} → ${formatDateFr(row?.promo?.dateFin, "—")}`;
+            return <tr key={`promotion-performance-row-${row.id}`} style={{ borderTop: `1px solid ${T.border}55` }}><td style={{ padding: "8px 9px", minWidth: 190, fontWeight: 800, color: T.ink }}>{mojibakeFix(row?.promo?.intitule || `Promo #${row.id}`)}{row.error && <div style={{ marginTop: 2, fontSize: 9, color: T.red }}>{row.error}</div>}</td><td style={{ padding: "8px 9px", whiteSpace: "nowrap" }}>{period}</td><td style={{ padding: "8px 9px" }}>{toNum(row?.promo?.remise || 0)}%</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.articles)}</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.before)}</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.during)}</td><td style={{ padding: "8px 9px", color: colorFor(row.delta), fontWeight: 900 }}>{signed(row.delta)}</td><td style={{ padding: "8px 9px", color: colorFor(row.deltaPct), fontWeight: 800 }}>{signedPct(row.deltaPct)}</td><td style={{ padding: "8px 9px", color: colorFor(row.impactCa), whiteSpace: "nowrap" }}>{money(row.impactCa)}</td><td style={{ padding: "8px 9px", color: colorFor(row.impactMargin), whiteSpace: "nowrap" }}>{money(row.impactMargin)}</td><td style={{ padding: "8px 9px", color: colorFor(row.roi) }}>{row.roi === null ? "N/A" : `${toNum(row.roi).toFixed(2)}x`}</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.stock)}</td></tr>;
+          })}</tbody>
+        </table></div>
+      )}
+    </section>
+  );
+}
+
 function HomeDashboardModule({
   salesData = SALES,
+  promotions = [],
   syncStamp = 0,
   dataVersion = 0,
   onOpenModule = () => {},
@@ -7283,6 +7619,104 @@ function HomeDashboardModule({
     fallbackReason: "none",
     periodToken: "",
   });
+  const [promotionKpiState, setPromotionKpiState] = useState({ loading: false, error: "", rows: [] });
+  const activeHomePromotions = useMemo(
+    () => (promotions || []).filter((promo) => String(promo?.status || "").toLowerCase() === "en_cours"),
+    [promotions]
+  );
+  const homeProductByRef = useMemo(() => {
+    const map = new Map();
+    (PRODUCTS || []).forEach((product) => {
+      const refs = [
+        product?.ref,
+        product?.displayRef,
+        ...(Array.isArray(product?.refs) ? product.refs : []),
+        ...(Array.isArray(product?.variantRefs) ? product.variantRefs : String(product?.variantRefs || "").split(/\s+/)),
+      ];
+      refs.map((ref) => String(ref || "").trim().toUpperCase()).filter(Boolean).forEach((ref) => {
+        if (!map.has(ref)) map.set(ref, product);
+      });
+      (Array.isArray(product?.variations) ? product.variations : []).forEach((variation) => {
+        const ref = String(variation?.ref || "").trim().toUpperCase();
+        if (ref && !map.has(ref)) map.set(ref, product);
+      });
+    });
+    return map;
+  }, [syncStamp, dataVersion]);
+  useEffect(() => {
+    if (!activeHomePromotions.length) {
+      setPromotionKpiState({ loading: false, error: "", rows: [] });
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    (async () => {
+      setPromotionKpiState((prev) => ({ ...prev, loading: true, error: "" }));
+      const results = await Promise.all(activeHomePromotions.map(async (promo) => {
+        const promoId = toNum(promo?.id || 0);
+        try {
+          const response = await fetch(`${API_BASE}/sage/promotion-details?promoId=${promoId}`, { signal: controller.signal });
+          const json = await response.json().catch(() => ({}));
+          if (!response.ok || !json?.ok) throw new Error(json?.message || `HTTP ${response.status}`);
+          const details = Array.isArray(json?.rows) ? json.rows : [];
+          const remise = Math.max(0, Math.min(100, toNum(promo?.remise ?? json?.meta?.remise ?? 0))) / 100;
+          const metrics = details.reduce((acc, detail) => {
+            const ref = String(detail?.ref || "").trim().toUpperCase();
+            const product = homeProductByRef.get(ref) || null;
+            const before = toNum(detail?.qtyBefore || 0);
+            const during = toNum(detail?.qtyDuring || 0);
+            const unitPrice = Math.max(0, toNum(product?.priceShop || product?.priceSageTtc || product?.price || 0));
+            const unitCost = Math.max(0, resolveUnitCostHt(product));
+            acc.before += before;
+            acc.during += during;
+            acc.caBefore += before * unitPrice;
+            acc.caDuring += during * unitPrice;
+            acc.marginBefore += before * Math.max(0, unitPrice - unitCost);
+            acc.marginDuring += during * Math.max(0, unitPrice - unitCost);
+            acc.promoCost += during * unitPrice * remise;
+            acc.stock += Math.max(0, toNum(product?.stockSage ?? product?.stock ?? 0));
+            if (during > before) acc.up += 1;
+            else if (during < before) acc.down += 1;
+            else acc.flat += 1;
+            return acc;
+          }, { before: 0, during: 0, caBefore: 0, caDuring: 0, marginBefore: 0, marginDuring: 0, promoCost: 0, stock: 0, up: 0, down: 0, flat: 0 });
+          metrics.delta = metrics.during - metrics.before;
+          metrics.deltaPct = metrics.before > 0 ? (metrics.delta / metrics.before) * 100 : null;
+          metrics.impactCa = metrics.caDuring - metrics.caBefore;
+          metrics.impactMargin = metrics.marginDuring - metrics.marginBefore;
+          metrics.roi = metrics.promoCost > 0 ? metrics.impactMargin / metrics.promoCost : null;
+          return { id: promoId, promo: { ...promo, ...(json?.meta || {}) }, periods: json?.periods || null, articles: details.length, ...metrics, error: "" };
+        } catch (error) {
+          if (error?.name === "AbortError") return null;
+          return { id: promoId, promo, periods: null, articles: toNum(promo?.articles || 0), before: 0, during: 0, delta: 0, deltaPct: null, impactCa: 0, impactMargin: 0, roi: null, stock: 0, up: 0, down: 0, flat: 0, error: error?.message || "Détail indisponible." };
+        }
+      }));
+      if (cancelled) return;
+      const rows = results.filter(Boolean);
+      const failed = rows.filter((row) => row.error).length;
+      setPromotionKpiState({ loading: false, error: failed ? `${failed} promotion(s) partiellement indisponible(s).` : "", rows });
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [activeHomePromotions, homeProductByRef, dashboardRefreshTick]);
+  const promotionKpiSummary = useMemo(() => {
+    const rows = Array.isArray(promotionKpiState?.rows) ? promotionKpiState.rows : [];
+    const totals = rows.reduce((acc, row) => {
+      acc.articles += toNum(row?.articles || 0);
+      acc.before += toNum(row?.before || 0);
+      acc.during += toNum(row?.during || 0);
+      acc.delta += toNum(row?.delta || 0);
+      acc.impactCa += toNum(row?.impactCa || 0);
+      acc.impactMargin += toNum(row?.impactMargin || 0);
+      acc.stock += toNum(row?.stock || 0);
+      return acc;
+    }, { articles: 0, before: 0, during: 0, delta: 0, impactCa: 0, impactMargin: 0, stock: 0 });
+    totals.promotions = activeHomePromotions.length;
+    totals.deltaPct = totals.before > 0 ? (totals.delta / totals.before) * 100 : null;
+    return totals;
+  }, [activeHomePromotions.length, promotionKpiState]);
   useEffect(() => {
     const id = setInterval(() => setNowTime(new Date()), 30000);
     return () => clearInterval(id);
@@ -8343,6 +8777,7 @@ function HomeDashboardModule({
     { key: "b2b", label: "CA B2B (AO)", value: mny(caB2B), sub: `${(toNum(salesSegments?.data?.totals?.proSharePct || 0)).toFixed(1)}% du total`, color: T.blue },
     { key: "b2c", label: "CA B2C", value: mny(caB2C), sub: salesSegments.loading ? "Chargement..." : "Particuliers", color: T.green },
     { key: "cmd", label: "Cmd en cours", value: `${fmtInt(openOrders.totals.docs)} docs`, sub: `${mny(openOrders.totals.amountOpenHt)} engagés`, color: T.red },
+    { key: "promos", label: "Promotions en cours", value: promotionKpiState.loading ? "..." : fmtInt(promotionKpiSummary.promotions), sub: promotionKpiState.loading ? "Calcul des performances..." : `${fmtInt(promotionKpiSummary.articles)} articles · impact ${promotionKpiSummary.delta > 0 ? "+" : ""}${fmtInt(promotionKpiSummary.delta)}`, color: T.purple || "#7c3aed" },
   ];
   const alertCards = [
     { key: "rupt", label: "Ruptures ajustées", value: `${fmtInt(rupturesRows.length)} / ${fmtInt(ruptureKpiEligibleRows.length)}`, sub: `${fmtPct((ruptureKpiEligibleRows.length > 0 ? rupturesRows.length / ruptureKpiEligibleRows.length : 0))}`, color: T.red },
@@ -8390,6 +8825,7 @@ function HomeDashboardModule({
   const kpiModalTitle = ({
     encaissements: "Encaissements",
     products_today: "Produits vendus aujourd'hui",
+    promos: "Promotions en cours",
     cmd: "Commandes ouvertes",
     category: "Performance par catégorie",
     suppliers: "Risque fournisseurs",
@@ -8511,6 +8947,72 @@ function HomeDashboardModule({
                     })}
                   </tbody>
                 </table>
+              </div>
+            )}
+            {kpiModal.key === "promos" && (
+              <div>
+                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginBottom:12}}>
+                  {[
+                    ["Promotions", promotionKpiSummary.promotions, T.blue],
+                    ["Articles", promotionKpiSummary.articles, T.ink],
+                    ["Ventes avant", Math.round(promotionKpiSummary.before), T.ink],
+                    ["Ventes pendant", Math.round(promotionKpiSummary.during), T.ink],
+                    ["Impact volume", `${promotionKpiSummary.delta > 0 ? "+" : ""}${fmtInt(promotionKpiSummary.delta)}`, promotionKpiSummary.delta >= 0 ? T.green : T.red],
+                    ["Évolution", promotionKpiSummary.deltaPct === null ? "N/A" : `${promotionKpiSummary.deltaPct > 0 ? "+" : ""}${promotionKpiSummary.deltaPct.toFixed(1)}%`, promotionKpiSummary.deltaPct >= 0 ? T.green : T.red],
+                    ["Impact CA estimé", money(promotionKpiSummary.impactCa), promotionKpiSummary.impactCa >= 0 ? T.green : T.red],
+                    ["Stock Sage", fmtInt(promotionKpiSummary.stock), T.blue],
+                  ].map(([label, value, color]) => (
+                    <div key={`home-promo-summary-${label}`} style={{border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 11px",background:"#fff"}}>
+                      <div style={{fontSize:9,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:.8,fontWeight:700}}>{label}</div>
+                      <div style={{marginTop:5,fontFamily:"'DM Mono',monospace",fontSize:20,fontWeight:800,color}}>{value}</div>
+                    </div>
+                  ))}
+                </div>
+                {promotionKpiState.loading && <UiFeedback tone="info">Calcul des performances des promotions en cours...</UiFeedback>}
+                {!!promotionKpiState.error && <UiFeedback tone="warning">{promotionKpiState.error}</UiFeedback>}
+                {!promotionKpiState.loading && promotionKpiState.rows.length === 0 && (
+                  <div style={{padding:14,color:T.ivoryMuted,fontSize:11}}>Aucune promotion en cours.</div>
+                )}
+                {promotionKpiState.rows.length > 0 && (
+                  <div style={{overflow:"auto",border:`1px solid ${T.border}`,borderRadius:12}}>
+                    <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
+                      <thead>
+                        <tr style={{background:T.bg+"cc"}}>
+                          {["Promotion","Période","Remise","Articles","Avant","Pendant","Impact","Évolution","Impact CA","Impact marge","ROI","Stock","Réfs + / = / -"].map((header) => (
+                            <th key={`home-promo-${header}`} style={{padding:"8px 9px",textAlign:"left",fontSize:9,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:.6,whiteSpace:"nowrap"}}>{header}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {promotionKpiState.rows.map((row) => {
+                          const period = row?.periods
+                            ? `${formatDateFr(row.periods.duringStart, "—")} → ${formatDateFr(row.periods.duringEnd, "—")}`
+                            : `${formatDateFr(row?.promo?.dateDebut, "—")} → ${formatDateFr(row?.promo?.dateFin, "—")}`;
+                          return (
+                            <tr key={`home-promo-row-${row.id}`} style={{borderTop:`1px solid ${T.border}55`}}>
+                              <td style={{padding:"8px 9px",fontWeight:800,minWidth:190}}>{mojibakeFix(row?.promo?.intitule || `Promo #${row.id}`)}{row.error && <div style={{fontSize:9,color:T.red,marginTop:2}}>{row.error}</div>}</td>
+                              <td style={{padding:"8px 9px",whiteSpace:"nowrap"}}>{period}</td>
+                              <td style={{padding:"8px 9px"}}>{toNum(row?.promo?.remise || 0)}%</td>
+                              <td style={{padding:"8px 9px"}}>{fmtInt(row.articles)}</td>
+                              <td style={{padding:"8px 9px"}}>{fmtInt(row.before)}</td>
+                              <td style={{padding:"8px 9px"}}>{fmtInt(row.during)}</td>
+                              <td style={{padding:"8px 9px",fontWeight:800,color:row.delta>=0?T.green:T.red}}>{row.delta>0?"+":""}{fmtInt(row.delta)}</td>
+                              <td style={{padding:"8px 9px",color:toNum(row.deltaPct)>=0?T.green:T.red}}>{row.deltaPct===null?"N/A":`${row.deltaPct>0?"+":""}${toNum(row.deltaPct).toFixed(1)}%`}</td>
+                              <td style={{padding:"8px 9px",whiteSpace:"nowrap"}}>{money(row.impactCa)}</td>
+                              <td style={{padding:"8px 9px",whiteSpace:"nowrap"}}>{money(row.impactMargin)}</td>
+                              <td style={{padding:"8px 9px"}}>{row.roi===null?"N/A":`${toNum(row.roi).toFixed(2)}x`}</td>
+                              <td style={{padding:"8px 9px"}}>{fmtInt(row.stock)}</td>
+                              <td style={{padding:"8px 9px",whiteSpace:"nowrap",color:T.ivoryMuted}}><span style={{color:T.green}}>{fmtInt(row.up)}</span> / {fmtInt(row.flat)} / <span style={{color:T.red}}>{fmtInt(row.down)}</span></td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div style={{display:"flex",justifyContent:"flex-end",marginTop:12}}>
+                  <UiActionButton onClick={() => { setKpiModal({ open: false, key: "" }); onOpenModule("reporting"); }} tone="primary" size="md">Ouvrir Promotions</UiActionButton>
+                </div>
               </div>
             )}
             {kpiModal.key === "cmd" && (
@@ -8969,8 +9471,8 @@ function HomeDashboardModule({
                   </button>
                 ))}
 
-                <div style={{ marginTop: 4, display: "grid", gridTemplateColumns: uiMobile ? "1fr" : "repeat(3,minmax(0,1fr))", gap: 8 }}>
-                  {kpiCards.slice(3, 6).map((card) => (
+                <div style={{ marginTop: 4, display: "grid", gridTemplateColumns: uiMobile ? "1fr" : "repeat(auto-fit,minmax(150px,1fr))", gap: 8 }}>
+                  {kpiCards.slice(3).map((card) => (
                     <button key={`home-kpi-secondary-${card.key}`} onClick={() => setKpiModal({ open: true, key: card.key })} style={{ textAlign: "left", borderRadius: 16, border: `1px solid ${card.color}33`, background: `${card.color}10`, padding: "11px 12px", cursor: "pointer" }}>
                       <div style={{ fontSize: 10, color: "#7c8793", textTransform: "uppercase", letterSpacing: "0.14em", fontWeight: 800 }}>{card.label}</div>
                       <div style={{ marginTop: 6, fontSize: 20, lineHeight: 1, color: card.color, fontWeight: 900 }}>{card.value}</div>
@@ -9006,6 +9508,13 @@ function HomeDashboardModule({
               </button>
             ))}
           </section>
+
+          <PromotionPerformanceKpiPanel
+            promotions={promotions}
+            refreshKey={`${syncStamp}-${dataVersion}-${dashboardRefreshTick}`}
+            mobile={uiMobile}
+            title="Performances des promotions"
+          />
 
           <section style={{ background: "#fff", borderRadius: uiRadius + 8, border: `1px solid ${T.border}`, boxShadow: "0 12px 28px rgba(35,31,32,.05)", overflow: "hidden" }}>
             <div style={{ padding: uiMobile ? "14px 14px 12px" : "18px 20px 14px", borderBottom: `1px solid ${T.border}66`, background: "rgba(249,249,249,.72)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -9381,6 +9890,9 @@ function ProductsModule({
   const [colorSyncSendState, setColorSyncSendState] = useState({ loading: false, error: "", success: "" });
   const [groupSyncModal, setGroupSyncModal] = useState({ open: false, row: null, primary: null, variants: [], attributeGroupName: "", mode: "create", parentRef: "", duplicatesToDelete: [] });
   const [groupSyncSendState, setGroupSyncSendState] = useState({ loading: false, error: "", success: "" });
+  const [groupSyncMatch, setGroupSyncMatch] = useState({ loading: false, error: "", rows: [], query: "", targetId: 0, searched: false });
+  // syncGroupToPresta est déclaré plus bas que l'envoi en masse qui en a besoin.
+  const syncGroupToPrestaRef = useRef(null);
   const [rowPublishState, setRowPublishState] = useState({ loadingId: 0, error: "", success: "" });
   const [expandedCatalogGroups, setExpandedCatalogGroups] = useState(() => new Set());
   const [publicationOverrides, setPublicationOverrides] = useState(() => new Map());
@@ -9399,6 +9911,7 @@ function ProductsModule({
   const [categoryBulkSelectedId, setCategoryBulkSelectedId] = useState("");
   const [categoryBulkState, setCategoryBulkState] = useState({ loading: false, error: "", success: "" });
   const [catalogBulkSyncState, setCatalogBulkSyncState] = useState({ loading: false, error: "", success: "" });
+  const [catalogBulkPublishState, setCatalogBulkPublishState] = useState({ loading: false, error: "", success: "" });
   const [supplierImagesModalOpen, setSupplierImagesModalOpen] = useState(false);
   const [supplierImagesCandidates, setSupplierImagesCandidates] = useState([]);
   const [supplierImagesState, setSupplierImagesState] = useState({ loading: false, error: "", rows: [], root: "", scannedAt: null });
@@ -9439,7 +9952,6 @@ function ProductsModule({
   const [photoshopTemplateEditorState, setPhotoshopTemplateEditorState] = useState({ loading: false, error: "", success: "" });
   const [photoshopSelection, setPhotoshopSelection] = useState(() => new Set());
   const [photoshopExportState, setPhotoshopExportState] = useState({ loading: false, error: "", success: "", runDir: "", csvPath: "", jsxPath: "" });
-  const autoOpenedMismatchRef = useRef(false);
   // ── Remotion helpers ──────────────────────────────────────────────────────
   const rSel = remotionSelection instanceof Set ? remotionSelection : new Set();
   const isInRemotionSel = useCallback((p) => rSel.has(toNum(p?.id || 0)), [rSel]);
@@ -10191,13 +10703,24 @@ function ProductsModule({
     if (activeSortKey !== key) return " ↕";
     return activeSortDirection === "asc" ? " ▲" : " ▼";
   }, [activeSortDirection, activeSortKey]);
+  const changeCatalogSearch = useCallback((value) => {
+    setSearch(value);
+    if (String(value || "").trim()) {
+      setFilter("all");
+      setCat("all");
+      setCatPresta("all");
+      setCatalogSupplierFilter("all");
+      setDraftColFilters(DEFAULT_COL_FILTERS);
+      setColFilters(DEFAULT_COL_FILTERS);
+    }
+    setPage(1);
+  }, [DEFAULT_COL_FILTERS]);
   const onCatalogBarcodeDetected = useCallback((rawCode) => {
     const code = String(rawCode || "").trim();
     if (!code) return;
-    setSearch(code);
-    setPage(1);
+    changeCatalogSearch(code);
     setCatalogScannerOpen(false);
-  }, []);
+  }, [changeCatalogSearch]);
   const applyColumnFilters = useCallback(() => {
     setColFilters({ ...draftColFilters });
     setPage(1);
@@ -10242,16 +10765,6 @@ function ProductsModule({
     const found = PRODUCTS.find(p => toNum(p?.id || 0) === pid) || null;
     if (found) setModal(found);
   }, [forcedOpenProductId, filterSignal]);
-  useEffect(() => {
-    const mismatchActive = filter === "price_mismatch" || colFilters.state === "price_mismatch";
-    if (mismatchActive && !autoOpenedMismatchRef.current) {
-      setPriceListModalOpen(true);
-      autoOpenedMismatchRef.current = true;
-    }
-    if (!mismatchActive) {
-      autoOpenedMismatchRef.current = false;
-    }
-  }, [filter, colFilters.state]);
   const refreshPhotoshopTemplates = useCallback(async () => {
     setPhotoshopTemplatesState(prev => ({ ...prev, loading: true, error: "" }));
     try {
@@ -10559,15 +11072,26 @@ function ProductsModule({
             changed = true;
           }
         }
+        // Couleur en fin de désignation (POUF CORDE PP BLEU / NOIR…) = déclinaison du même article.
+        const words = txt.split(/\s+/).filter(Boolean);
+        if (words.length > 1 && VARIANT_COLOR_WORDS.has(normalizeQueryText(words[words.length - 1]))) {
+          txt = words.slice(0, -1).join(" ");
+          changed = true;
+        }
       }
       return txt || String(raw || "").trim();
     };
     const normalizeForGroup = (raw = "") => normalizeQueryText(stripDeclinaisonTail(raw));
     const groups = new Map();
     const order = [];
+    // Un lien manuel qui ne contient plus qu'un article (les autres ont été déliés) est ignoré :
+    // sinon cet article resterait isolé et échapperait au regroupement automatique.
+    const manualGroupSizes = new Map();
+    manualDeclinationGroups.forEach((gid) => manualGroupSizes.set(gid, (manualGroupSizes.get(gid) || 0) + 1));
     rows.forEach((product, idx) => {
       const pid = toNum(product?.id || 0);
-      const manualGroupId = pid > 0 ? String(manualDeclinationGroups.get(pid) || "").trim() : "";
+      const rawManualGroupId = pid > 0 ? String(manualDeclinationGroups.get(pid) || "").trim() : "";
+      const manualGroupId = rawManualGroupId && (manualGroupSizes.get(rawManualGroupId) || 0) > 1 ? rawManualGroupId : "";
       const hasPrestaCombinationRoot = !!(
         product?.presta
         && pid > 0
@@ -11268,16 +11792,13 @@ function ProductsModule({
       setCatalogManualGroupState({ error: "Aucun article exploitable trouvé dans la sélection.", success: "" });
       return;
     }
+    // Délie le groupe manuel entier des articles sélectionnés, pour ne pas laisser d'article seul dans un lien.
+    const groupIds = new Set(productIds.map((pid) => manualDeclinationGroups.get(toNum(pid || 0))).filter(Boolean));
     let removed = 0;
+    manualDeclinationGroups.forEach((gid) => { if (groupIds.has(gid)) removed += 1; });
     setManualDeclinationGroups((prev) => {
       const next = new Map(prev);
-      productIds.forEach((pid) => {
-        const id = toNum(pid || 0);
-        if (next.has(id)) {
-          next.delete(id);
-          removed += 1;
-        }
-      });
+      [...next.entries()].forEach(([id, gid]) => { if (groupIds.has(gid)) next.delete(id); });
       return next;
     });
     setCatalogManualGroupState({
@@ -11286,7 +11807,7 @@ function ProductsModule({
         ? `${removed} article(s) délié(s) des groupes manuels.`
         : "Aucun lien manuel trouvé sur la sélection.",
     });
-  }, [getRowChildProducts, selectedPhotoshopRows]);
+  }, [getRowChildProducts, manualDeclinationGroups, selectedPhotoshopRows]);
   const updateSelectedRowsDesignationPresta = useCallback(async () => {
     if (catalogManualDesignationState.loading) return;
     const rows = Array.isArray(selectedPhotoshopRows) ? selectedPhotoshopRows : [];
@@ -11416,7 +11937,15 @@ function ProductsModule({
     }
     const seen = new Set();
     const targets = [];
+    const groupedRows = rows.filter((row) => getRowChildProducts(row).length > 1);
+    if (groupedRows.length === 1 && rows.length === 1) {
+      // Un produit à déclinaisons : fiche unique avec déclinaisons, pas un produit simple par référence.
+      setCatalogBulkSyncState({ loading: false, error: "", success: "" });
+      if (typeof syncGroupToPrestaRef.current === "function") await syncGroupToPrestaRef.current(groupedRows[0]);
+      return;
+    }
     rows.forEach((row) => {
+      if (getRowChildProducts(row).length > 1) return;
       getRowChildProducts(row).forEach((item) => {
         const pid = toNum(item?.id || 0);
         if (!pid || item?.presta || seen.has(pid)) return;
@@ -11424,11 +11953,14 @@ function ProductsModule({
         targets.push(item);
       });
     });
+    const groupNote = groupedRows.length > 0
+      ? ` ${groupedRows.length} produit(s) à déclinaisons ignoré(s) : utilisez « Lier déclinaisons » ou synchronisez-les un par un.`
+      : "";
     if (!targets.length) {
-      setCatalogBulkSyncState({ loading: false, error: "Tous les articles de la sélection sont déjà synchronisés avec PrestaShop.", success: "" });
+      setCatalogBulkSyncState({ loading: false, error: groupNote.trim() || "Tous les articles de la sélection sont déjà synchronisés avec PrestaShop.", success: "" });
       return;
     }
-    const ok = window.confirm(`Synchroniser ${targets.length} article(s) non lié(s) vers PrestaShop ?\nLes produits seront créés non publiés.`);
+    const ok = window.confirm(`Synchroniser ${targets.length} article(s) simple(s) non lié(s) vers PrestaShop ?\nLes produits seront créés non publiés.${groupNote}`);
     if (!ok) return;
     setCatalogBulkSyncState({ loading: true, error: "", success: "" });
     let success = 0;
@@ -11461,6 +11993,67 @@ function ProductsModule({
       await onRefreshData();
     }
   }, [catalogBulkSyncState.loading, getRowChildProducts, onRefreshData, selectedPhotoshopRows]);
+  const updateSelectedRowsPublication = useCallback(async (publish) => {
+    if (catalogBulkPublishState.loading) return;
+    const rows = Array.isArray(selectedPhotoshopRows) ? selectedPhotoshopRows : [];
+    const seen = new Set();
+    const targets = [];
+    rows.forEach((row) => {
+      getRowChildProducts(row).forEach((product) => {
+        const pid = toNum(product?.id || 0);
+        if (!pid || !product?.presta || seen.has(pid) || getOnlinePublishedValue(product) === !!publish) return;
+        seen.add(pid);
+        targets.push(product);
+      });
+    });
+    if (!targets.length) {
+      setCatalogBulkPublishState({ loading: false, error: "Aucun article PrestaShop à mettre à jour dans la sélection.", success: "" });
+      return;
+    }
+    const ok = window.confirm(`${publish ? "Publier" : "Dépublier"} ${targets.length} article(s) sélectionné(s) sur PrestaShop ?`);
+    if (!ok) return;
+    setCatalogBulkPublishState({ loading: true, error: "", success: "" });
+    const updated = [];
+    const errors = [];
+    for (const product of targets) {
+      const pid = toNum(product?.id || 0);
+      try {
+        const r = await fetch(`${API_BASE}/prestashop/update-publication`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ productId: pid, publish: !!publish }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j?.ok) throw new Error(j?.message || "Mise à jour publication échouée.");
+        updated.push(pid);
+      } catch (error) {
+        const ref = mojibakeFix(String(product?.displayRef || product?.ref || product?.name || `#${pid}`));
+        errors.push(`${ref}: ${String(error?.message || "échec")}`);
+      }
+    }
+    if (updated.length) {
+      setPublicationOverrides((prev) => {
+        const next = new Map(prev);
+        updated.forEach((pid) => next.set(pid, !!publish));
+        return next;
+      });
+    }
+    const firstError = String(errors[0] || "").trim();
+    setCatalogBulkPublishState({
+      loading: false,
+      error: errors.length > 0 ? `${errors.length} échec(s).${firstError ? ` ${firstError}` : ""}` : "",
+      success: `${updated.length}/${targets.length} article(s) ${publish ? "publié(s)" : "dépublié(s)"}.`,
+    });
+    if (updated.length && typeof onRefreshData === "function") {
+      await onRefreshData();
+    }
+  }, [catalogBulkPublishState.loading, getOnlinePublishedValue, getRowChildProducts, onRefreshData, selectedPhotoshopRows]);
+  const resolveInitialAttributeGroupName = useCallback((baseName, variants = []) => {
+    const derived = deriveVariantGroupName(baseName);
+    const labels = (variants || []).map((v) => v?.labelOverride || v?.label || "");
+    const existing = findExistingPrestaAttributeGroup(derived, labels, prestaOptionGroups, prestaOptionValues);
+    return existing ? String(existing.name || derived) : derived;
+  }, [prestaOptionGroups, prestaOptionValues]);
   const syncGroupToPresta = useCallback(async (row) => {
     const targetRow = row || null;
     const primary = resolvePrimaryProductFromRow(targetRow);
@@ -11515,7 +12108,7 @@ function ProductsModule({
         row: targetRow,
         primary: defaultParent,
         variants,
-        attributeGroupName: deriveVariantGroupName(baseName),
+        attributeGroupName: resolveInitialAttributeGroupName(baseName, variants),
         mode: "merge",
         parentRef,
         duplicatesToDelete,
@@ -11526,7 +12119,9 @@ function ProductsModule({
       setRowSyncState({ loadingId: 0, error: "", success: "Toutes les déclinaisons sont déjà liées à PrestaShop." });
       return;
     }
-    const canCreateAsSingleParent = candidates.length > 1 && alreadySynced.length === 0;
+    // Plusieurs références dans le groupe : toujours passer par la fenêtre de déclinaisons
+    // (elle retrouve la fiche PrestaShop existante), jamais par une création de produits simples.
+    const canCreateAsSingleParent = candidates.length > 1;
     if (canCreateAsSingleParent) {
       const baseName = String(targetRow?.name || primary?.name || "").trim();
       const variants = buildVariantsFromCandidates(baseName);
@@ -11535,7 +12130,7 @@ function ProductsModule({
         return;
       }
       setGroupSyncSendState({ loading: false, error: "", success: "" });
-      setGroupSyncModal({ open: true, row: targetRow, primary, variants, attributeGroupName: deriveVariantGroupName(baseName), mode: "create", parentRef: "", duplicatesToDelete: [] });
+      setGroupSyncModal({ open: true, row: targetRow, primary, variants, attributeGroupName: resolveInitialAttributeGroupName(baseName, variants), mode: "create", parentRef: "", duplicatesToDelete: [] });
       return;
     }
     const ok = window.confirm(`Synchroniser ${unsynced.length} déclinaison(s) vers PrestaShop pour "${label}" ?`);
@@ -11578,7 +12173,49 @@ function ProductsModule({
         success: "",
       });
     }
-  }, [getRowChildProducts, onRefreshData, resolvePrimaryProductFromRow]);
+  }, [getRowChildProducts, onRefreshData, resolvePrimaryProductFromRow, resolveInitialAttributeGroupName]);
+
+  const openDeclinationLinkFromSelection = useCallback(() => {
+    const rows = Array.isArray(selectedPhotoshopRows) ? selectedPhotoshopRows : [];
+    const seen = new Set();
+    const products = rows
+      .flatMap((row) => getRowChildProducts(row))
+      .filter((item) => {
+        const id = toNum(item?.id || 0);
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    if (products.length < 2) {
+      setRowSyncState({ loadingId: 0, error: "Sélectionnez au moins 2 articles pour lier des déclinaisons.", success: "" });
+      return;
+    }
+    // Nom parent = mots communs en tête des désignations (POUF CORDE PP BLEU / NOIR -> POUF CORDE PP).
+    const wordLists = products.map((item) => String(item?.name || "").trim().split(/\s+/).filter(Boolean));
+    const common = [];
+    for (let i = 0; i < wordLists[0].length; i += 1) {
+      const w = wordLists[0][i];
+      if (!wordLists.every((words) => String(words[i] || "").toUpperCase() === w.toUpperCase())) break;
+      common.push(w);
+    }
+    const baseName = common.join(" ") || deriveVariantBaseDisplay(products[0]?.name || "");
+    const groupId = `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    setManualDeclinationGroups((prev) => {
+      const next = new Map(prev);
+      products.forEach((item) => next.set(toNum(item?.id || 0), groupId));
+      return next;
+    });
+    setRowSyncState({ loadingId: 0, error: "", success: "" });
+    const primary = products.find((item) => !!item?.presta) || products[0];
+    syncGroupToPresta({
+      ...primary,
+      primaryProductId: toNum(primary?.id || 0),
+      name: baseName,
+      children: products.map((product) => ({ product })),
+    });
+  }, [getRowChildProducts, selectedPhotoshopRows, syncGroupToPresta]);
+
+  syncGroupToPrestaRef.current = syncGroupToPresta;
 
   const updateGroupSyncRef = useCallback((ref, nextRef) => {
     setGroupSyncModal(prev => ({
@@ -11647,6 +12284,8 @@ function ProductsModule({
       payload.product.strictExisting = false;
       payload.product.publish = false;
       payload.product.reuseExistingByRef = true;
+      const targetPrestaId = mode === "create" ? toNum(groupSyncMatch.targetId || 0) : 0;
+      if (targetPrestaId > 0) payload.product.targetPrestaId = targetPrestaId;
       const r = await fetch(`${API_BASE}/prestashop/sync-product`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -11656,8 +12295,22 @@ function ProductsModule({
       if (!r.ok || !j?.ok) throw new Error(j?.message || "Synchronisation parent+décinaisons échouée.");
       const combos = j?.combinations || {};
       const skippedCount = Number(combos.skipped || 0);
-      const createdCount = Number(combos.created || finalVariants.length);
-      let successMsg = skippedCount > 0
+      const createdCount = Number(combos.created || 0);
+      const comboRowsAll = Array.isArray(combos.rows) ? combos.rows : [];
+      const failedRows = comboRowsAll.filter(row2 => !row2?.ok);
+      if (createdCount + skippedCount === 0 || combos.error) {
+        // Aucune déclinaison créée : la fiche resterait un produit simple, on le signale au lieu d'annoncer un succès.
+        const reason = String(combos.error || failedRows[0]?.error || "aucune déclinaison créée").trim();
+        throw new Error(`La fiche PrestaShop #${j?.prestaId || "?"} n'a reçu aucune déclinaison (${reason}) : c'est pour l'instant un produit simple.`);
+      }
+      if (failedRows.length > 0) {
+        setGroupSyncSendState({ loading: false, error: `${failedRows.length} déclinaison(s) en échec : ${failedRows.map(r2 => `${r2.ref} (${r2.error || "échec"})`).slice(0, 3).join(", ")}`, success: "" });
+        if (typeof onRefreshData === "function") await onRefreshData();
+        return;
+      }
+      let successMsg = j?.reusedExistingProduct && targetPrestaId > 0
+        ? `${createdCount} déclinaison(s) ajoutée(s) à la fiche PrestaShop #${targetPrestaId}${skippedCount > 0 ? `, ${skippedCount} déjà existante(s) ignorée(s)` : ""}.`
+        : skippedCount > 0
         ? `${createdCount} déclinaison(s) créée(s) pour "${label}", ${skippedCount} déjà existante(s) ignorée(s).`
         : `Parent + déclinaisons créés pour "${label}" (non publié).`;
 
@@ -11699,7 +12352,40 @@ function ProductsModule({
     } catch (error) {
       setGroupSyncSendState({ loading: false, error: String(error?.message || "Synchronisation groupée impossible."), success: "" });
     }
-  }, [groupSyncModal, groupSyncSendState.loading, onRefreshData]);
+  }, [groupSyncModal, groupSyncSendState.loading, groupSyncMatch.targetId, onRefreshData]);
+
+  // Avant de lier : cherche la fiche PrestaShop qui existe déjà pour ce groupe (réf. de déclinaison,
+  // réf. produit ou nom) pour y ajouter les déclinaisons au lieu de créer un doublon.
+  const searchGroupSyncMatches = useCallback(async (query, refs = [], autoSelect = false) => {
+    setGroupSyncMatch(prev => ({ ...prev, loading: true, error: "", query }));
+    try {
+      const params = new URLSearchParams();
+      if (String(query || "").trim()) params.set("q", String(query).trim());
+      if (refs.length) params.set("refs", refs.join(","));
+      const r = await fetch(`${API_BASE}/prestashop/find-matches?${params.toString()}`);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.ok) throw new Error(j?.message || "Recherche PrestaShop impossible.");
+      const rows = Array.isArray(j.rows) ? j.rows : [];
+      setGroupSyncMatch(prev => {
+        const strong = rows.find(row => (row.matchedBy || []).some(m => m === "combination" || m === "reference"));
+        const keep = rows.some(row => row.id === prev.targetId) ? prev.targetId : 0;
+        return { ...prev, loading: false, rows, searched: true, targetId: autoSelect ? (strong ? strong.id : 0) : keep };
+      });
+    } catch (error) {
+      setGroupSyncMatch(prev => ({ ...prev, loading: false, searched: true, error: String(error?.message || "Recherche PrestaShop impossible.") }));
+    }
+  }, []);
+  useEffect(() => {
+    if (!groupSyncModal.open || groupSyncModal.mode !== "create") {
+      setGroupSyncMatch({ loading: false, error: "", rows: [], query: "", targetId: 0, searched: false });
+      return;
+    }
+    const query = mojibakeFix(String(groupSyncModal.row?.name || groupSyncModal.primary?.name || "")).trim();
+    const refs = groupSyncModal.variants.map(v => String(v.refOverride || v.ref || "").trim()).filter(Boolean);
+    searchGroupSyncMatches(query, refs, true);
+    // Recherche lancée à l'ouverture seulement ; modifier une ligne ne relance pas la requête.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupSyncModal.open, groupSyncModal.mode, groupSyncModal.row]);
 
   // Pilote: fiche unique Taille × Couleur. La taille vient du regroupement manuel
   // de déclinaisons (références Sage distinctes); la couleur est une déclinaison
@@ -12514,9 +13200,51 @@ function ProductsModule({
     });
   }, []);
 
+  const catalogPriceRowsById = useMemo(() => {
+    const result = new Map();
+    groupedFiltered.forEach(parent => {
+      const rows = getRowChildProducts(parent).flatMap(p => getPriceMismatchRows(p).map(row => ({
+        ...row, productName: p.name, hasPresta: !!p.presta, hasVariants: !!p.hasVariants,
+        onlinePublished: getOnlinePublishedValue(p),
+      })));
+      result.set(Number(parent.id), [...new Map(rows.map(row => [buildMismatchRowKey(row), row])).values()]);
+    });
+    return result;
+  }, [groupedFiltered, getRowChildProducts, getOnlinePublishedValue, buildMismatchRowKey]);
+  const catalogPriceRows = [...new Map([...catalogPriceRowsById.values()].flat().map(row => [buildMismatchRowKey(row), row])).values()];
+  const selectedCatalogPriceRows = [...new Map(selectedPhotoshopRows.flatMap(parent => catalogPriceRowsById.get(Number(parent.id)) || []).map(row => [buildMismatchRowKey(row), row])).values()];
+  const groupSyncAttributeOptions = useMemo(() => (
+    (prestaOptionGroups || [])
+      .filter(g => toNum(g?.id || 0) > 0 && String(g?.name || "").trim())
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), "fr"))
+  ), [prestaOptionGroups]);
+  const groupSyncExistingGroup = useMemo(() => {
+    const key = attributeKey(groupSyncModal.attributeGroupName || "");
+    return key ? groupSyncAttributeOptions.find(g => attributeKey(g.name) === key) || null : null;
+  }, [groupSyncAttributeOptions, groupSyncModal.attributeGroupName]);
+  const groupSyncExistingValues = useMemo(() => {
+    const gid = toNum(groupSyncExistingGroup?.id || 0);
+    if (!gid) return [];
+    return (prestaOptionValues || [])
+      .filter(v => toNum(v?.idAttributeGroup || 0) === gid && String(v?.name || "").trim())
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), "fr", { numeric: true }));
+  }, [groupSyncExistingGroup, prestaOptionValues]);
+  const groupSyncExistingValueByKey = useMemo(() => {
+    const map = new Map();
+    groupSyncExistingValues.forEach(v => {
+      const key = attributeKey(v.name);
+      if (key && !map.has(key)) map.set(key, v);
+    });
+    return map;
+  }, [groupSyncExistingValues]);
+
   const catalogueBetaProps = {
+    analyticsProducts: filtered, unitCost: resolveUnitCostHt, sellPriceHt: resolveSellPriceHt,
+    catalogPriceRowsById, catalogPriceRows, selectedCatalogPriceRows, priceFixState,
+    syncSelectedPrices: () => applyPriceCorrection(selectedCatalogPriceRows, "sélection du catalogue"),
+    syncAllPrices: () => applyPriceCorrection(catalogPriceRows, "toute la liste filtrée, toutes les pages"),
     groupedFiltered, visibleRows,
-    search, setSearch,
+    search, setSearch: changeCatalogSearch,
     sort, setSort,
     filter, setFilter,
     cat, setCat,
@@ -12528,10 +13256,41 @@ function ProductsModule({
     page, setPage, PAGE_SIZE, totalPages, pageSafe,
     visibleStockValue,
     photoshopSelection, setPhotoshopSelection, selectedPhotoshopRows, togglePhotoshopRowSelection,
-    onOpenProduct: (p) => setModal(p),
+    renderProductPanel: (p, helpers = {}) => (
+      <ProductModal
+        product={p}
+        docked
+        onClose={() => {}}
+        promoMeta={getActivePromotionMeta(p)}
+        copyPromptTemplate={copyPromptTemplate}
+        onRefreshData={onRefreshData}
+        prestaCategories={prestaCategories}
+        prestaOptionGroups={prestaOptionGroups}
+        prestaOptionValues={prestaOptionValues}
+        prestaTaxRuleGroups={prestaTaxRuleGroups}
+        prestaFeatureGroups={prestaFeatureGroups}
+        prestaFeatureValues={prestaFeatureValues}
+        onToggleRuptureExclusion={(row, nextChecked) => {
+          if (typeof onToggleRuptureExclusion === "function") {
+            onToggleRuptureExclusion(row, nextChecked);
+          }
+        }}
+        onOpenProduct={(id) => {
+          if (typeof helpers.onOpenProduct === "function") helpers.onOpenProduct(id);
+        }}
+        webDesktopMode
+      />
+    ),
     syncSelectedRowsToPresta, catalogBulkSyncState,
+    openDeclinationLinkFromSelection, declinationLinkState: rowSyncState,
+    syncRowToPresta: syncGroupToPresta,
+    openProductSheet: (p) => {
+      const id = toNum(p?.primaryProductId || p?.id || 0);
+      const found = PRODUCTS.find((item) => toNum(item?.id || 0) === id) || p;
+      if (found) setModal(found);
+    },
+    updateSelectedRowsPublication, catalogBulkPublishState,
     syncCatalogStocksToPresta, catalogStockSyncState, catalogStockSyncScope,
-    syncRowToPresta, rowSyncState,
     exportCatalogXlsx, catalogExportXlsxBusy, catalogXlsxSelectedCount,
     catalogXlsxTotalColumns: CATALOG_XLSX_EXPORT_COLUMNS.length,
     onRefreshData,
@@ -13407,14 +14166,86 @@ function ProductsModule({
                     ? `${groupSyncModal.variants.length} fiches PrestaShop distinctes seront fusionnées en 1 seul produit à déclinaisons. Ajustez la référence et la valeur de déclinaison de chaque ligne si besoin.`
                     : `${groupSyncModal.variants.length} référence(s) regroupée(s) en 1 produit PrestaShop, comme les déclinaisons PrestaShop. Ajustez la référence et la valeur de déclinaison de chaque ligne si besoin — les déclinaisons déjà existantes sur PrestaShop (même référence ou mêmes valeurs d'attribut) ne seront pas recréées.`}
                 </div>
+                {groupSyncModal.mode === "create" && (
+                  <div style={{display:"grid",gap:8,padding:10,borderRadius:10,border:`1px solid ${T.border}`,background:T.bg}}>
+                    <div style={{fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>Correspondance PrestaShop</div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        searchGroupSyncMatches(groupSyncMatch.query, groupSyncModal.variants.map(v => String(v.refOverride || v.ref || "").trim()).filter(Boolean));
+                      }}
+                      style={{display:"flex",gap:6}}
+                    >
+                      <input
+                        value={groupSyncMatch.query}
+                        onChange={(e) => { const q = e.target.value; setGroupSyncMatch(prev => ({ ...prev, query: q })); }}
+                        placeholder="Nom ou référence du produit sur PrestaShop"
+                        style={{flex:1,height:32,fontSize:12,padding:"0 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontFamily:"inherit"}}
+                      />
+                      <button type="submit" disabled={groupSyncMatch.loading} style={{padding:"0 12px",borderRadius:8,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontSize:11,fontWeight:700,cursor:groupSyncMatch.loading ? "wait" : "pointer"}}>
+                        {groupSyncMatch.loading ? "Recherche…" : "Rechercher"}
+                      </button>
+                    </form>
+                    <div style={{display:"grid",gap:4,maxHeight:180,overflow:"auto"}}>
+                      {groupSyncMatch.rows.map(m => {
+                        const by = m.matchedBy || [];
+                        const why = by.includes("combination")
+                          ? `déclinaison(s) ${m.matchedRefs.join(", ")} déjà sur cette fiche`
+                          : by.includes("reference") ? `référence ${m.matchedRefs.join(", ")}` : "nom proche";
+                        return (
+                          <label key={`match-${m.id}`} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 8px",borderRadius:8,background:groupSyncMatch.targetId === m.id ? "rgba(34,197,94,.10)" : "#fff",border:`1px solid ${groupSyncMatch.targetId === m.id ? T.green : T.border}`,cursor:"pointer",fontSize:11,color:T.ink}}>
+                            <input type="radio" name="groupsync-target" checked={groupSyncMatch.targetId === m.id} onChange={() => setGroupSyncMatch(prev => ({ ...prev, targetId: m.id }))} />
+                            <span style={{flex:1,minWidth:0}}>
+                              <strong>{mojibakeFix(m.name || "Sans nom")}</strong>
+                              <span style={{color:T.ivoryMuted}}> · ID {m.id}{m.reference ? ` · réf. ${m.reference}` : ""} · {m.combinations} déclinaison(s){m.active ? "" : " · inactif"}</span>
+                              <div style={{fontSize:10,color:by.includes("name") && by.length === 1 ? T.ivoryMuted : T.green}}>Trouvé par {why}</div>
+                            </span>
+                          </label>
+                        );
+                      })}
+                      <label style={{display:"flex",alignItems:"center",gap:8,padding:"6px 8px",borderRadius:8,background:"#fff",border:`1px solid ${groupSyncMatch.targetId ? T.border : T.bronze}`,cursor:"pointer",fontSize:11,color:T.ink}}>
+                        <input type="radio" name="groupsync-target" checked={!groupSyncMatch.targetId} onChange={() => setGroupSyncMatch(prev => ({ ...prev, targetId: 0 }))} />
+                        Créer une nouvelle fiche PrestaShop
+                      </label>
+                    </div>
+                    {groupSyncMatch.error && <div style={{fontSize:11,color:T.red}}>{groupSyncMatch.error}</div>}
+                    {groupSyncMatch.searched && !groupSyncMatch.loading && !groupSyncMatch.error && groupSyncMatch.rows.length === 0 && (
+                      <div style={{fontSize:11,color:T.ivoryMuted}}>Aucune fiche correspondante trouvée sur PrestaShop : une nouvelle fiche sera créée.</div>
+                    )}
+                  </div>
+                )}
                 <label style={{display:"grid",gap:6,fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>
-                  Nom de l'attribut (ex: Dimensions, Coloris)
-                  <input
-                    value={groupSyncModal.attributeGroupName || ""}
-                    onChange={(e) => updateGroupSyncAttributeGroupName(e.target.value)}
-                    placeholder="Declinaison"
-                    style={{height:36,fontSize:12,padding:"0 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontFamily:"inherit"}}
-                  />
+                  Attribut PrestaShop (ex: Dimensions, Coloris)
+                  {groupSyncAttributeOptions.length > 0 && (
+                    <select
+                      value={groupSyncExistingGroup ? String(groupSyncExistingGroup.id) : "__new__"}
+                      onChange={(e) => {
+                        const picked = groupSyncAttributeOptions.find(g => String(g.id) === e.target.value);
+                        updateGroupSyncAttributeGroupName(picked ? picked.name : "");
+                      }}
+                      style={{height:36,fontSize:12,padding:"0 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontFamily:"inherit",textTransform:"none",letterSpacing:0,fontWeight:600}}
+                    >
+                      {groupSyncAttributeOptions.map(g => (
+                        <option key={`attr-group-${g.id}`} value={String(g.id)}>{g.name} (ID {g.id})</option>
+                      ))}
+                      <option value="__new__">+ Nouvel attribut (n'existe pas sur PrestaShop)</option>
+                    </select>
+                  )}
+                  {!groupSyncExistingGroup && (
+                    <input
+                      value={groupSyncModal.attributeGroupName || ""}
+                      onChange={(e) => updateGroupSyncAttributeGroupName(e.target.value)}
+                      placeholder="Nom du nouvel attribut"
+                      style={{height:36,fontSize:12,padding:"0 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontFamily:"inherit",textTransform:"none",letterSpacing:0,fontWeight:600}}
+                    />
+                  )}
+                  <span style={{fontSize:10,textTransform:"none",letterSpacing:0,fontWeight:600,color:groupSyncExistingGroup ? T.green : "#b45309"}}>
+                    {groupSyncExistingGroup
+                      ? `Attribut existant sur PrestaShop — aucun nouvel attribut ne sera créé.`
+                      : groupSyncAttributeOptions.length > 0
+                        ? `« ${String(groupSyncModal.attributeGroupName || "").trim() || "—"} » n'existe pas sur PrestaShop : il sera créé.`
+                        : "Attributs PrestaShop non chargés : le nom sera recherché sur PrestaShop et créé seulement s'il est introuvable."}
+                  </span>
                 </label>
                 {groupSyncModal.mode === "merge" && (
                   <label style={{display:"grid",gap:6,fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>
@@ -13440,12 +14271,45 @@ function ProductsModule({
                         <span style={{fontSize:10,fontWeight:700,color:T.ink,minWidth:130}} title={v.name}>
                           {money(v.priceHt)} HT · {v.stock} u.
                         </span>
-                        <input
-                          value={v.labelOverride ?? v.label ?? ""}
-                          onChange={(e) => updateGroupSyncLabel(v.ref, e.target.value)}
-                          placeholder="Valeur de déclinaison"
-                          style={{flex:1,fontSize:10,padding:"4px 6px",borderRadius:6,border:`1px solid ${T.border}`,background:"#fff",color:T.ink}}
-                        />
+                        {(() => {
+                          const currentLabel = v.labelOverride ?? v.label ?? "";
+                          const matchedValue = groupSyncExistingValueByKey.get(attributeKey(currentLabel)) || null;
+                          return (
+                            <div style={{flex:1,display:"flex",gap:6,minWidth:0}}>
+                              {groupSyncExistingValues.length > 0 && (
+                                <select
+                                  value={matchedValue ? String(matchedValue.id) : "__new__"}
+                                  onChange={(e) => {
+                                    const picked = groupSyncExistingValues.find(val => String(val.id) === e.target.value);
+                                    updateGroupSyncLabel(v.ref, picked ? picked.name : "");
+                                  }}
+                                  style={{flex:1,minWidth:0,fontSize:10,padding:"4px 6px",borderRadius:6,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontFamily:"inherit"}}
+                                >
+                                  {groupSyncExistingValues.map(val => (
+                                    <option key={`attr-val-${v.ref}-${val.id}`} value={String(val.id)}>{val.name}</option>
+                                  ))}
+                                  <option value="__new__">+ Nouvelle valeur</option>
+                                </select>
+                              )}
+                              {!matchedValue && (
+                                <input
+                                  value={currentLabel}
+                                  onChange={(e) => updateGroupSyncLabel(v.ref, e.target.value)}
+                                  placeholder={groupSyncExistingValues.length > 0 ? "Nouvelle valeur" : "Valeur de déclinaison"}
+                                  style={{flex:1,minWidth:0,fontSize:10,padding:"4px 6px",borderRadius:6,border:`1px solid ${T.border}`,background:"#fff",color:T.ink}}
+                                />
+                              )}
+                            </div>
+                          );
+                        })()}
+                        {groupSyncExistingGroup && (() => {
+                          const exists = groupSyncExistingValueByKey.has(attributeKey(v.labelOverride ?? v.label ?? ""));
+                          return (
+                            <span title={exists ? "Valeur déjà présente dans l'attribut PrestaShop" : "Valeur absente de l'attribut PrestaShop : elle sera ajoutée"} style={{fontSize:9,fontWeight:800,padding:"2px 6px",borderRadius:999,whiteSpace:"nowrap",color:exists ? T.green : "#b45309",background:exists ? "rgba(34,197,94,.12)" : "rgba(245,158,11,.12)"}}>
+                              {exists ? "existante" : "nouvelle"}
+                            </span>
+                          );
+                        })()}
                         {isParentRow ? (
                           <span style={{flex:1,fontSize:10,fontFamily:"'DM Mono',monospace",padding:"4px 6px",color:T.ivoryMuted,fontStyle:"italic"}}>
                             Produit conservé — ID {v.prestaId}
@@ -13505,7 +14369,9 @@ function ProductsModule({
               >
                 {groupSyncSendState.loading
                   ? "Traitement..."
-                  : (groupSyncModal.mode === "merge" ? "Fusionner les déclinaisons" : "Créer la fiche PrestaShop")}
+                  : (groupSyncModal.mode === "merge"
+                    ? "Fusionner les déclinaisons"
+                    : (groupSyncMatch.targetId > 0 ? `Ajouter à la fiche PrestaShop #${groupSyncMatch.targetId}` : "Créer la fiche PrestaShop"))}
               </button>
             </div>
           </div>
@@ -13766,7 +14632,7 @@ function ProductsModule({
                 <span style={{position:"absolute",left:16,top:"50%",transform:"translateY(-50%)",color:"#94a3b8",fontSize:11,pointerEvents:"none",fontWeight:800}}>Recherche</span>
                 <input
                   value={search}
-                  onChange={e=>setSearch(e.target.value)}
+                  onChange={e=>changeCatalogSearch(e.target.value)}
                   placeholder="Nom, référence, catégorie, fournisseur…"
                   style={{width:"100%",height:48,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:16,padding:"0 116px 0 84px",color:"#0f172a",fontSize:13,outline:"none",boxSizing:"border-box",fontFamily:"inherit"}}
                 />
@@ -14999,6 +15865,7 @@ const createCatalogXlsxSelectionFromVisibleColumns = (visibleColumns = {}) => ({
 
 function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], onRemoveCustomKpi = () => ({ ok: false }), onProductContextMenu = null, onRefreshData = null }) {
   const [selectedPromoStatIds, setSelectedPromoStatIds] = useState([]);
+  const [selectedPromoPerformance, setSelectedPromoPerformance] = useState({ loading: false, error: "", rows: [] });
   const [promoExportState, setPromoExportState] = useState({ loading: false, error: "" });
   const [promoDetailsExportState, setPromoDetailsExportState] = useState({ loading: false, error: "" });
   const [promoSyncState, setPromoSyncState] = useState({ loading: false, error: "", success: "", promoId: 0, summary: null, action: "", logUrl: "", logId: "" });
@@ -15021,6 +15888,8 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
   const [promoCreationModalOpen, setPromoCreationModalOpen] = useState(false);
   const [promoDraftExpandedIds, setPromoDraftExpandedIds] = useState(() => new Set());
   const [activePromoRefsMap, setActivePromoRefsMap] = useState({});
+  const [promoConflictResolveState, setPromoConflictResolveState] = useState({ loading: false, error: "", success: "" });
+  const [promoConflictReportRows, setPromoConflictReportRows] = useState([]);
   const moneyXpf = v => `${Number(v || 0).toLocaleString("fr-FR")} XPF`;
   const promoUi = {
     page: "#f8fafc",
@@ -15429,6 +16298,81 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
     };
   };
   useEffect(() => {
+    const ids = [...new Set((selectedPromoStatIds || []).map((id) => toNum(id)).filter(Boolean))];
+    if (!ids.length) {
+      setSelectedPromoPerformance({ loading: false, error: "", rows: [] });
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    (async () => {
+      setSelectedPromoPerformance((prev) => ({ ...prev, loading: true, error: "" }));
+      const loadSelectedPromotion = async (promoId) => {
+        const sourcePromo = promoRows.find((p) => toNum(p?.id || 0) === promoId) || {};
+        try {
+          const r = await fetch(`${API_BASE}/sage/promotion-details?promoId=${promoId}`, { signal: controller.signal });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j?.ok) throw new Error(j?.message || `Erreur HTTP ${r.status}`);
+          const detailRows = Array.isArray(j?.rows) ? j.rows : [];
+          const meta = { ...sourcePromo, ...(j?.meta || {}) };
+          const score = computePromoScores(detailRows, toNum(meta?.remise || sourcePromo?.remise || 0));
+          const stock = detailRows.reduce((sum, row) => {
+            const ref = String(row?.ref || "").trim().toUpperCase();
+            return sum + Math.max(0, toNum(productStockByRef.get(ref) || 0));
+          }, 0);
+          return {
+            id: promoId,
+            meta,
+            periods: j?.periods || null,
+            detailRows,
+            stock,
+            score,
+            error: "",
+          };
+        } catch (error) {
+          if (error?.name === "AbortError") return null;
+          return { id: promoId, meta: sourcePromo, periods: null, detailRows: [], stock: 0, score: computePromoScores([], 0), error: error?.message || "Détail indisponible." };
+        }
+      };
+      const results = [];
+      for (let index = 0; index < ids.length; index += 6) {
+        const batch = await Promise.all(ids.slice(index, index + 6).map(loadSelectedPromotion));
+        results.push(...batch);
+        if (cancelled) return;
+      }
+      if (cancelled) return;
+      const rows = results.filter(Boolean);
+      const failed = rows.filter((row) => row.error);
+      setSelectedPromoPerformance({
+        loading: false,
+        error: failed.length ? `${failed.length} promotion(s) n'ont pas pu être chargée(s).` : "",
+        rows,
+      });
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selectedPromoStatIds, promoRows]);
+  const selectedPromoPerformanceTotals = useMemo(() => {
+    const rows = Array.isArray(selectedPromoPerformance?.rows) ? selectedPromoPerformance.rows.filter((row) => !row?.error) : [];
+    const totals = rows.reduce((acc, row) => {
+      acc.promotions += 1;
+      acc.articles += Array.isArray(row?.detailRows) ? row.detailRows.length : 0;
+      acc.before += toNum(row?.score?.before || 0);
+      acc.during += toNum(row?.score?.during || 0);
+      acc.delta += toNum(row?.score?.delta || 0);
+      acc.impactCa += toNum(row?.score?.impactCa || 0);
+      acc.impactMarge += toNum(row?.score?.impactMarge || 0);
+      acc.promoCost += toNum(row?.score?.promoCost || 0);
+      acc.stock += toNum(row?.stock || 0);
+      return acc;
+    }, { promotions: 0, articles: 0, before: 0, during: 0, delta: 0, impactCa: 0, impactMarge: 0, promoCost: 0, stock: 0 });
+    totals.deltaPct = totals.before > 0 ? (totals.delta / totals.before) * 100 : null;
+    totals.roi = totals.promoCost > 0 ? totals.impactMarge / totals.promoCost : null;
+    return totals;
+  }, [selectedPromoPerformance]);
+  useEffect(() => {
     if (!promoRows.length) return setStatsPromoId(null);
     const currentExists = promoRows.some(p => toNum(p.id) === toNum(statsPromoId));
     if (statsPromoId && currentExists) return;
@@ -15758,7 +16702,10 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
     }
   };
   const exportSelectedPromoStatsXlsx = async () => {
-    const ids = (selectedPromoStatIds || []).map(id => toNum(id)).filter(Boolean);
+    // Snapshot the checked selection at click time. The highlighted/open row is
+    // deliberately not used as an export criterion.
+    const checkedIdSet = new Set((selectedPromoStatIds || []).map(id => toNum(id)).filter(Boolean));
+    const ids = (promoRows || []).map((promo) => toNum(promo?.id || 0)).filter((id) => checkedIdSet.has(id));
     if (!ids.length) return;
     setPromoExportState({ loading: true, error: "" });
     try {
@@ -15768,7 +16715,9 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
         return Number.isFinite(n) ? n : "";
       };
       const rows = [];
+      const summaryRows = [];
       const errors = [];
+      const selectionTotals = { promotions: 0, articles: 0, before: 0, during: 0, impactCa: 0, impactMarge: 0, promoCost: 0, stock: 0 };
       for (const promoId of ids) {
         try {
           const r = await fetch(`${API_BASE}/sage/promotion-details?promoId=${promoId}&nocache=1`);
@@ -15778,7 +16727,41 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
           const promoTitle = mojibakeFix(meta?.intitule || `Promo #${promoId}`);
           const promoPeriod = `${formatDateFr(meta?.dateDebut)} → ${formatDateFr(meta?.dateFin)}`;
           const promoRemise = promoRemiseById.get(promoId);
-          (Array.isArray(j?.rows) ? j.rows : []).forEach(row => {
+          const detailRows = Array.isArray(j?.rows) ? j.rows : [];
+          const promoScore = computePromoScores(detailRows, toNum(promoRemise ?? meta?.remise ?? 0));
+          const promoStock = detailRows.reduce((sum, row) => {
+            const ref = String(row?.ref || "").trim().toUpperCase();
+            return sum + Math.max(0, toNum(productStockByRef.get(ref) || 0));
+          }, 0);
+          selectionTotals.promotions += 1;
+          selectionTotals.articles += detailRows.length;
+          selectionTotals.before += toNum(promoScore.before || 0);
+          selectionTotals.during += toNum(promoScore.during || 0);
+          selectionTotals.impactCa += toNum(promoScore.impactCa || 0);
+          selectionTotals.impactMarge += toNum(promoScore.impactMarge || 0);
+          selectionTotals.promoCost += toNum(promoScore.promoCost || 0);
+          selectionTotals.stock += promoStock;
+          summaryRows.push([
+            promoTitle,
+            promoId,
+            promoPeriod,
+            promoRemise !== undefined ? numOrBlank(promoRemise) : numOrBlank(meta?.remise),
+            detailRows.length,
+            promoScore.before,
+            promoScore.during,
+            promoScore.delta,
+            promoScore.deltaPct === null ? "" : promoScore.deltaPct / 100,
+            promoScore.caBefore,
+            promoScore.caDuring,
+            promoScore.impactCa,
+            promoScore.margeBefore,
+            promoScore.margeDuring,
+            promoScore.impactMarge,
+            promoScore.promoCost,
+            promoScore.roi === null ? "" : promoScore.roi,
+            promoStock,
+          ]);
+          detailRows.forEach(row => {
             const ref = String(row?.ref || "").trim().toUpperCase();
             const designation = mojibakeFix(row?.designation || productNameByRef.get(ref) || "—");
             const qtyBefore = toNum(row?.qtyBefore || 0);
@@ -15830,21 +16813,55 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
           errors.push(`Promo ${promoId}: ${e?.message || "Erreur export"}`);
         }
       }
-      if (!rows.length) {
+      if (!summaryRows.length) {
         setPromoExportState({ loading: false, error: errors[0] || "Aucune donnée à exporter." });
         return;
       }
       const suffix = formatDateTimeFr(new Date()).replace(/[^\d]+/g, "_").replace(/^_+|_+$/g, "");
       const headers = ["Promotion", "Promo ID", "Période", "Remise %", "Réf", "Produit", "Ventes avant", "Ventes pendant", "Impact", "Stock Sage", "CMUP", "Prix TTC actuel", "Proposition 2e démarque", "Prix TTC simulé (2e démarque)"];
+      const summaryHeaders = ["Promotion", "Promo ID", "Période", "Remise %", "Articles", "Ventes avant", "Ventes pendant", "Impact volume", "Évolution %", "CA avant estimé", "CA pendant estimé", "Impact CA estimé", "Marge avant estimée", "Marge pendant estimée", "Impact marge estimé", "Coût remise estimé", "ROI", "Stock Sage"];
       const wb = XLSX.utils.book_new();
+      const totalDelta = selectionTotals.during - selectionTotals.before;
+      const totalEvolution = selectionTotals.before > 0 ? totalDelta / selectionTotals.before : "";
+      const totalRoi = selectionTotals.promoCost > 0 ? selectionTotals.impactMarge / selectionTotals.promoCost : "";
+      const overviewRows = [
+        ["KPI", "Valeur"],
+        ["Promotions cochées", selectionTotals.promotions],
+        ["Articles concernés", selectionTotals.articles],
+        ["Ventes avant", selectionTotals.before],
+        ["Ventes pendant", selectionTotals.during],
+        ["Impact volume", totalDelta],
+        ["Évolution", totalEvolution],
+        ["Impact CA estimé", selectionTotals.impactCa],
+        ["Impact marge estimé", selectionTotals.impactMarge],
+        ["Coût remise estimé", selectionTotals.promoCost],
+        ["ROI estimé", totalRoi],
+        ["Stock Sage", selectionTotals.stock],
+        ["Promotions en erreur", errors.length],
+      ];
+      const overviewWs = XLSX.utils.aoa_to_sheet(overviewRows);
+      overviewWs["!cols"] = [{ wch: 28 }, { wch: 20 }];
+      if (overviewWs["B7"]) overviewWs["B7"].z = "0.0%";
+      if (overviewWs["B11"]) overviewWs["B11"].z = "0.00x";
+      XLSX.utils.book_append_sheet(wb, overviewWs, "Vue globale sélection");
+      const summaryWs = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
+      if (summaryRows.length > 0) {
+        summaryWs["!cols"] = summaryHeaders.map((header, index) => ({ wch: index === 0 ? 34 : Math.max(12, String(header).length + 2) }));
+        summaryRows.forEach((_, index) => {
+          const rowNumber = index + 2;
+          if (summaryWs[`I${rowNumber}`]) summaryWs[`I${rowNumber}`].z = "0.0%";
+          if (summaryWs[`Q${rowNumber}`]) summaryWs[`Q${rowNumber}`].z = "0.00x";
+        });
+      }
+      XLSX.utils.book_append_sheet(wb, summaryWs, "Synthèse performances");
       const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-      XLSX.utils.book_append_sheet(wb, ws, "Stats promotions");
+      XLSX.utils.book_append_sheet(wb, ws, "Détail articles");
       const wbout = XLSX.write(wb, { bookType: "xlsx", type: "array" });
       const blob = new Blob([wbout], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `stats_promotions_${suffix || "export"}.xlsx`;
+      a.download = `performances_selection_${selectionTotals.promotions}_promotions_${suffix || "export"}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -16161,8 +17178,10 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
     setManualPromoSelectedProducts([]);
     setManualPromoState({ error: "", success: `Brouillon ajouté: ${intitule} (${refs.length} ref(s)).` });
   };
-  const createPromoDraftBatch = async () => {
-    const selected = (promoDrafts || []).filter((row) => row?.selected !== false);
+  const createPromoDraftBatch = async (overrideDrafts = null) => {
+    const selected = Array.isArray(overrideDrafts)
+      ? overrideDrafts
+      : (promoDrafts || []).filter((row) => row?.selected !== false);
     if (!selected.length) {
       setPromoBatchState({ loading: false, error: "Aucun brouillon sélectionné.", success: "", summary: null, results: [] });
       return;
@@ -16243,6 +17262,207 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
       }
     } catch (e) {
       setPromoBatchState({ loading: false, error: e?.message || "Création batch impossible.", success: "", summary: null, results: [] });
+    }
+  };
+  const buildPromoConflictReportRows = (drafts = []) => {
+    const rows = [];
+    (drafts || []).forEach((draft) => {
+      const conflicts = Array.isArray(draft?.conflicts) ? draft.conflicts : [];
+      conflicts.forEach((c) => {
+        const ref = String(c?.ref || "").trim();
+        if (!ref) return;
+        const designation = mojibakeFix(String(productNameByRef.get(ref) || ref));
+        const oldPromos = Array.isArray(c?.promos) && c.promos.length ? c.promos : [null];
+        oldPromos.forEach((old) => {
+          rows.push({
+            ref,
+            designation,
+            oldPromoId: toNum(old?.promoId || 0),
+            oldIntitule: old ? mojibakeFix(String(old?.intitule || "")) : "",
+            oldRemise: old ? toNum(old?.remise || 0) : "",
+            oldDateDebut: old?.dateDebut || "",
+            oldDateFin: old?.dateFin || "",
+            newIntitule: mojibakeFix(String(draft?.intitule || "")),
+            newRemise: toNum(draft?.remisePct || 0),
+            newDateDebut: draft?.dateDebut || "",
+            newDateFin: draft?.dateFin || "",
+          });
+        });
+      });
+    });
+    return rows;
+  };
+  const exportPromoConflictReportXlsx = (rows = []) => {
+    if (!rows.length) return;
+    const headers = [
+      "Réf", "Produit",
+      "Ancienne promo", "Ancienne remise %", "Ancien début", "Ancienne fin",
+      "Nouvelle promo", "Nouvelle remise %", "Nouveau début", "Nouvelle fin",
+    ];
+    const aoa = rows.map((r) => [
+      r.ref,
+      r.designation,
+      r.oldIntitule || (r.oldPromoId ? `Promo #${r.oldPromoId}` : "—"),
+      r.oldRemise === "" ? "" : r.oldRemise,
+      r.oldDateDebut ? formatDateFr(r.oldDateDebut) : "",
+      r.oldDateFin ? formatDateFr(r.oldDateFin) : "",
+      r.newIntitule,
+      r.newRemise,
+      r.newDateDebut ? formatDateFr(r.newDateDebut) : "",
+      r.newDateFin ? formatDateFr(r.newDateFin) : "",
+    ]);
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...aoa]);
+    ws["!cols"] = headers.map((h, i) => ({ wch: i === 1 || i === 2 || i === 6 ? 32 : Math.max(12, h.length + 2) }));
+    XLSX.utils.book_append_sheet(wb, ws, "Ancienne vs nouvelle promo");
+    const wbout = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+    const blob = new Blob([wbout], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const suffix = formatDateTimeFr(new Date()).replace(/[^\d]+/g, "_").replace(/^_+|_+$/g, "");
+    a.download = `rapport_demarque_ancienne_nouvelle_promo_${suffix || "export"}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+  const resolvePromoDraftConflicts = async () => {
+    const selectedAll = (promoDrafts || []).filter((row) => row?.selected !== false);
+    // Une promo Sage tronque TF_Intitule à 35 caractères: un brouillon dont l'intitulé,
+    // la remise et les dates correspondent déjà exactement à une promo existante n'est pas
+    // un conflit "ancienne démarque" à résoudre — c'est le même brouillon déjà créé lors
+    // d'un run précédent. Le traiter comme un conflit casserait la promo existante (retrait
+    // de ses refs) puis échouerait à la recréer (TF_Intitule est unique dans Sage).
+    const normIntitule35 = (s) => String(s || "").trim().toUpperCase().slice(0, 35);
+    const findDuplicatePromo = (draft) => {
+      const key35 = normIntitule35(draft?.intitule);
+      const remise = sanitizePromoRemise(draft?.remisePct || 0);
+      const d1 = parsePromoDateYmd(draft?.dateDebut || "");
+      const d2 = parsePromoDateYmd(draft?.dateFin || "");
+      if (!key35 || !d1 || !d2) return null;
+      return (promoRows || []).find((p) => (
+        normIntitule35(p?.intitule) === key35
+        && toNum(p?.remise || 0) === remise
+        && parsePromoDateYmd(p?.dateDebut || "") === d1
+        && parsePromoDateYmd(p?.dateFin || "") === d2
+      )) || null;
+    };
+    const duplicates = [];
+    const selected = [];
+    selectedAll.forEach((row) => {
+      const dup = findDuplicatePromo(row);
+      if (dup) duplicates.push({ draft: row, promo: dup });
+      else selected.push(row);
+    });
+
+    const reportRows = buildPromoConflictReportRows(selected);
+    if (!reportRows.length) {
+      setPromoConflictResolveState({
+        loading: false,
+        error: duplicates.length ? "" : "Aucun conflit actif à résoudre.",
+        success: duplicates.length
+          ? `${duplicates.length} brouillon(s) déjà créé(s) dans Sage (promo identique existante: ${duplicates.map((d) => `#${d.promo?.id}`).join(", ")}) — aucune action nécessaire.`
+          : "",
+      });
+      return;
+    }
+    const itemsByOldPromo = new Map();
+    reportRows.forEach((r) => {
+      if (!r.oldPromoId || !r.ref) return;
+      const set = itemsByOldPromo.get(r.oldPromoId) || new Set();
+      set.add(r.ref);
+      itemsByOldPromo.set(r.oldPromoId, set);
+    });
+    const items = [...itemsByOldPromo.entries()].map(([promoId, refSet]) => ({ promoId, refs: [...refSet] }));
+    if (!items.length) {
+      setPromoConflictResolveState({ loading: false, error: "Aucune ancienne promotion identifiée pour ces conflits.", success: "" });
+      return;
+    }
+    const totalRefs = items.reduce((s, it) => s + it.refs.length, 0);
+    const confirmMsg = `Retirer ${totalRefs} référence(s) de ${items.length} ancienne(s) promotion(s) Sage (+ suppression des prix spécifiques PrestaShop correspondants pour éviter tout chevauchement), puis créer directement les nouvelles promos du brouillon (+ synchro PrestaShop) ?\n\nCette action modifie les promotions existantes dans Sage et PrestaShop (retrait de lignes articles et de prix spécifiques, non réversible automatiquement).`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setPromoConflictReportRows([]);
+    setPromoConflictResolveState({ loading: true, error: "", success: "" });
+    try {
+      const r = await fetch(`${API_BASE}/sage/promotions/remove-refs-batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j) throw new Error(j?.message || `HTTP ${r.status}`);
+      const results = Array.isArray(j?.results) ? j.results : [];
+      const failed = results.filter((x) => !x?.ok);
+      const removedTotal = results.reduce((s, x) => s + toNum(x?.removed || 0), 0);
+      const prestaDeletedTotal = results.reduce((s, x) => s + toNum(x?.prestaCleanup?.deleted || 0), 0);
+
+      // Refs effectivement retirées: sert à la fois à corriger le cache local des
+      // conflits (sans dépendre d'un refetch async) et à débloquer les brouillons pour
+      // enchaîner tout de suite sur la création, sans attendre un second clic utilisateur.
+      const removedByPromo = new Map(
+        results
+          .filter((x) => x?.ok)
+          .map((x) => [toNum(x?.promoId || 0), new Set((x?.refs || []).map((ref) => normalizePromoRef(ref)))])
+      );
+      setActivePromoRefsMap((prev) => {
+        const next = { ...(prev || {}) };
+        Object.keys(next).forEach((ref) => {
+          next[ref] = (next[ref] || []).filter((p) => {
+            const removedSet = removedByPromo.get(toNum(p?.promoId || 0));
+            return !(removedSet && removedSet.has(ref));
+          });
+        });
+        return next;
+      });
+
+      if (failed.length) {
+        setPromoConflictReportRows(reportRows);
+        setPromoConflictResolveState({
+          loading: false,
+          error: `${failed.length} retrait(s) en échec sur ${results.length}. Exemple: ${failed[0]?.message || ""}. Création des promos non lancée — relancez après vérification.`,
+          success: removedTotal ? `${removedTotal} référence(s) retirée(s) malgré tout (+ ${prestaDeletedTotal} prix spécifique(s) Presta supprimé(s)).` : "",
+        });
+        return;
+      }
+
+      const draftsForCreation = selected.map((d) => ({
+        ...d,
+        conflicts: (Array.isArray(d?.conflicts) ? d.conflicts : []).filter((c) => {
+          const stillBlocked = (Array.isArray(c?.promos) ? c.promos : []).some((old) => {
+            const removedSet = removedByPromo.get(toNum(old?.promoId || 0));
+            return !(removedSet && removedSet.has(c.ref));
+          });
+          return stillBlocked;
+        }),
+      }));
+      const stillBlockedCount = draftsForCreation.reduce((s, d) => s + (d.conflicts?.length || 0), 0);
+
+      setPromoConflictReportRows(reportRows);
+      if (stillBlockedCount > 0) {
+        setPromoConflictResolveState({
+          loading: false,
+          error: `${removedTotal} référence(s) retirée(s), mais ${stillBlockedCount} conflit(s) subsistent (autre ancienne promo). Création non lancée.`,
+          success: "",
+        });
+        return;
+      }
+
+      await createPromoDraftBatch(draftsForCreation);
+      if (typeof onRefreshData === "function") {
+        try { await onRefreshData(); } catch {}
+      }
+      const dupNote = duplicates.length
+        ? ` ${duplicates.length} brouillon(s) déjà existant(s) ignoré(s) (${duplicates.map((d) => `#${d.promo?.id}`).join(", ")}).`
+        : "";
+      setPromoConflictResolveState({
+        loading: false,
+        error: "",
+        success: `${removedTotal} référence(s) retirée(s) de ${items.length} ancienne(s) promotion(s) (+ ${prestaDeletedTotal} prix spécifique(s) Presta supprimé(s)), nouvelles promos créées + synchro lancée.${dupNote} Téléchargez le rapport ci-dessous si besoin.`,
+      });
+    } catch (e) {
+      setPromoConflictResolveState({ loading: false, error: e?.message || "Résolution des conflits impossible.", success: "" });
     }
   };
 
@@ -16473,6 +17693,33 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
           </div>
         </div>
 
+        {promoDrafts.reduce((s, d) => s + (Array.isArray(d?.conflicts) ? d.conflicts.length : 0), 0) > 0 && (
+          <div style={{border:`1px solid ${T.red}44`,background:`${T.red}0c`,borderRadius:12,padding:12,marginBottom:10,display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+            <div style={{fontSize:11,color:T.ink,maxWidth:600,lineHeight:1.5}}>
+              <b style={{color:T.red}}>2ème démarque · conflits actifs.</b> Certaines références sont déjà couvertes par une promotion Sage en cours sur la même période (ex: 1ère démarque). Cette action les retire de l'ancienne promotion puis crée directement les nouvelles promos du brouillon + synchro PrestaShop.
+            </div>
+            <button
+              onClick={resolvePromoDraftConflicts}
+              disabled={promoConflictResolveState.loading}
+              style={{padding:"9px 13px",borderRadius:9,border:"none",background:T.red,color:"#fff",fontSize:11,fontWeight:700,cursor:promoConflictResolveState.loading?"not-allowed":"pointer",opacity:promoConflictResolveState.loading?0.7:1,whiteSpace:"nowrap"}}
+            >
+              {promoConflictResolveState.loading ? "Résolution + création..." : "Retirer des anciennes promos + créer"}
+            </button>
+          </div>
+        )}
+        {promoConflictResolveState.error && <div style={{fontSize:11,color:T.red,marginBottom:8}}>{promoConflictResolveState.error}</div>}
+        {promoConflictResolveState.success && <div style={{fontSize:11,color:T.green,marginBottom:8}}>{promoConflictResolveState.success}</div>}
+        {promoConflictReportRows.length > 0 && (
+          <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+            <button
+              onClick={() => exportPromoConflictReportXlsx(promoConflictReportRows)}
+              style={{padding:"7px 11px",borderRadius:9,border:`1px solid ${T.border}`,background:"#fff",color:T.blue,fontSize:11,fontWeight:700,cursor:"pointer"}}
+            >
+              Télécharger le rapport ancienne → nouvelle promo ({promoConflictReportRows.length} ligne{promoConflictReportRows.length > 1 ? "s" : ""})
+            </button>
+          </div>
+        )}
+
         <div style={{maxHeight:260,overflow:"auto",border:`1px solid ${promoUi.border}`,borderRadius:10,background:"#fff"}}>
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
             <thead>
@@ -16577,7 +17824,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
                 disabled={selectedPromoStatIds.length===0 || promoExportState.loading}
                 style={{padding:"6px 10px",borderRadius:7,border:"none",background:T.green,color:"#fff",fontSize:10,cursor:selectedPromoStatIds.length===0||promoExportState.loading?"not-allowed":"pointer",opacity:selectedPromoStatIds.length===0||promoExportState.loading?0.6:1}}
               >
-                {promoExportState.loading ? "Export..." : "Exporter XLSX"}
+                {promoExportState.loading ? "Export..." : `Exporter la sélection (${selectedPromoStatIds.length})`}
               </button>
             </div>
           </div>
@@ -16633,6 +17880,82 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
               </tbody>
             </table>
           </div>
+          {selectedPromoStatIds.length > 0 && (
+            <div style={{marginTop:12,border:`1px solid ${T.blue}44`,borderRadius:12,padding:12,background:`${T.blue}08`}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}}>
+                <div>
+                  <div style={{fontSize:12,fontWeight:800,color:T.ink}}>Performances de la sélection</div>
+                  <div style={{fontSize:10,color:T.ivoryMuted,marginTop:3}}>Toutes les promotions cochées sont regroupées ci-dessous.</div>
+                </div>
+                <button
+                  onClick={exportSelectedPromoStatsXlsx}
+                  disabled={selectedPromoPerformance.loading || promoExportState.loading || selectedPromoPerformanceTotals.promotions === 0}
+                  style={{height:30,padding:"0 11px",borderRadius:8,border:`1px solid ${T.green}55`,background:`${T.green}14`,color:T.green,fontSize:10,fontWeight:800,cursor:selectedPromoPerformance.loading||promoExportState.loading||selectedPromoPerformanceTotals.promotions===0?"not-allowed":"pointer"}}
+                >
+                  {promoExportState.loading ? "Export..." : `Exporter les ${selectedPromoStatIds.length} promotions cochées`}
+                </button>
+              </div>
+              {selectedPromoPerformance.loading && <div style={{fontSize:11,color:T.ivoryMuted,marginBottom:8}}>Calcul des performances sélectionnées...</div>}
+              {!!selectedPromoPerformance.error && <div style={{fontSize:11,color:T.red,marginBottom:8}}>{selectedPromoPerformance.error}</div>}
+              {!selectedPromoPerformance.loading && selectedPromoPerformanceTotals.promotions > 0 && (
+                <>
+                  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:8,marginBottom:10}}>
+                    {[
+                      ["Promotions", selectedPromoPerformanceTotals.promotions, T.blue],
+                      ["Articles", selectedPromoPerformanceTotals.articles, T.ink],
+                      ["Ventes avant", Math.round(selectedPromoPerformanceTotals.before), T.ink],
+                      ["Ventes pendant", Math.round(selectedPromoPerformanceTotals.during), T.ink],
+                      ["Impact volume", `${selectedPromoPerformanceTotals.delta > 0 ? "+" : ""}${Math.round(selectedPromoPerformanceTotals.delta)}`, selectedPromoPerformanceTotals.delta > 0 ? T.green : (selectedPromoPerformanceTotals.delta < 0 ? T.red : T.ivoryMuted)],
+                      ["Évolution", selectedPromoPerformanceTotals.deltaPct === null ? "N/A" : `${selectedPromoPerformanceTotals.deltaPct > 0 ? "+" : ""}${selectedPromoPerformanceTotals.deltaPct.toFixed(1)}%`, selectedPromoPerformanceTotals.deltaPct > 0 ? T.green : (selectedPromoPerformanceTotals.deltaPct < 0 ? T.red : T.ivoryMuted)],
+                      ["Impact CA", money(selectedPromoPerformanceTotals.impactCa), selectedPromoPerformanceTotals.impactCa >= 0 ? T.green : T.red],
+                      ["ROI estimé", selectedPromoPerformanceTotals.roi === null ? "N/A" : `${selectedPromoPerformanceTotals.roi.toFixed(2)}x`, selectedPromoPerformanceTotals.roi >= 0 ? T.green : T.red],
+                    ].map(([label, value, color]) => (
+                      <div key={label} style={{border:`1px solid ${T.border}`,borderRadius:9,padding:"8px 9px",background:T.panel}}>
+                        <div style={{fontSize:9,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:.5}}>{label}</div>
+                        <div style={{fontFamily:"'DM Mono',monospace",fontSize:17,fontWeight:800,color,marginTop:3}}>{value}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{maxHeight:"38vh",overflow:"auto",border:`1px solid ${T.border}`,borderRadius:9,background:T.panel}}>
+                    <table style={{width:"100%",borderCollapse:"collapse",fontSize:10.5}}>
+                      <thead>
+                        <tr style={{background:T.bg+"f2"}}>
+                          {["Promotion","Période","Remise","Articles","Avant","Pendant","Impact","Évolution","Impact CA","Impact marge","ROI","Stock"].map((header) => (
+                            <th key={header} style={{position:"sticky",top:0,padding:"8px 9px",textAlign:"left",color:T.ivoryMuted,fontSize:9,background:T.bg+"f2",borderBottom:`1px solid ${T.border}`,whiteSpace:"nowrap"}}>{header}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedPromoPerformance.rows.map((row) => {
+                          const score = row?.score || {};
+                          const delta = toNum(score?.delta || 0);
+                          const period = row?.periods
+                            ? `${fmtDate(row.periods.duringStart)} → ${fmtDate(row.periods.duringEnd)}`
+                            : `${fmtDate(row?.meta?.dateDebut)} → ${fmtDate(row?.meta?.dateFin)}`;
+                          return (
+                            <tr key={`selected-performance-${row.id}`} style={{borderTop:`1px solid ${T.border}55`}}>
+                              <td style={{padding:"8px 9px",fontWeight:700,color:T.ink,minWidth:180}}>{mojibakeFix(row?.meta?.intitule || `Promo #${row.id}`)}{row.error && <div style={{color:T.red,fontSize:9,marginTop:2}}>{row.error}</div>}</td>
+                              <td style={{padding:"8px 9px",whiteSpace:"nowrap"}}>{period}</td>
+                              <td style={{padding:"8px 9px"}}>{toNum(row?.meta?.remise || 0)}%</td>
+                              <td style={{padding:"8px 9px"}}>{row?.detailRows?.length || 0}</td>
+                              <td style={{padding:"8px 9px"}}>{Math.round(toNum(score?.before || 0))}</td>
+                              <td style={{padding:"8px 9px"}}>{Math.round(toNum(score?.during || 0))}</td>
+                              <td style={{padding:"8px 9px",fontWeight:800,color:delta>0?T.green:(delta<0?T.red:T.ivoryMuted)}}>{delta>0?"+":""}{Math.round(delta)}</td>
+                              <td style={{padding:"8px 9px",color:toNum(score?.deltaPct)>0?T.green:(toNum(score?.deltaPct)<0?T.red:T.ivoryMuted)}}>{score?.deltaPct===null||score?.deltaPct===undefined?"N/A":`${toNum(score.deltaPct)>0?"+":""}${toNum(score.deltaPct).toFixed(1)}%`}</td>
+                              <td style={{padding:"8px 9px",whiteSpace:"nowrap"}}>{money(toNum(score?.impactCa || 0))}</td>
+                              <td style={{padding:"8px 9px",whiteSpace:"nowrap"}}>{money(toNum(score?.impactMarge || 0))}</td>
+                              <td style={{padding:"8px 9px"}}>{score?.roi===null||score?.roi===undefined?"N/A":`${toNum(score.roi).toFixed(2)}x`}</td>
+                              <td style={{padding:"8px 9px"}}>{Math.round(toNum(row?.stock || 0))}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {promoDetails.openId && (
             <div style={{marginTop:12,border:`1px solid ${T.border}`,borderRadius:10,padding:12,background:T.bg+"77"}}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,gap:10,flexWrap:"wrap"}}>
@@ -16651,7 +17974,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
                     style={{height:30,padding:"0 10px",borderRadius:8,border:`1px solid ${T.border}`,background:promoDetails.loading||promoDetailsExportState.loading?"#f1f5f9":"#fff",color:promoDetails.loading||promoDetailsExportState.loading?T.ivoryMuted:T.ink,fontSize:11,fontWeight:700,cursor:promoDetails.loading||promoDetailsExportState.loading||promoDetailsFilteredRows.length===0?"not-allowed":"pointer"}}
                     title="Exporter la liste des articles de cette promotion en XLSX"
                   >
-                    {promoDetailsExportState.loading ? "Export..." : `Exporter liste (${promoDetailsFilteredRows.length})`}
+                    {promoDetailsExportState.loading ? "Export..." : `Exporter les articles de cette promo (${promoDetailsFilteredRows.length})`}
                   </button>
                   <button
                     onClick={() => syncOpenPromotionToPresta("promo")}
@@ -16922,7 +18245,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
   );
 }
 
-function SalesModule({ salesData = SALES, customKpis = [], onRemoveCustomKpi = () => {}, webDesktopMode = false, openDayCashSignal = 0 }) {
+function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRemoveCustomKpi = () => {}, webDesktopMode = false, openDayCashSignal = 0 }) {
   const rows = useMemo(() => (salesData || []).map(d => {
     const yearMonth = String(d.yearMonth || "");
     const monthDate = /^\d{4}-\d{2}$/.test(yearMonth) ? new Date(`${yearMonth}-01T00:00:00`) : null;
@@ -18900,6 +20223,11 @@ function SalesModule({ salesData = SALES, customKpis = [], onRemoveCustomKpi = (
       {salesLiveDashboard.open && (() => {
         const d = salesLiveDashboard.data;
         const kpiCurrent = d?.kpi?.current || {};
+        const cashTodayTtc = toNum(d?.cashRegisterToday?.amountTtc || 0);
+        const displayedSalesAmount = toNum(kpiCurrent.amountHt) > 0
+          ? toNum(kpiCurrent.amountHt)
+          : (d?.isToday && cashTodayTtc > 0 ? cashTodayTtc : 0);
+        const isCashEstimate = toNum(kpiCurrent.amountHt) <= 0 && d?.isToday && cashTodayTtc > 0;
         const trend = d?.kpi?.trend || {};
         const trendYoy = d?.kpi?.trendYoy || {};
         const yoyLabel = d?.previousYear?.label || "";
@@ -18971,8 +20299,8 @@ function SalesModule({ salesData = SALES, customKpis = [], onRemoveCustomKpi = (
                         <div style={{fontSize:11,color:T.ivoryMuted,fontWeight:600}}>Chiffre d'affaires HT</div>
                         {dashboardTrendBadge(trend.amountHtPct)}
                       </div>
-                      <div style={{fontSize:22,fontWeight:800,color:T.ink,marginTop:6}}>{money(toNum(kpiCurrent.amountHt))}</div>
-                      <div style={{fontSize:10,color:T.ivoryMuted,marginTop:4}}>{previousLegend}: {money(toNum(d?.kpi?.previous?.amountHt))}</div>
+                      <div style={{fontSize:22,fontWeight:800,color:T.ink,marginTop:6}}>{money(displayedSalesAmount)}</div>
+                      <div style={{fontSize:10,color:isCashEstimate ? T.orange : T.ivoryMuted,marginTop:4}}>{isCashEstimate ? "Estimation TTC caisse · CA HT en attente de clôture" : `${previousLegend}: ${money(toNum(d?.kpi?.previous?.amountHt))}`}</div>
                       {dashboardYoyRow(trendYoy.amountHtPct, yoyLabel)}
                     </div>
                     <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:14,background:"#fff"}}>
@@ -18997,7 +20325,9 @@ function SalesModule({ salesData = SALES, customKpis = [], onRemoveCustomKpi = (
                         {dashboardTrendBadge(trend.qtyPct)}
                       </div>
                       <div style={{fontSize:22,fontWeight:800,color:T.ink,marginTop:6}}>{fmtUnits(toNum(kpiCurrent.qty))}</div>
-                      <div style={{fontSize:10,color:T.ivoryMuted,marginTop:4}}>unités</div>
+                      <div style={{fontSize:10,color:T.ivoryMuted,marginTop:4}}>
+                        {d?.isToday ? "unités · tickets de caisse inclus" : "unités"}
+                      </div>
                     </div>
                   </div>
 
@@ -19428,6 +20758,13 @@ function SalesModule({ salesData = SALES, customKpis = [], onRemoveCustomKpi = (
           value={salesSegments.loading ? "--" : money(parseNum(retailTotals.amountHt))}
           color={T.green}
           sub={salesSegments.error ? "Segmentation indisponible" : `${Math.round(parseNum(retailTotals.docs))} docs · ${fmtUnits(parseNum(retailTotals.qty))}`}
+        />
+      </div>
+      <div style={{ marginBottom: 20 }}>
+        <PromotionPerformanceKpiPanel
+          promotions={promotions}
+          mobile={false}
+          title="Performances des promotions"
         />
       </div>
       {!salesCompactMode && !!customKpiCards.length && (
@@ -21080,8 +22417,21 @@ function PurchasesModule({
     return rows;
   }, [supplierKeyFor, syncStamp, dataVersion, resolveIncomingOpenQty, supplierKpiExcludeSet, supplierSalesPeriod]);
 
+  // Classement CA Sage HT sur l'ensemble des fournisseurs (indépendant recherche / filtres).
+  const supplierCaRank = useMemo(() => {
+    const ranked = (supplierDataset || [])
+      .filter((r) => toNum(r?.caSageHt || 0) > 0)
+      .sort((a, b) => toNum(b?.caSageHt || 0) - toNum(a?.caSageHt || 0));
+    const byKey = new Map();
+    ranked.forEach((r, idx) => {
+      const prev = idx > 0 ? ranked[idx - 1] : null;
+      const rank = prev && toNum(prev.caSageHt) === toNum(r.caSageHt) ? byKey.get(prev.key || prev.supplier) : idx + 1;
+      byKey.set(r.key || r.supplier, rank);
+    });
+    return { byKey, total: ranked.length };
+  }, [supplierDataset]);
   const supplierRows = useMemo(() => {
-    const rows = [...supplierDataset];
+    const rows = supplierDataset.map((r) => ({ ...r, caRank: supplierCaRank.byKey.get(r.key || r.supplier) || 0 }));
     const q = normalizeQueryText(search);
     const filteredBySearch = q ? rows.filter(r => normalizeQueryText(r.supplier).includes(q)) : rows;
     const now = new Date();
@@ -21120,7 +22470,7 @@ function PurchasesModule({
       }
     });
     return sorted;
-  }, [search, sort, supplierDataset, supplierQuickFilter]);
+  }, [search, sort, supplierDataset, supplierQuickFilter, supplierCaRank]);
   const supplierRowsTotalPages = Math.max(1, Math.ceil(supplierRows.length / Math.max(1, supplierListPageSize)));
   const supplierRowsPageSafe = Math.min(supplierListPage, supplierRowsTotalPages);
   const supplierRowsPage = useMemo(
@@ -21154,6 +22504,28 @@ function PurchasesModule({
     () => supplierDataset.find(r => r.key === supplierModalKey) || null,
     [supplierDataset, supplierModalKey]
   );
+  // Classement global ventes Sage (tous articles) sur la période de la fiche fournisseur.
+  const [salesGlobalRank, setSalesGlobalRank] = useState({ key: "", total: 0, rankMap: {} });
+  useEffect(() => {
+    if (!supplierDetail) return undefined;
+    const from = String(supplierSalesPeriod?.from || "").trim();
+    const to = String(supplierSalesPeriod?.to || "").trim();
+    const key = `${from}|${to}`;
+    if (!from || !to || salesGlobalRank.key === key) return undefined;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const r = await fetch(
+          `${API_BASE}/sage/sales-rank?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+          { signal: controller.signal }
+        );
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j?.ok) return;
+        setSalesGlobalRank({ key, total: toNum(j.total || 0), rankMap: j.rankMap || {} });
+      } catch {}
+    })();
+    return () => controller.abort();
+  }, [supplierDetail, supplierSalesPeriod?.from, supplierSalesPeriod?.to, salesGlobalRank.key]);
   const supplierStrictSalesByRef = useMemo(() => {
     const map = new Map();
     const sourceRows = Array.isArray(supplierStrictStatsState?.rows) && supplierStrictStatsState.rows.length > 0
@@ -21201,6 +22573,7 @@ function PurchasesModule({
         stockTurn: stockTurnByUnits > 0 ? stockTurnByUnits : stockTurnByValue,
         daysCover,
         hasStrictSales: !!strictMetrics,
+        globalRank: toNum(salesGlobalRank.rankMap?.[ref] || 0),
       };
     }) : [];
     const totals = products.reduce((acc, p) => {
@@ -21230,7 +22603,7 @@ function PurchasesModule({
       stockTurn: stockTurnByUnits > 0 ? stockTurnByUnits : stockTurnByValue,
       daysCover,
     };
-  }, [supplierDetail, supplierSalesPeriod?.days, supplierStrictSalesByRef]);
+  }, [supplierDetail, supplierSalesPeriod?.days, supplierStrictSalesByRef, salesGlobalRank.rankMap]);
   const supplierDetailView = supplierDetailEffective || supplierDetail;
 
   const supplierProductRows = useMemo(() => {
@@ -21264,6 +22637,7 @@ function PurchasesModule({
         "cmup",
         "valeur_stock",
         "ventes_sage",
+        "rang_global",
         "ca_sage_ht",
         "marge_ht",
         "rotation_stock",
@@ -21289,6 +22663,7 @@ function PurchasesModule({
           cmup: toNum(p?.unitCost || 0),
           valeur_stock: toNum(p?.stockValue || 0),
           ventes_sage: Math.round(toNum(p?.salesSage || 0)),
+          rang_global: p?.globalRank > 0 ? p.globalRank : "",
           ca_sage_ht: toNum(p?.caSageHt || 0),
           marge_ht: toNum(p?.marginEstHt || 0),
           rotation_stock: toNum(p?.stockTurn || 0),
@@ -21307,20 +22682,23 @@ function PurchasesModule({
         ws[cellRef] = { f: formula };
       });
       ws["!cols"] = [
-        { wch: 6 },
-        { wch: 14 },
-        { wch: 18 },
-        { wch: 40 },
-        { wch: 20 },
-        { wch: 14 },
-        { wch: 9 },
-        { wch: 10 },
-        { wch: 14 },
-        { wch: 12 },
-        { wch: 14 },
-        { wch: 14 },
-        { wch: 56 },
-        { wch: 20 },
+        { wch: 6 },  // rang
+        { wch: 14 }, // reference
+        { wch: 18 }, // reference_fournisseur
+        { wch: 40 }, // designation
+        { wch: 20 }, // categorie
+        { wch: 14 }, // statut
+        { wch: 9 },  // stock
+        { wch: 10 }, // cmup
+        { wch: 14 }, // valeur_stock
+        { wch: 12 }, // ventes_sage
+        { wch: 12 }, // rang_global
+        { wch: 14 }, // ca_sage_ht
+        { wch: 14 }, // marge_ht
+        { wch: 12 }, // rotation_stock
+        { wch: 14 }, // age_stock_jours
+        { wch: 56 }, // image_url
+        { wch: 20 }, // apercu_image
       ];
       ws["!rows"] = [{ hpx: 22 }, ...rows.map(() => ({ hpx: 72 }))];
       XLSX.utils.book_append_sheet(wb, ws, "Produits fournisseur");
@@ -24435,6 +25813,14 @@ function PurchasesModule({
                         <div className="supplier-name" title={mojibakeFix(r.supplier)}>{mojibakeFix(r.supplier)}</div>
                         <div style={{marginTop:4,fontSize:12,color:"#64748b"}}>{r.lastDate ? `Dernier ajout: ${formatDateFr(r.lastDate, "—")}` : "Dernier ajout: —"}</div>
                       </div>
+                      {r.caRank > 0 && (
+                        <span
+                          title={`Rang ${fmtInt(r.caRank)} sur ${fmtInt(supplierCaRank.total)} fournisseurs par CA Sage HT`}
+                          style={{display:"inline-flex",alignItems:"center",padding:"3px 9px",borderRadius:999,fontSize:11,fontWeight:800,whiteSpace:"nowrap",color:T.gold,background:`${T.gold}18`,border:`1px solid ${T.gold}44`,fontFamily:"'DM Mono',monospace"}}
+                        >
+                          #{fmtInt(r.caRank)} CA
+                        </span>
+                      )}
                       <span className="supplier-status" style={{border:`1px solid ${risk.border}`,background:risk.bg,color:risk.color}}>{risk.label}</span>
                     </div>
                     <div className="supplier-kpis">
@@ -24504,7 +25890,7 @@ function PurchasesModule({
               <table style={{width:"100%",borderCollapse:"collapse",fontSize:supplierTableFontSize,minWidth:1080}}>
                 <thead>
                   <tr style={{background:T.bg+"bb"}}>
-                    {["Fournisseur","Réfs","Stock","Valeur stock (CMUP)","CA Sage HT","Ventes Sage","Taux rupture","Dernier ajout","Fiche"].map((h, colIdx)=>(
+                    {["Fournisseur","Réfs","Stock","Valeur stock (CMUP)","CA Sage HT","Rang CA","Ventes Sage","Taux rupture","Dernier ajout","Fiche"].map((h, colIdx)=>(
                       <th
                         key={h}
                         style={{
@@ -24552,6 +25938,12 @@ function PurchasesModule({
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>{r.stock}</td>
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",color:T.bronze,whiteSpace:"nowrap"}}>{money(r.stockValue)}</td>
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",color:T.gold,whiteSpace:"nowrap"}}>{money(r.caSageHt)}</td>
+                        <td
+                          style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap",color:r.caRank > 0 ? T.ink : T.ivoryMuted}}
+                          title={r.caRank > 0 ? `Rang ${fmtInt(r.caRank)} sur ${fmtInt(supplierCaRank.total)} fournisseurs avec CA` : "Aucun CA sur la période"}
+                        >
+                          {r.caRank > 0 ? <><b>#{fmtInt(r.caRank)}</b><span style={{color:T.ivoryMuted}}> / {fmtInt(supplierCaRank.total)}</span></> : "—"}
+                        </td>
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>{r.salesSage}</td>
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>
                           {r?.excludeFromKpi ? (
@@ -24584,7 +25976,7 @@ function PurchasesModule({
                   })}
                   {supplierRows.length === 0 && (
                     <tr>
-                      <td colSpan={9} style={{padding:"16px",color:T.ivoryMuted}}>Aucun fournisseur trouvé.</td>
+                      <td colSpan={10} style={{padding:"16px",color:T.ivoryMuted}}>Aucun fournisseur trouvé.</td>
                     </tr>
                   )}
                 </tbody>
@@ -25049,7 +26441,7 @@ function PurchasesModule({
                       <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
                         <thead>
                           <tr style={{background:T.bg+"bb"}}>
-                            {["Réf","Réf fourn.","Article","Catégorie","Statut","Stock","CMUP","Valeur stock","Ventes Sage","CA Sage HT","Marge HT","Rotation","Âge stock","Fiche"].map(h => (
+                            {["Réf","Réf fourn.","Article","Catégorie","Statut","Stock","CMUP","Valeur stock","Ventes Sage","Rang global","CA Sage HT","Marge HT","Rotation","Âge stock","Fiche"].map(h => (
                               <th key={h} style={{padding:"10px 12px",textAlign:"left",color:T.ivoryMuted,fontWeight:500,fontSize:9,textTransform:"uppercase",letterSpacing:1.1,borderBottom:`1px solid ${T.border}`,whiteSpace:"nowrap",background:T.bg+"bb"}}>{h}</th>
                             ))}
                           </tr>
@@ -25075,6 +26467,12 @@ function PurchasesModule({
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{money(p.unitCost)}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.bronze}}>{money(p.stockValue)}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{p.salesSage}</td>
+                              <td
+                                style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap",color:p.globalRank > 0 ? T.ink : T.ivoryMuted}}
+                                title={p.globalRank > 0 ? `Rang ${fmtInt(p.globalRank)} sur ${fmtInt(salesGlobalRank.total)} articles vendus (tous fournisseurs)` : "Aucune vente sur la période"}
+                              >
+                                {p.globalRank > 0 ? <><b>#{fmtInt(p.globalRank)}</b><span style={{color:T.ivoryMuted}}> / {fmtInt(salesGlobalRank.total)}</span></> : "—"}
+                              </td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.gold}}>{money(p.caSageHt)}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:toNum(p.marginEstHt || 0) >= 0 ? T.green : T.red}}>{money(p.marginEstHt)}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.blue}}>{fmtRatio(p.stockTurn, "0.00x")}</td>
@@ -25094,7 +26492,7 @@ function PurchasesModule({
                           ))}
                           {supplierProductRows.length === 0 && (
                             <tr>
-                              <td colSpan={14} style={{padding:"14px 12px",color:T.ivoryMuted}}>
+                              <td colSpan={15} style={{padding:"14px 12px",color:T.ivoryMuted}}>
                                 Aucun article correspondant.
                               </td>
                             </tr>
@@ -37519,20 +38917,9 @@ function WebLoginGate({
           from { transform: translateX(-100%); }
           to { transform: translateX(220%); }
         }
-        @media (max-width: 980px) {
-          .hi-login-layout { grid-template-columns: 1fr !important; }
-          .hi-login-side { padding-bottom: 0 !important; align-items: flex-start !important; }
-          .hi-login-copy { max-width: none !important; }
-          .hi-login-form-wrap { padding-top: 12px !important; }
-          .hi-login-shot-grid { grid-template-columns: 1fr 1fr !important; }
-          .hi-shot-card--large { grid-column: span 2 !important; }
-        }
         @media (max-width: 640px) {
-          .hi-login-side { padding: 26px 16px 0 !important; }
           .hi-login-form-wrap { padding: 16px !important; }
           .hi-login-form { border-radius: 24px !important; padding: 22px 16px !important; }
-          .hi-login-shot-grid { grid-template-columns: 1fr !important; }
-          .hi-shot-card--large { grid-column: span 1 !important; }
         }
       `}</style>
 
@@ -37540,51 +38927,7 @@ function WebLoginGate({
       <div style={{position:"absolute",top:"8%",left:"7%",width:340,height:340,borderRadius:"50%",background:"radial-gradient(circle, rgba(104,89,163,.34) 0%, rgba(104,89,163,.08) 48%, transparent 72%)",filter:"blur(10px)",animation:"hiLoginFloat 8s ease-in-out infinite"}} />
       <div style={{position:"absolute",right:"12%",bottom:"10%",width:300,height:300,borderRadius:"50%",background:"radial-gradient(circle, rgba(0,168,190,.18) 0%, rgba(0,168,190,.06) 48%, transparent 72%)",filter:"blur(12px)",animation:"hiLoginFloat 9.4s ease-in-out infinite reverse"}} />
 
-      <div className="hi-login-layout" style={{position:"relative",zIndex:1,minHeight:"100vh",display:"grid",gridTemplateColumns:"minmax(0, 1.12fr) minmax(320px, 500px)",alignItems:"stretch"}}>
-        <div className="hi-login-side" style={{display:"flex",alignItems:"center",padding:"40px clamp(24px, 6vw, 88px)"}}>
-          <div className="hi-login-copy" style={{maxWidth:720,color:"#f8fbff",animation:"hiLoginCardIn .65s ease both"}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-              <div style={{display:"grid",gap:8}}>
-                <div style={{display:"inline-flex",alignItems:"center",gap:10,padding:"8px 14px",borderRadius:999,border:"1px solid rgba(255,255,255,.14)",background:"rgba(255,255,255,.05)",backdropFilter:"blur(10px)"}}>
-                  <span style={{width:9,height:9,borderRadius:"50%",background:HOUSE.red,boxShadow:`0 0 18px ${HOUSE.red}`,animation:"hiLoginGlow 2.8s ease-in-out infinite"}} />
-                  <span style={{fontSize:11,fontWeight:700,letterSpacing:"0.16em",textTransform:"uppercase"}}>Acces securise</span>
-                </div>
-                <div style={{display:"inline-flex",alignItems:"center",gap:14,flexWrap:"wrap"}}>
-                  <HouseWordmark light size={44} />
-                  <HouseIconBar size={14} />
-                </div>
-              </div>
-              <div style={{display:"grid",justifyItems:"end",gap:8}}>
-                <div style={{fontSize:11,fontWeight:700,letterSpacing:"0.16em",textTransform:"uppercase",color:"rgba(255,255,255,.52)"}}>
-                  Bien chez nous, bien chez vous.
-                </div>
-                <HouseIconBar size={10} colors={[HOUSE.red, HOUSE.purple, HOUSE.yellow]} />
-              </div>
-            </div>
-
-            <div style={{marginTop:18,display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-              <div style={{fontSize:12,fontWeight:700,letterSpacing:"0.16em",textTransform:"uppercase",color:"rgba(255,255,255,.58)"}}>
-                Vues de l'application
-              </div>
-              <div style={{display:"inline-flex",alignItems:"center",gap:10,color:"rgba(255,255,255,.72)",fontSize:12}}>
-                <img src={logoHi} alt="House Insight" style={{width:26,height:26,objectFit:"contain"}} />
-                <span>Home, catalogue, achats, ventes, images, reporting</span>
-              </div>
-            </div>
-
-            <div className="hi-login-shot-grid" style={{marginTop:18,display:"grid",gridTemplateColumns:"1.15fr 1fr 1fr",gap:14,alignItems:"stretch"}}>
-              {LOGIN_SHOWCASE_MODULE_IDS.map((moduleId, idx) => (
-                <MiniAppScreenshotCard
-                  key={`login-shot-${moduleId}`}
-                  moduleId={moduleId}
-                  label={MODULES.find((m) => m.id === moduleId)?.label || moduleId}
-                  large={idx === 0}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-
+      <div className="hi-login-layout" style={{position:"relative",zIndex:1,minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center"}}>
         <div className="hi-login-form-wrap" style={{display:"flex",alignItems:"center",justifyContent:"center",padding:"28px clamp(16px, 4vw, 32px)"}}>
           <form
             className="hi-login-form"
@@ -37709,22 +39052,16 @@ const resolveUiStatusLabel = (uiCtl = {}) => {
   if (!uiCtl?.online) return "Arrêté";
   return uiCtl?.managed ? "En ligne (géré)" : "En ligne (externe)";
 };
-const resolveVpnStatusLabel = (vpnData = {}) => {
-  if (!vpnData?.running) return "Arrêté";
-  return vpnData?.managed ? "En ligne (géré)" : "En ligne (externe)";
-};
 
 function ServicesSummaryCard({
   title = "Services API",
   subtitle = "",
   backendCtl = {},
-  vpnData = {},
   syncState = null,
   onRefreshAll = () => {},
   onOpenCenter = null,
   onStartApi = null,
   onRestartApi = null,
-  onConnectVpn = null,
   compact = false,
 }) {
   const syncLabel = syncState?.lastSync
@@ -37748,26 +39085,19 @@ function ServicesSummaryCard({
           )}
         </div>
       </div>
-      <div style={{display:"grid",gridTemplateColumns:compact ? "repeat(2,minmax(180px,1fr))" : "repeat(3,minmax(180px,1fr))",gap:8}}>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(180px,1fr))",gap:8}}>
         <div style={{padding:"8px 10px",borderRadius:10,border:`1px solid ${T.border}`,background:"#fff"}}>
           <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>API</div>
           <div style={{fontSize:13,fontWeight:700,color:backendCtl?.online ? T.green : T.red,marginTop:3}}>{resolveApiStatusLabel(backendCtl)}</div>
           <div style={{fontSize:10,color:T.ivoryMuted,marginTop:3}}>Uptime: {Math.floor((backendCtl?.uptimeSec || 0) / 60)} min</div>
         </div>
         <div style={{padding:"8px 10px",borderRadius:10,border:`1px solid ${T.border}`,background:"#fff"}}>
-          <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>VPN</div>
-          <div style={{fontSize:13,fontWeight:700,color:vpnData?.running ? T.green : T.red,marginTop:3}}>{resolveVpnStatusLabel(vpnData)}</div>
-          <div style={{fontSize:10,color:T.ivoryMuted,marginTop:3}}>PID: {vpnData?.pid || "—"}</div>
+          <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Dernière synchro</div>
+          <div style={{fontSize:13,fontWeight:700,color:T.ink,marginTop:3}}>{syncLabel}</div>
+          {!!backendCtl?.msg && <div style={{fontSize:10,color:T.ivoryMuted,marginTop:3,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{backendCtl.msg}</div>}
         </div>
-        {!compact && (
-          <div style={{padding:"8px 10px",borderRadius:10,border:`1px solid ${T.border}`,background:"#fff"}}>
-            <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Dernière synchro</div>
-            <div style={{fontSize:13,fontWeight:700,color:T.ink,marginTop:3}}>{syncLabel}</div>
-            {!!backendCtl?.msg && <div style={{fontSize:10,color:T.ivoryMuted,marginTop:3,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{backendCtl.msg}</div>}
-          </div>
-        )}
       </div>
-      {(typeof onStartApi === "function" || typeof onRestartApi === "function" || typeof onConnectVpn === "function") && (
+      {(typeof onStartApi === "function" || typeof onRestartApi === "function") && (
         <div style={{display:"flex",gap:8,marginTop:8,flexWrap:"wrap"}}>
           {typeof onStartApi === "function" && (
             <button onClick={onStartApi} style={{padding:"6px 10px",borderRadius:8,border:"1px solid rgba(96,211,148,0.35)",background:"rgba(96,211,148,0.12)",color:"#2e9a63",fontSize:11,cursor:"pointer",fontWeight:700}}>
@@ -37777,11 +39107,6 @@ function ServicesSummaryCard({
           {typeof onRestartApi === "function" && (
             <button onClick={onRestartApi} style={{padding:"6px 10px",borderRadius:8,border:"1px solid rgba(120,196,255,0.35)",background:"rgba(120,196,255,0.12)",color:"#3d88d9",fontSize:11,cursor:"pointer",fontWeight:700}}>
               Redémarrer API
-            </button>
-          )}
-          {typeof onConnectVpn === "function" && (
-            <button onClick={onConnectVpn} style={{padding:"6px 10px",borderRadius:8,border:"1px solid rgba(96,211,148,0.35)",background:"#fff",color:"#2e9a63",fontSize:11,cursor:"pointer",fontWeight:700}}>
-              Connecter VPN
             </button>
           )}
         </div>
@@ -37907,30 +39232,6 @@ function RuntimeControlModule({
   );
 }
 
-function VpnControlCard({
-  vpnData = {},
-  vpnDraft = {},
-  controlVpn = () => {},
-}) {
-  return (
-    <div style={{padding:"10px",border:`1px solid ${T.border}`,borderRadius:10,background:"#fff"}}>
-      <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>VPN</div>
-      <div style={{fontSize:13,fontWeight:700,color:vpnData?.running ? T.green : T.red,marginTop:2}}>{resolveVpnStatusLabel(vpnData)}</div>
-      <div style={{fontSize:10,color:T.ivoryMuted,marginTop:2}}>
-        PID: {vpnData?.pid || "—"} · Client: {String(vpnDraft?.provider || "openvpn").toUpperCase()}
-      </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(120px,1fr))",gap:8,marginTop:8}}>
-        <button onClick={()=>controlVpn("connect", "Connecter le VPN", {
-          authUsername: String(vpnDraft?.authUsername || "").trim(),
-          authPassword: String(vpnDraft?.authPassword || ""),
-        })} style={{padding:"8px 8px",borderRadius:8,border:"1px solid rgba(96,211,148,0.35)",background:"rgba(96,211,148,0.12)",color:"#2e9a63",fontSize:12,cursor:"pointer",fontWeight:700}}>Connecter VPN</button>
-        <button onClick={()=>controlVpn("restart", "Redémarrer le VPN")} style={{padding:"8px 8px",borderRadius:8,border:"1px solid rgba(120,196,255,0.35)",background:"rgba(120,196,255,0.12)",color:"#3d88d9",fontSize:12,cursor:"pointer",fontWeight:700}}>Redémarrer VPN</button>
-        <button onClick={()=>controlVpn("disconnect", "Déconnecter le VPN")} style={{padding:"8px 8px",borderRadius:8,border:"1px solid rgba(243,160,160,0.35)",background:"rgba(243,160,160,0.12)",color:"#d06d6d",fontSize:12,cursor:"pointer",fontWeight:700}}>Déconnecter VPN</button>
-      </div>
-    </div>
-  );
-}
-
 function AdvancedSection({
   id = "",
   title = "",
@@ -37961,24 +39262,7 @@ function ServicesModule({
   backendCtl = { online: false, managed: false, uptimeSec: 0, busy: false, msg: "" },
   confirmAndControl = () => {},
   refreshBackendStatus = () => {},
-  vpnState = { loading: false, saving: false, busy: false, error: "", message: "", data: null },
-  refreshVpnStatus = () => {},
-  saveVpnConfig = async () => ({ ok: false }),
-  controlVpn = () => {},
 }) {
-  const vpnData = vpnState?.data || {};
-  const vpnCfg = vpnData?.config || {};
-  const [vpnDraft, setVpnDraft] = useState({
-    enabled: true,
-    provider: "sophos",
-    appBin: "",
-    processNamesRaw: "",
-    profilePath: "",
-    authFile: "",
-    authUsername: "",
-    authPassword: "",
-    extraArgsRaw: "",
-  });
   const [apiOpsState, setApiOpsState] = useState({
     loading: false,
     error: "",
@@ -38025,6 +39309,7 @@ function ServicesModule({
     pendingCount: 0,
     totalDaysWithEncaissement: 0,
   });
+  const [cahierPushState, setCahierPushState] = useState({ pushing: false, error: "", message: "" });
   const [emailDraft, setEmailDraft] = useState(() => toEmailDraft());
   const [emailComposer, setEmailComposer] = useState({
     open: false,
@@ -38086,6 +39371,17 @@ function ServicesModule({
         error: e?.message || "Liste des encaissements non envoyés indisponible.",
       }));
       return null;
+    }
+  }, []);
+  const pushToCahierNow = useCallback(async () => {
+    setCahierPushState({ pushing: true, error: "", message: "" });
+    try {
+      const r = await fetch(`${API_BASE}/sage/encaissement-artifact-push-now`, { method: "POST", cache: "no-store" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
+      setCahierPushState({ pushing: false, error: "", message: j?.result || "Push réussi." });
+    } catch (e) {
+      setCahierPushState({ pushing: false, error: e?.message || "Push Cahier échoué.", message: "" });
     }
   }, []);
   const refreshApiOpsLogs = useCallback(async () => {
@@ -38320,42 +39616,6 @@ function ServicesModule({
   useEffect(() => {
     refreshEmailPendingList();
   }, [refreshEmailPendingList]);
-  useEffect(() => {
-    setVpnDraft({
-      enabled: vpnCfg?.enabled !== false,
-      provider: String(vpnCfg?.provider || "openvpn"),
-      appBin: String(vpnCfg?.appBin || vpnCfg?.openVpnBin || ""),
-      processNamesRaw: String(vpnCfg?.processNamesRaw || ""),
-      profilePath: String(vpnCfg?.profilePath || ""),
-      authFile: "",
-      authUsername: String(vpnCfg?.authUsername || ""),
-      authPassword: "",
-      extraArgsRaw: String(vpnCfg?.extraArgsRaw || ""),
-    });
-  }, [vpnCfg?.enabled, vpnCfg?.provider, vpnCfg?.appBin, vpnCfg?.openVpnBin, vpnCfg?.processNamesRaw, vpnCfg?.profilePath, vpnCfg?.authUsername, vpnCfg?.extraArgsRaw]);
-  const onSaveVpn = async () => {
-    const payload = {
-      enabled: !!vpnDraft.enabled,
-      provider: String(vpnDraft.provider || "openvpn"),
-      appBin: String(vpnDraft.appBin || "").trim(),
-      processNamesRaw: String(vpnDraft.processNamesRaw || "").trim(),
-      profilePath: String(vpnDraft.profilePath || "").trim(),
-      authFile: String(vpnDraft.authFile || "").trim() || undefined,
-      authUsername: String(vpnDraft.authUsername || "").trim(),
-      extraArgsRaw: String(vpnDraft.extraArgsRaw || "").trim(),
-    };
-    if (String(vpnDraft.authPassword || "") !== "") {
-      payload.authPassword = String(vpnDraft.authPassword || "");
-    }
-    await saveVpnConfig(payload);
-    setVpnDraft(prev => ({ ...prev, authPassword: "" }));
-  };
-  const onClearStoredVpnCredentials = async () => {
-    const ok = window.confirm("Supprimer les identifiants VPN enregistrés ?");
-    if (!ok) return;
-    await saveVpnConfig({ clearStoredCredentials: true });
-    setVpnDraft(prev => ({ ...prev, authUsername: "", authPassword: "" }));
-  };
   const apiRoot = String(API_BASE || "").replace(/\/api\/?$/i, "");
   const emailStatus = emailReportState?.status || {};
   const emailOpHref = emailReportState?.logUrl ? `${apiRoot}${emailReportState.logUrl}` : "";
@@ -38391,140 +39651,6 @@ function ServicesModule({
           </div>
         )}
         {backendCtl.msg && <div style={{fontSize:11,color:T.inkDim,marginTop:6,lineHeight:1.35}}>{backendCtl.msg}</div>}
-      </div>
-
-      <div style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:12}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-          <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontWeight:700,fontSize:15,color:T.ink}}>Client VPN (Sophos / OpenVPN)</div>
-          <button
-            onClick={refreshVpnStatus}
-            style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#eef6ff",color:T.blue,fontSize:11,cursor:"pointer",fontWeight:700}}
-          >
-            Actualiser
-          </button>
-        </div>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,fontSize:12,color:T.ivoryMuted}}>
-          <span>Statut tunnel VPN</span>
-          <span style={{color:vpnData?.running?T.green:T.red,fontWeight:700}}>
-            {resolveVpnStatusLabel(vpnData)}
-          </span>
-        </div>
-        <div style={{fontSize:10,color:T.ivoryMuted,marginBottom:8}}>
-          Le statut VPN indique le tunnel/processus. Le point "Sage" en haut confirme l'accès réel à Sage.
-        </div>
-        <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(120px,1fr))",gap:8,marginBottom:8}}>
-          <button onClick={()=>controlVpn("connect", "Connecter le VPN", {
-            authUsername: String(vpnDraft.authUsername || "").trim(),
-            authPassword: String(vpnDraft.authPassword || ""),
-          })} style={{padding:"8px 8px",borderRadius:8,border:"1px solid rgba(96,211,148,0.35)",background:"rgba(96,211,148,0.12)",color:"#2e9a63",fontSize:12,cursor:"pointer",fontWeight:700}}>Connecter</button>
-          <button onClick={()=>controlVpn("restart", "Redémarrer le VPN")} style={{padding:"8px 8px",borderRadius:8,border:"1px solid rgba(120,196,255,0.35)",background:"rgba(120,196,255,0.12)",color:"#3d88d9",fontSize:12,cursor:"pointer",fontWeight:700}}>Redémarrer</button>
-          <button onClick={()=>controlVpn("disconnect", "Déconnecter le VPN")} style={{padding:"8px 8px",borderRadius:8,border:"1px solid rgba(243,160,160,0.35)",background:"rgba(243,160,160,0.12)",color:"#d06d6d",fontSize:12,cursor:"pointer",fontWeight:700}}>Déconnecter</button>
-        </div>
-        {vpnState?.error && <div style={{fontSize:10,color:T.red,marginBottom:8}}>{vpnState.error}</div>}
-        {vpnState?.message && <div style={{fontSize:10,color:T.green,marginBottom:8}}>{vpnState.message}</div>}
-        {!!vpnData?.warning && <div style={{fontSize:10,color:"#c27b00",marginBottom:8}}>{vpnData.warning}</div>}
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
-          <label style={{display:"flex",alignItems:"center",gap:8,padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ink,cursor:"pointer"}}>
-            <input type="checkbox" checked={!!vpnDraft.enabled} onChange={e=>setVpnDraft(prev => ({ ...prev, enabled: !!e.target.checked }))} />
-            <span>VPN activé</span>
-          </label>
-          <label style={{display:"flex",alignItems:"center",gap:8,padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ink}}>
-            <span>Client</span>
-            <select
-              value={vpnDraft.provider}
-              onChange={e=>setVpnDraft(prev => ({ ...prev, provider: e.target.value }))}
-              style={{marginLeft:"auto",height:28,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 8px",fontSize:12,color:T.ink,background:"#fff"}}
-            >
-              <option value="sophos">Sophos Connect</option>
-              <option value="openvpn">OpenVPN</option>
-              <option value="custom">Personnalisé</option>
-            </select>
-          </label>
-        </div>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
-          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:11,color:T.ivoryMuted}}>
-            <span>PID</span>
-            <b style={{color:T.ink,fontFamily:"'DM Mono',monospace"}}>{vpnData?.pid || "—"}</b>
-          </div>
-          <input
-            value={vpnDraft.processNamesRaw}
-            onChange={e=>setVpnDraft(prev => ({ ...prev, processNamesRaw: e.target.value }))}
-            placeholder="Process à détecter (csv) ex: SophosConnect.exe,scservice.exe"
-            style={{height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:11,color:T.ink,outline:"none"}}
-          />
-        </div>
-        <input
-          value={vpnDraft.appBin}
-          onChange={e=>setVpnDraft(prev => ({ ...prev, appBin: e.target.value }))}
-          placeholder={
-            vpnDraft.provider === "sophos"
-              ? "Chemin SophosConnect.exe (laisser vide = auto-détection)"
-              : "Chemin client VPN .exe"
-          }
-          style={{width:"100%",height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none",marginBottom:8}}
-        />
-        <input
-          value={vpnDraft.profilePath}
-          onChange={e=>setVpnDraft(prev => ({ ...prev, profilePath: e.target.value }))}
-          placeholder={vpnDraft.provider === "openvpn" ? "Chemin profil .ovpn (OpenVPN)" : "Profil/shortcut (optionnel)"}
-          style={{width:"100%",height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none",marginBottom:8}}
-        />
-        {vpnDraft.provider === "openvpn" && (
-          <>
-            <input
-              value={vpnDraft.authFile}
-              onChange={e=>setVpnDraft(prev => ({ ...prev, authFile: e.target.value }))}
-              placeholder={vpnCfg?.authFileConfigured ? "Fichier auth-user-pass déjà configuré (laisser vide pour conserver)" : "Chemin fichier auth-user-pass (optionnel)"}
-              style={{width:"100%",height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none",marginBottom:8}}
-            />
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr auto",gap:8,marginBottom:8}}>
-              <input
-                value={vpnDraft.authUsername}
-                onChange={e=>setVpnDraft(prev => ({ ...prev, authUsername: e.target.value }))}
-                placeholder="Login VPN (stocké)"
-                style={{height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none"}}
-              />
-              <input
-                type="password"
-                value={vpnDraft.authPassword}
-                onChange={e=>setVpnDraft(prev => ({ ...prev, authPassword: e.target.value }))}
-                placeholder={vpnCfg?.authPasswordConfigured ? "Nouveau mot de passe VPN (laisser vide pour conserver)" : "Mot de passe VPN (stocké)"}
-                style={{height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none"}}
-              />
-              <button
-                onClick={onClearStoredVpnCredentials}
-                style={{padding:"0 10px",height:34,borderRadius:8,border:"1px solid rgba(243,160,160,0.45)",background:"#fff5f5",color:"#d06d6d",fontSize:11,cursor:"pointer",fontWeight:700}}
-              >
-                Supprimer
-              </button>
-            </div>
-            <div style={{fontSize:10,color:T.ivoryMuted,marginBottom:8}}>
-              Identifiants enregistrés: {vpnCfg?.authPasswordConfigured ? "oui" : "non"}
-            </div>
-          </>
-        )}
-        <input
-          value={vpnDraft.extraArgsRaw}
-          onChange={e=>setVpnDraft(prev => ({ ...prev, extraArgsRaw: e.target.value }))}
-          placeholder="Arguments supplémentaires au lancement (optionnel)"
-          style={{width:"100%",height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none",marginBottom:8}}
-        />
-        <button
-          onClick={onSaveVpn}
-          disabled={!!vpnState?.saving}
-          style={{padding:"8px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#eef6ff",color:T.blue,fontSize:12,cursor:vpnState?.saving?"wait":"pointer",fontWeight:700}}
-        >
-          {vpnState?.saving ? "Enregistrement..." : "Enregistrer configuration VPN"}
-        </button>
-        {!!(vpnData?.logs || []).length && (
-          <div style={{marginTop:10,padding:"8px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#f8fafc",fontSize:10,color:T.ivoryMuted,fontFamily:"'DM Mono',monospace",maxHeight:160,overflow:"auto"}}>
-            {(vpnData.logs || []).slice(-10).map((it, idx) => (
-              <div key={`vpn-log-${idx}`} style={{marginBottom:4}}>
-                [{formatDateTimeFr(it?.at, "--")}]: {String(it?.line || "")}
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       <div style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:12}}>
@@ -38671,6 +39797,17 @@ function ServicesModule({
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,fontSize:10,color:T.ivoryMuted}}>
           <div>Scheduler: {emailStatus?.schedulerRunning ? "actif" : "arrêté"} | Planning: {emailStatus?.scheduleEnabled ? "oui" : "non"}</div>
           <div>Dernier envoi: {emailStatus?.lastSentAt ? formatDateTimeFr(emailStatus.lastSentAt, "—") : "—"}</div>
+        </div>
+        <div style={{marginTop:8,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+          <button
+            onClick={pushToCahierNow}
+            disabled={cahierPushState.pushing}
+            style={{padding:"8px 10px",borderRadius:8,border:"1px solid rgba(175,134,78,0.4)",background:"rgba(175,134,78,0.1)",color:"#7c5b0f",fontSize:12,cursor:cahierPushState.pushing?"wait":"pointer",fontWeight:700}}
+          >
+            {cahierPushState.pushing ? "Push en cours (~1 min)..." : "Pousser vers le Cahier"}
+          </button>
+          {!!cahierPushState.message && <span style={{fontSize:10,color:T.green}}>{String(cahierPushState.message).slice(0, 120)}</span>}
+          {!!cahierPushState.error && <span style={{fontSize:10,color:T.red}}>{String(cahierPushState.error).slice(0, 120)}</span>}
         </div>
         <div style={{marginTop:10,border:`1px solid ${T.border}`,borderRadius:9,padding:8,background:"#fff"}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:6}}>
@@ -38929,10 +40066,6 @@ function ProfilesModule({
   backendCtl,
   confirmAndControl,
   refreshBackendStatus = () => {},
-  vpnState = { loading: false, saving: false, busy: false, error: "", message: "", data: null },
-  refreshVpnStatus = () => {},
-  saveVpnConfig = async () => ({ ok: false }),
-  controlVpn = () => {},
   shutdownInterface,
   updateRunState,
   updateSetupState,
@@ -39313,7 +40446,7 @@ function ProfilesModule({
       webEnabled: !!accessCfgDraft.webEnabled,
       authEnabled: !!accessCfgDraft.authEnabled,
       lanUsernameOnly: !!accessCfgDraft.lanUsernameOnly,
-      requireVpnForWeb: !!accessCfgDraft.requireVpnForWeb,
+      requireVpnForWeb: false,
       sessionHours: Math.max(1, Math.min(72, Number(accessCfgDraft.sessionHours || 12))),
       allowedUsers: String(accessCfgDraft.allowedUsersRaw || "")
         .split(/\r?\n|,|;/)
@@ -39375,11 +40508,9 @@ function ProfilesModule({
       : (lanPreferredAppUrls.length ? lanPreferredAppUrls : (lanAppUrls.length ? lanAppUrls : (lanPreferredUrls.length ? lanPreferredUrls : lanUrls)))
   );
   const lanRecommendedAppUrl = lanDisplayAppUrls[0] || "";
-  const vpnData = vpnState?.data || {};
   const toggleServicesMode = () => setServicesMode(prev => prev === "advanced" ? "simple" : "advanced");
   const onQuickStartApi = () => confirmAndControl("start", "Démarrer API");
   const onQuickRestartApi = () => confirmAndControl("restart", "Redémarrer API");
-  const onQuickConnectVpn = () => controlVpn("connect", "Connecter le VPN");
   return (
     <div style={{padding:"24px 28px 28px",display:"grid",gridTemplateColumns:showServicesCenter?"1fr":"260px 1fr",gap:16}}>
       {!showServicesCenter && (
@@ -39408,7 +40539,7 @@ function ProfilesModule({
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 12px"}}>
               <div>
                 <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontWeight:700,fontSize:16,color:T.ink}}>Centre Services API</div>
-                <div style={{fontSize:11,color:T.ivoryMuted,marginTop:2}}>Exploitation API, VPN et configuration technique</div>
+                <div style={{fontSize:11,color:T.ivoryMuted,marginTop:2}}>Exploitation API et configuration technique</div>
               </div>
               <label style={{display:"inline-flex",alignItems:"center",gap:8,fontSize:12,color:T.ink,cursor:"pointer"}}>
                 <input type="checkbox" checked={servicesMode === "advanced"} onChange={toggleServicesMode} />
@@ -39420,40 +40551,28 @@ function ProfilesModule({
               title="Services API (résumé)"
               subtitle="Vue opérationnelle rapide"
               backendCtl={backendCtl}
-              vpnData={vpnData}
               syncState={syncState}
               onRefreshAll={() => {
                 refreshBackendStatus();
-                refreshVpnStatus();
                 onRefreshAutopilot();
               }}
               onStartApi={onQuickStartApi}
               onRestartApi={onQuickRestartApi}
-              onConnectVpn={onQuickConnectVpn}
             />
 
             {showSimpleServices && (
               <>
-                <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(280px,1fr))",gap:10}}>
-                  <ApiControlCard backendCtl={backendCtl} confirmAndControl={confirmAndControl} />
-                  <VpnControlCard vpnData={vpnData} vpnDraft={{ provider: vpnData?.config?.provider || "openvpn" }} controlVpn={controlVpn} />
-                </div>
+                <ApiControlCard backendCtl={backendCtl} confirmAndControl={confirmAndControl} />
                 {!!backendCtl?.msg && <div style={{fontSize:11,color:T.inkDim}}>{backendCtl.msg}</div>}
-                {!!vpnState?.error && <div style={{fontSize:11,color:T.red}}>{vpnState.error}</div>}
-                {!!vpnState?.message && <div style={{fontSize:11,color:T.green}}>{vpnState.message}</div>}
               </>
             )}
 
             {showAdvancedServices && (
-              <AdvancedSection id="api-vpn-email" title="API, VPN, email et journaux" openSection={openAdvancedSection} setOpenSection={setOpenAdvancedSection}>
+              <AdvancedSection id="api-vpn-email" title="API, email et journaux" openSection={openAdvancedSection} setOpenSection={setOpenAdvancedSection}>
                 <ServicesModule
                   backendCtl={backendCtl}
                   confirmAndControl={confirmAndControl}
                   refreshBackendStatus={refreshBackendStatus}
-                  vpnState={vpnState}
-                  refreshVpnStatus={refreshVpnStatus}
-                  saveVpnConfig={saveVpnConfig}
-                  controlVpn={controlVpn}
                 />
               </AdvancedSection>
             )}
@@ -39473,13 +40592,11 @@ function ProfilesModule({
                 title="Services API (résumé)"
                 subtitle="État global et actions rapides"
                 backendCtl={backendCtl}
-                vpnData={vpnData}
                 syncState={syncState}
-                onRefreshAll={() => { refreshBackendStatus(); refreshVpnStatus(); }}
+                onRefreshAll={() => { refreshBackendStatus(); }}
                 onOpenCenter={onOpenServicesCenter}
                 onStartApi={onQuickStartApi}
                 onRestartApi={onQuickRestartApi}
-                onConnectVpn={onQuickConnectVpn}
                 compact
               />
             )}
@@ -39845,10 +40962,6 @@ function ProfilesModule({
               <input type="checkbox" checked={!!accessCfgDraft.lanUsernameOnly} onChange={e=>setAccessCfgDraft(prev => ({ ...prev, lanUsernameOnly: !!e.target.checked }))} />
               <span>Réseau local: identifiant Windows seul</span>
             </label>
-            <label style={{display:"flex",alignItems:"center",gap:8,padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ink,cursor:"pointer"}}>
-              <input type="checkbox" checked={!!accessCfgDraft.requireVpnForWeb} onChange={e=>setAccessCfgDraft(prev => ({ ...prev, requireVpnForWeb: !!e.target.checked }))} />
-              <span>Exiger VPN OpenVPN pour accès web</span>
-            </label>
           </div>
           <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(220px,1fr))",gap:8,marginBottom:8}}>
             <label style={{display:"flex",alignItems:"center",gap:8,padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ink}}>
@@ -39862,12 +40975,6 @@ function ProfilesModule({
                 style={{marginLeft:"auto",width:80,height:28,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 8px",fontSize:12,color:T.ink,outline:"none"}}
               />
             </label>
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ivoryMuted}}>
-              <span>VPN détecté</span>
-              <b style={{color:accessControlState?.data?.vpnConnected ? T.green : T.red}}>
-                {accessControlState?.data?.vpnConnected ? "Oui" : "Non"}
-              </b>
-            </div>
           </div>
           <div style={{fontSize:10,color:T.ivoryMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:1.1,marginBottom:6}}>
             Utilisateurs Windows autorisés (vide = tous)
@@ -41548,6 +42655,10 @@ export default function App() {
   const [purchaseSupplierJump, setPurchaseSupplierJump] = useState({ key: "", signal: 0 });
   const [salesDayCashModalSignal, setSalesDayCashModalSignal] = useState(0);
   const [sidebarProductSearch, setSidebarProductSearch] = useState("");
+  const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
+  const [headerSearchIndex, setHeaderSearchIndex] = useState(-1);
+  const headerSearchInputRef = useRef(null);
+  const headerSearchBoxRef = useRef(null);
   const [sidebarScannerOpen, setSidebarScannerOpen] = useState(false);
   const [navExpanded, setNavExpanded] = useState(true);
   const [webDesktopSidebarCollapsed, setWebDesktopSidebarCollapsed] = useState(() => {
@@ -41569,6 +42680,17 @@ export default function App() {
     const hasElectronUa = /electron/i.test(ua);
     return !(hasElectronBridge || hasElectronUa);
   }, []);
+  // Interface servie par un serveur distant (coquille "client léger" pointant sur le
+  // serveur central, ou navigateur) : la connexion s impose même en mode bureau.
+  // En local, la coquille ouvre un fichier (file://) ou localhost.
+  const isRemoteServed = useMemo(() => {
+    if (typeof window === "undefined") return false;
+    const proto = String(window.location.protocol || "");
+    const host = String(window.location.hostname || "").trim().toLowerCase();
+    if (proto !== "http:" && proto !== "https:") return false;
+    return !["localhost", "127.0.0.1", "::1", "[::1]", ""].includes(host);
+  }, []);
+  const authGateActive = isWebMode || isRemoteServed;
   const isWebMobile = isWebMode && viewportWidth <= 860;
   const desktopModalPanelMode = !isWebMobile;
   const isTouchLikeClient = useMemo(() => {
@@ -41657,14 +42779,6 @@ export default function App() {
     to: "",
     error: "",
     generatedAt: "",
-  });
-  const [vpnState, setVpnState] = useState({
-    loading: false,
-    saving: false,
-    busy: false,
-    error: "",
-    message: "",
-    data: null,
   });
   const [updateStatus, setUpdateStatus] = useState({ loading: false, checked: false, data: null, error: "" });
   const [updateProgress, setUpdateProgress] = useState({ loading: false, checked: false, data: null, error: "" });
@@ -41898,6 +43012,51 @@ export default function App() {
     }
     openCatalogFromSidebarSearch(result?.product || result);
   }, [openCatalogFromSidebarSearch]);
+  // Recherche globale du header : Ctrl+K pour focus, clic extérieur pour fermer.
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
+        e.preventDefault();
+        headerSearchInputRef.current?.focus();
+        headerSearchInputRef.current?.select();
+      }
+    };
+    const onPointer = (e) => {
+      if (headerSearchBoxRef.current && !headerSearchBoxRef.current.contains(e.target)) setHeaderSearchOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointer);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointer);
+    };
+  }, []);
+  const submitHeaderSearch = useCallback(() => {
+    const picked = headerSearchIndex >= 0 ? sidebarSearchResults[headerSearchIndex] : null;
+    if (picked) openSidebarSearchResult(picked);
+    else submitSidebarSearchToCatalog(sidebarProductSearch);
+    setHeaderSearchOpen(false);
+    setHeaderSearchIndex(-1);
+    headerSearchInputRef.current?.blur();
+  }, [headerSearchIndex, sidebarSearchResults, openSidebarSearchResult, submitSidebarSearchToCatalog, sidebarProductSearch]);
+  const onHeaderSearchKeyDown = useCallback((e) => {
+    const count = sidebarSearchResults.length;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHeaderSearchOpen(true);
+      setHeaderSearchIndex((i) => (count ? (i + 1) % count : -1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHeaderSearchIndex((i) => (count ? (i <= 0 ? count - 1 : i - 1) : -1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      submitHeaderSearch();
+    } else if (e.key === "Escape") {
+      setHeaderSearchOpen(false);
+      setHeaderSearchIndex(-1);
+      e.currentTarget.blur();
+    }
+  }, [sidebarSearchResults.length, submitHeaderSearch]);
   const openCatalogFromSidebarCode = useCallback((rawCode) => {
     const code = String(rawCode || "").trim();
     if (!code) return;
@@ -42222,58 +43381,6 @@ export default function App() {
     setLoginValidatedForTab(false);
     setAuthSessionState({ loading: false, authenticated: false, username: "", mode: "", expiresAt: null, error: "" });
   }, []);
-  const refreshVpnStatus = useCallback(async () => {
-    setVpnState(prev => ({ ...prev, loading: true, error: "" }));
-    try {
-      const r = await fetch(`${API_BASE}/system/vpn/status?nocache=${Date.now()}`, { cache: "no-store", credentials: "include" });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
-      setVpnState(prev => ({ ...prev, loading: false, data: j, error: "" }));
-      return j;
-    } catch (e) {
-      setVpnState(prev => ({ ...prev, loading: false, error: e?.message || "Statut VPN indisponible." }));
-      return null;
-    }
-  }, []);
-  const saveVpnConfig = useCallback(async (payload = {}) => {
-    setVpnState(prev => ({ ...prev, saving: true, error: "", message: "" }));
-    try {
-      const r = await fetch(`${API_BASE}/system/vpn/config`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload || {}),
-        credentials: "include",
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
-      setVpnState(prev => ({ ...prev, saving: false, data: { ...(prev?.data || {}), ...(j || {}) }, error: "", message: j?.message || "Configuration VPN enregistrée." }));
-      await Promise.allSettled([refreshVpnStatus(), refreshAccessControl()]);
-      return { ok: true };
-    } catch (e) {
-      setVpnState(prev => ({ ...prev, saving: false, error: e?.message || "Configuration VPN impossible." }));
-      return { ok: false, message: e?.message || "Configuration VPN impossible." };
-    }
-  }, [refreshVpnStatus, refreshAccessControl]);
-  const controlVpn = useCallback(async (action = "connect", label = "Action VPN", payload = null) => {
-    const normalized = String(action || "").trim().toLowerCase();
-    const ok = window.confirm(`Confirmer: ${label} ?`);
-    if (!ok) return;
-    setVpnState(prev => ({ ...prev, busy: true, error: "", message: "" }));
-    try {
-      const r = await fetch(`${API_BASE}/system/vpn/${encodeURIComponent(normalized)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload || {}),
-        credentials: "include",
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
-      setVpnState(prev => ({ ...prev, busy: false, data: j, error: "", message: j?.message || `Action VPN ${normalized} envoyée.` }));
-      await Promise.allSettled([refreshVpnStatus(), refreshAccessControl()]);
-    } catch (e) {
-      setVpnState(prev => ({ ...prev, busy: false, error: e?.message || "Action VPN impossible." }));
-    }
-  }, [refreshVpnStatus, refreshAccessControl]);
   const refreshBackendStatus = useCallback(async () => {
     try {
       const sup = await fetch(`${API_BASE}/system/supervisor/status`)
@@ -43208,20 +44315,8 @@ export default function App() {
           },
           150000
         );
-        const strictRes = normalizeSalesByRefsPayload(strictRaw);
-        if (hasSalesByRefsData(strictRes)) return strictRes;
-        const relaxedRaw = await fetchJsonWithTimeout(
-          `${API_BASE}/sage/sales-by-refs?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}&strict=0`,
-          { map: {}, amountMap: {} },
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ refs: salesRefs, strict: false }),
-          },
-          150000
-        );
-        const relaxedRes = normalizeSalesByRefsPayload(relaxedRaw);
-        return hasSalesByRefsData(relaxedRes) ? relaxedRes : strictRes;
+        // Filtre ventes strict uniquement (pas de repli élargi qui compterait les transferts).
+        return normalizeSalesByRefsPayload(strictRaw);
       };
       if (!deferHeavyPhase && !canReuseSales && salesRefs.length > 0) {
         const [sageByRefsRes, sageByRefsN1Res] = await Promise.all([
@@ -43760,17 +44855,10 @@ export default function App() {
     && typeof window !== "undefined"
     && ["127.0.0.1", "localhost"].includes(String(window?.location?.hostname || "").trim().toLowerCase())
   );
-  const webDisabledByAdmin = !!(isWebMode && accessCfg && accessCfg.webEnabled === false && !accessCfg?.client?.isLoopback);
-  const webBlockedByVpn = !!(
-    isWebMode
-    && accessCfg
-    && accessCfg.requireVpnForWeb
-    && !accessCfg?.vpnConnected
-    && !accessCfg?.client?.isLoopback
-  );
-  const webAccessBlocked = webDisabledByAdmin || webBlockedByVpn;
+  const webDisabledByAdmin = !!(authGateActive && accessCfg && accessCfg.webEnabled === false && !accessCfg?.client?.isLoopback);
+  const webAccessBlocked = webDisabledByAdmin;
   const authRequiredForClient = !!(
-    isWebMode
+    authGateActive
     && !standaloneInventoryDevBypass
     && (accessCfg ? accessCfg.authRequired !== false : true)
   );
@@ -43809,10 +44897,6 @@ export default function App() {
     backendCtl,
     confirmAndControl,
     refreshBackendStatus,
-    vpnState,
-    refreshVpnStatus,
-    saveVpnConfig,
-    controlVpn,
     shutdownInterface,
     updateRunState,
     updateSetupState,
@@ -43848,7 +44932,7 @@ export default function App() {
     menuAccessOptions: runtimeMenuAccessOptions,
   };
   const CONTENT = {
-    home:<HomeDashboardModule salesData={salesMonthly} syncStamp={syncState.lastSync} dataVersion={version} onOpenModule={setActive} onOpenProduct={openProductModalById} onOpenPurchasesOpenOrders={openPurchasesOpenOrdersModal} mobileMode={isWebMobile} />,
+    home:<HomeDashboardModule salesData={salesMonthly} promotions={sagePromotions} syncStamp={syncState.lastSync} dataVersion={version} onOpenModule={setActive} onOpenProduct={openProductModalById} onOpenPurchasesOpenOrders={openPurchasesOpenOrdersModal} mobileMode={isWebMobile} />,
     services:<ProfilesModule {...profilesModuleProps} servicesCenterMode onOpenServicesCenter={()=>setActive("services")} />,
     runtime:<RuntimeControlModule backendCtl={backendCtl} confirmAndControl={confirmAndControl} refreshBackendStatus={refreshBackendStatus} />,
     inventory:<InventoryModule products={PRODUCTS} onOpenProduct={openProductModalById} onOpenPurchases={()=>setActive("purchases")} mobileMode={isWebMobile} standaloneMode={standaloneModule === "inventory"} />,
@@ -43864,7 +44948,7 @@ export default function App() {
       modalDesktopMode={desktopModalPanelMode}
       onOpenProductByRef={openCatalogFromSidebarCode}
     />,
-    sales:<SalesModule salesData={salesMonthly} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} webDesktopMode={isWebMode && !isWebMobile} openDayCashSignal={salesDayCashModalSignal} />,
+    sales:<SalesModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} webDesktopMode={isWebMode && !isWebMobile} openDayCashSignal={salesDayCashModalSignal} />,
     images:<ImagesModule activePromoByRef={activePromoByRef} />,
     reporting:<ReportingModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} onProductContextMenu={openProductContextMenu} onRefreshData={() => syncLiveData(true)} />,
     labels:<LabelPrintModule />,
@@ -43946,13 +45030,13 @@ export default function App() {
     Promise.allSettled([refreshAccessControl(), refreshAuthSession()]);
   }, [refreshAccessControl, refreshAuthSession]);
   useEffect(() => {
-    if (!isWebMode || appAccessGranted) return undefined;
+    if (!authGateActive || appAccessGranted) return undefined;
     const retry = () => {
       Promise.allSettled([refreshAccessControl(), refreshAuthSession()]);
     };
     const id = setInterval(retry, 10000);
     return () => clearInterval(id);
-  }, [isWebMode, appAccessGranted, refreshAccessControl, refreshAuthSession]);
+  }, [authGateActive, appAccessGranted, refreshAccessControl, refreshAuthSession]);
   useEffect(() => {
     if (!appAccessGranted) return;
     let hydrated = false;
@@ -44059,12 +45143,6 @@ export default function App() {
     const id = setInterval(refreshConnectorStatus, 12000);
     return () => clearInterval(id);
   }, [refreshConnectorStatus, appAccessGranted]);
-  useEffect(() => {
-    if (!appAccessGranted || !systemPanelsActive) return undefined;
-    refreshVpnStatus();
-    const id = setInterval(refreshVpnStatus, 9000);
-    return () => clearInterval(id);
-  }, [refreshVpnStatus, appAccessGranted, systemPanelsActive]);
   useEffect(() => {
     if (!appAccessGranted || allowModuleWithoutLiveData || hasLiveData || syncState.loading) return undefined;
     if (syncState.lastSync && !syncState.error) return undefined;
@@ -44184,7 +45262,7 @@ export default function App() {
     !isWebMode
     && syncState.loading
   );
-  if (isWebMode && (accessControlState.loading || authSessionState.loading)) {
+  if (authGateActive && (accessControlState.loading || authSessionState.loading)) {
     return (
       <div style={{minHeight:"100vh",display:"grid",placeItems:"center",background:"linear-gradient(180deg,#f2f7fd 0%,#e8eef6 100%)",fontFamily:"'Open Sans','Segoe UI',sans-serif"}}>
         <style>{`@keyframes hiSpin{to{transform:rotate(360deg)}}`}</style>
@@ -44202,12 +45280,10 @@ export default function App() {
         <div style={{width:"min(560px,96vw)",background:"#fff",border:`1px solid ${T.border}`,borderRadius:16,padding:"20px 18px",boxShadow:"0 18px 40px rgba(15,23,42,.12)"}}>
           <div style={{fontSize:11,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1.2,fontWeight:700}}>House Insight</div>
           <div style={{fontSize:30,fontWeight:800,color:T.ink,fontFamily:"'Montserrat','Open Sans',sans-serif",lineHeight:1.1,marginTop:2}}>
-            {webDisabledByAdmin ? "Diffusion web désactivée" : "VPN requis"}
+            Diffusion web désactivée
           </div>
           <div style={{marginTop:8,fontSize:12,color:T.inkDim,lineHeight:1.5}}>
-            {webDisabledByAdmin
-              ? "L’accès réseau est désactivé par l’administrateur. Connectez-vous en local sur le poste principal pour le réactiver."
-              : "Cette interface nécessite une connexion OpenVPN active. Connectez d'abord le VPN puis actualisez la page."}
+            L’accès réseau est désactivé par l’administrateur. Connectez-vous en local sur le poste principal pour le réactiver.
           </div>
         </div>
       </div>
@@ -44267,6 +45343,23 @@ export default function App() {
         .hi-gt-sub{font-size:10px;color:rgba(255,255,255,.58);line-height:1}
         .hi-gt-sep{flex:1}
         .hi-gt-link{font-size:11px;color:rgba(255,255,255,.78);padding:0 6px;font-weight:600}
+        .hi-gt-search{position:relative;flex:0 1 420px;min-width:220px;margin-left:8px}
+        .hi-gt-search-field{display:flex;align-items:center;gap:8px;height:34px;padding:0 6px 0 12px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);transition:background .15s,border-color .15s}
+        .hi-gt-search-field:focus-within,.hi-gt-search-field.is-open{background:rgba(255,255,255,.14);border-color:rgba(96,165,250,.7)}
+        .hi-gt-search-field input{flex:1;min-width:0;border:none;background:transparent;outline:none;color:#fff;font-size:12px;font-family:inherit}
+        .hi-gt-search-field input::placeholder{color:rgba(255,255,255,.5)}
+        .hi-gt-search-kbd{font-size:9px;font-weight:700;color:rgba(255,255,255,.5);border:1px solid rgba(255,255,255,.18);border-radius:5px;padding:1px 5px;white-space:nowrap}
+        .hi-gt-search-btn{height:24px;padding:0 9px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:rgba(255,255,255,.82);font-size:10px;font-weight:700;cursor:pointer;font-family:inherit}
+        .hi-gt-search-btn:hover{background:rgba(255,255,255,.16)}
+        .hi-gt-search-menu{position:absolute;top:calc(100% + 6px);left:0;right:0;min-width:360px;background:#fff;border-radius:14px;border:1px solid rgba(15,23,42,.1);box-shadow:0 18px 40px rgba(15,23,42,.22);padding:6px;display:grid;gap:2px;z-index:1300;max-height:420px;overflow:auto}
+        .hi-gt-search-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;width:100%;padding:8px 10px;border:none;border-radius:10px;background:transparent;text-align:left;cursor:pointer;font-family:inherit}
+        .hi-gt-search-item.is-active{background:#eff4ff}
+        .hi-gt-search-tag{font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;padding:2px 7px;border-radius:999px;background:#f1f5f9;color:#475569}
+        .hi-gt-search-tag.is-supplier{background:#fef3c7;color:#92400e}
+        .hi-gt-search-label{font-size:12px;font-weight:600;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .hi-gt-search-meta{font-size:11px;color:#64748b;font-family:'DM Mono',monospace;white-space:nowrap}
+        .hi-gt-search-all{display:block;font-size:11px;font-weight:700;color:#2563eb;border-top:1px solid #eef2f7;border-radius:0 0 10px 10px;margin-top:2px}
+        .hi-gt-search-empty{padding:10px 12px;font-size:11px;color:#64748b}
         .hi-gt-badge{font-size:10px;padding:4px 9px;border-radius:999px;background:rgba(255,255,255,.06);color:rgba(255,255,255,.72);border:1px solid rgba(255,255,255,.1)}
         .hi-body{display:flex;flex:1;overflow:hidden}
         .hi-body-web{padding:18px;gap:18px;background:
@@ -44393,6 +45486,87 @@ export default function App() {
         </div>
         <div className="hi-gt-sep"/>
         {!isWebMobile && <div className="hi-gt-link">{am.label}</div>}
+        {!isWebMobile && (
+          <div ref={headerSearchBoxRef} className="hi-gt-search">
+            <div className={`hi-gt-search-field${headerSearchOpen ? " is-open" : ""}`}>
+              <UiIcon name="catalog" size={14} color="rgba(255,255,255,.6)" />
+              <input
+                ref={headerSearchInputRef}
+                value={sidebarProductSearch}
+                onChange={(e) => {
+                  setSidebarProductSearch(e.target.value);
+                  setHeaderSearchOpen(true);
+                  setHeaderSearchIndex(-1);
+                }}
+                onFocus={() => setHeaderSearchOpen(true)}
+                onKeyDown={onHeaderSearchKeyDown}
+                placeholder="Rechercher article, réf, fournisseur…"
+                aria-label="Recherche globale"
+              />
+              {sidebarProductSearch ? (
+                <button
+                  type="button"
+                  className="hi-gt-search-btn"
+                  title="Effacer"
+                  onClick={() => { setSidebarProductSearch(""); setHeaderSearchIndex(-1); headerSearchInputRef.current?.focus(); }}
+                >
+                  ×
+                </button>
+              ) : (
+                <span className="hi-gt-search-kbd">Ctrl K</span>
+              )}
+              <button type="button" className="hi-gt-search-btn" title="Scanner un code-barres" onClick={() => setSidebarScannerOpen(true)}>
+                Scan
+              </button>
+            </div>
+            {headerSearchOpen && String(sidebarProductSearch || "").trim().length >= 2 && (
+              <div className="hi-gt-search-menu" role="listbox">
+                {sidebarSearchResults.length === 0 && (
+                  <div className="hi-gt-search-empty">Aucune suggestion — Entrée pour chercher dans le catalogue.</div>
+                )}
+                {sidebarSearchResults.map((res, idx) => {
+                  const isSupplier = res.type === "supplier";
+                  const p = res.product || {};
+                  const s = res.supplier || {};
+                  return (
+                    <button
+                      type="button"
+                      key={res.key}
+                      role="option"
+                      aria-selected={idx === headerSearchIndex}
+                      className={`hi-gt-search-item${idx === headerSearchIndex ? " is-active" : ""}`}
+                      onMouseEnter={() => setHeaderSearchIndex(idx)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        openSidebarSearchResult(res);
+                        setHeaderSearchOpen(false);
+                        setHeaderSearchIndex(-1);
+                      }}
+                    >
+                      <span className={`hi-gt-search-tag${isSupplier ? " is-supplier" : ""}`}>{isSupplier ? "Fournisseur" : "Article"}</span>
+                      <span className="hi-gt-search-label">{mojibakeFix(isSupplier ? s.supplier : p.name) || "—"}</span>
+                      <span className="hi-gt-search-meta">
+                        {isSupplier
+                          ? `${Math.round(toNum(s.refs || 0)).toLocaleString("fr-FR")} réf.`
+                          : `${mojibakeFix(p.displayRef || p.ref || "")} · ${Math.round(toNum(p.stock || 0)).toLocaleString("fr-FR")} u.`}
+                      </span>
+                    </button>
+                  );
+                })}
+                {sidebarSearchResults.length > 0 && (
+                  <button
+                    type="button"
+                    className="hi-gt-search-item hi-gt-search-all"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { submitSidebarSearchToCatalog(sidebarProductSearch); setHeaderSearchOpen(false); }}
+                  >
+                    Voir tous les résultats pour « {sidebarProductSearch.trim()} » dans le catalogue ↵
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <div className="hi-gt-sep"/>
         <div style={{display:"flex",alignItems:"center",gap:10}}>
           {[{l:"Sage",ok:backendCtl.online && syncState.status.sage},{l:"PrestaShop",ok:backendCtl.online && syncState.status.presta}].map(s=>(
