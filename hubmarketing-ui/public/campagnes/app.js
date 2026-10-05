@@ -710,7 +710,7 @@ function catalogRow(p, isSel, locked) {
   const m = lineMetrics(p, salesOf(p.ref), 0);
   return `<tr class="${isSel ? 'sel' : ''}">
     <td class="ctr"><input type="checkbox" class="chk" data-action="toggle" data-ref="${esc(p.ref)}" ${isSel ? 'checked' : ''} ${locked ? 'disabled' : ''} aria-label="Sélectionner ${esc(p.name)}"></td>
-    <td><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.supplier ? ` · ${esc(p.supplier)}` : ''}</div></td>
+    <td><div class="prow">${rowThumb(p.ref)}<div><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.supplier ? ` · ${esc(p.supplier)}` : ''}</div></div></div></td>
     <td>${p.family ? `<span class="chip">${esc(p.family)}</span>` : ''}</td>
     <td class="num">${money(p.priceTtc)}</td>
     <td><div><b>${int(p.stock)} u.</b> ${m.status === 'rupture' ? '<span class="badge red"><i class="fa-solid fa-triangle-exclamation"></i> Risque</span>' : ''}</div><div class="psub" title="Stock par dépôt">${depotDetail(p)}</div></td>
@@ -843,7 +843,7 @@ function decisionRow({ item, product: p, m }, rights) {
   }
   const alert = m.marginAlert && item.remisePct > 0;
   return `<tr>
-    <td><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.taxKnown ? ` · TGC ${int(p.taxRate)} %` : ' · <span class="bad-t">TGC inconnue</span>'}</div></td>
+    <td><div class="prow">${rowThumb(p.ref)}<div><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.taxKnown ? ` · TGC ${int(p.taxRate)} %` : ' · <span class="bad-t">TGC inconnue</span>'}</div></div></div></td>
     <td class="num">${money(p.priceTtc)}</td>
     <td><b>${int(p.stock)} u.</b><div class="psub">${depotDetail(p)}</div></td>
     <td class="num">${int(m.sales3m)}</td>
@@ -945,25 +945,56 @@ function saveCreativePrefs() {
 loadCreativePrefs();
 
 // Photo produit PrestaShop (même origine : téléchargeable et affichable).
-async function loadCover(ref) {
-  if (state.covers.has(ref)) return;
+// Chargées 4 par 4 ; chaque miniature déjà affichée est mise à jour sur place (pas de re-rendu).
+const coverQueue = [];
+let coverRunning = 0;
+function loadCover(ref) {
+  if (!ref || state.covers.has(ref)) return;
   state.covers.set(ref, { status: 'loading' });
-  try {
-    const { json } = await api(`/api/prestashop/url-by-reference?ref=${encodeURIComponent(ref)}`);
-    const id = Number(json?.productId || 0);
-    state.covers.set(ref, id ? { status: 'ok', url: `/api/prestashop/product-cover/${id}` } : { status: 'none' });
-  } catch {
-    state.covers.set(ref, { status: 'none' });
+  coverQueue.push(ref);
+  pumpCovers();
+}
+function pumpCovers() {
+  while (coverRunning < 4 && coverQueue.length) {
+    const ref = coverQueue.shift();
+    coverRunning += 1;
+    api(`/api/prestashop/url-by-reference?ref=${encodeURIComponent(ref)}`)
+      .then(({ json }) => {
+        const id = Number(json?.productId || 0);
+        state.covers.set(ref, id ? { status: 'ok', url: `/api/prestashop/product-cover/${id}` } : { status: 'none' });
+      })
+      .catch(() => state.covers.set(ref, { status: 'none' }))
+      .finally(() => {
+        coverRunning -= 1;
+        document.querySelectorAll(`[data-cover="${CSS.escape(ref)}"]`).forEach((el) => { el.innerHTML = coverInner(ref); });
+        pumpCovers();
+      });
   }
-  if (state.tab === 'creation') renderCreation();
+}
+function coverInner(ref) {
+  const c = state.covers.get(ref);
+  return c?.status === 'ok' ? `<img src="${c.url}" alt="" loading="lazy">`
+    : c?.status === 'none' ? '<i class="fa-regular fa-image" title="Pas de photo sur le site"></i>'
+      : c?.status === 'loading' ? '<span class="spin"></span>' : '<i class="fa-regular fa-image"></i>';
 }
 function coverHtml(ref) {
-  const c = state.covers.get(ref);
-  const inner = c?.status === 'ok' ? `<img src="${c.url}" alt="" loading="lazy">`
-    : c?.status === 'none' ? '<i class="fa-regular fa-image" title="Pas de photo sur le site"></i>'
-      : '<span class="spin"></span>';
-  return `<div class="thumb" data-cover="${esc(ref)}">${inner}</div>`;
+  return `<div class="thumb" data-cover="${esc(ref)}">${coverInner(ref)}</div>`;
 }
+// Miniature de ligne (étapes 2 et 3) : chargée quand elle devient visible à l'écran.
+const rowThumb = (ref) => `<div class="thumb sm" data-cover="${esc(ref)}" data-lazy-cover>${coverInner(ref)}</div>`;
+const coverObserver = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    coverObserver.unobserve(e.target);
+    loadCover(e.target.dataset.cover);
+  }
+}, { rootMargin: '300px' }) : null;
+new MutationObserver(() => {
+  document.querySelectorAll('[data-lazy-cover]:not([data-watched])').forEach((el) => {
+    el.dataset.watched = '1';
+    if (coverObserver) coverObserver.observe(el); else loadCover(el.dataset.cover);
+  });
+}).observe(document.body, { childList: true, subtree: true });
 
 // Copie dans le presse-papiers, y compris en HTTP (http://house n'est pas un « contexte sécurisé »).
 async function copyText(text) {
