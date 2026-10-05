@@ -171,12 +171,14 @@ $('#loginForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   $('#lgError').textContent = '';
   try {
-    const r = await fetch('/api/campaigns/auth/login', {
+    const post = (url) => fetch(url, {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: $('#lgUser').value, password: $('#lgPass').value }),
-    });
-    const json = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(json.error || 'Connexion refusée.');
+    }).then(async (r) => ({ r, json: await r.json().catch(() => ({})) }));
+    // Compte House Insight d'abord ; compte Windows (ex. administrateur) : connexion Windows.
+    let { r, json } = await post('/api/campaigns/auth/login');
+    if (r.status === 404 && json?.code === 'NOT_LOCAL_ACCOUNT') ({ r, json } = await post('/api/system/auth/login'));
+    if (!r.ok || json?.ok === false) throw new Error(json.error || json.message || 'Connexion refusée.');
     $('#lgPass').value = '';
     await start();
   } catch (e) { $('#lgError').textContent = e.message; }
