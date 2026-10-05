@@ -1377,7 +1377,8 @@ function renderAdmin() {
       ${(d.folders || []).length ? d.folders.map((c) => `<tr><td class="pname">${esc(c.name)}${c.status === 'validated' && c.updatedBy ? `<div class="psub">validée par ${esc(c.updatedBy)}</div>` : ''}</td>
         <td class="small">${frDate(c.startDate)} → ${frDate(c.endDate)}</td><td>${statusBadge(c)}</td>
         <td class="num">${int(c.products)}</td><td class="num">${int(c.discounted)}</td>
-        <td class="num"><a class="btn primary sm" href="/api/campaigns/${encodeURIComponent(c.id)}/export.zip" data-action="zip-download"><i class="fa-solid fa-download"></i> Télécharger le ZIP</a></td></tr>`).join('')
+        <td class="num" style="white-space:nowrap"><a class="btn soft sm" href="/studio/?campaign=${encodeURIComponent(c.id)}" target="_blank" rel="noopener" data-action="canva-studio" data-id="${esc(c.id)}" title="Produits à gauche, Canva à droite (dans House Insight)"><i class="fa-solid fa-palette"></i> Studio Canva</a>
+          <a class="btn primary sm" href="/api/campaigns/${encodeURIComponent(c.id)}/export.zip" data-action="zip-download"><i class="fa-solid fa-download"></i> Télécharger le ZIP</a></td></tr>`).join('')
         : '<tr><td colspan="6" class="empty">Aucune campagne en cours ou à venir avec des produits.</td></tr>'}
       </tbody></table></div></div>
     ${renderAccessEditor(a)}
@@ -1566,6 +1567,10 @@ document.addEventListener('click', (ev) => {
     const c = getActive();
     copyText(buildStrategyPrompt({ campaign: c, strategy: state.strategy.data, products: creativeProducts() }))
       .then((ok) => notify(ok ? 'ok' : 'warn', ok ? 'Consigne du plan média copiée : collez-la dans ChatGPT.' : 'Copie impossible.'));
+  }
+  else if (action === 'canva-studio' && typeof window.desktopShell?.openCanvaStudio === 'function') {
+    ev.preventDefault(); // dans House Insight : fenêtre partagée produits | Canva
+    window.desktopShell.openCanvaStudio(el.dataset.id);
   }
   else if (action === 'zip-download') notify('info', 'Préparation du dossier : récupération des photos sur le site, le téléchargement démarre dans quelques secondes…');
   else if (action === 'creative-format') { state.creative.format = el.dataset.format; saveCreativePrefs(); renderCreation(); }

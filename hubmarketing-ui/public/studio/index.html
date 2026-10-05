@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Studio Canva · House Store</title>
+  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/studio/studio.css">
+</head>
+<body>
+  <section id="login" class="login" hidden>
+    <form id="loginForm" class="login-card">
+      <h1><i class="fa-solid fa-palette"></i> Studio Canva</h1>
+      <p class="muted">Connectez-vous avec votre identifiant de la page Campagnes.</p>
+      <label for="lgUser">Identifiant</label>
+      <input id="lgUser" autocomplete="username" required>
+      <label for="lgPass">Mot de passe</label>
+      <input id="lgPass" type="password" autocomplete="current-password" required>
+      <p id="lgError" class="error" role="alert"></p>
+      <button class="btn primary" type="submit">Se connecter</button>
+    </form>
+  </section>
+
+  <main id="app" hidden>
+    <header class="head">
+      <div class="title"><i class="fa-solid fa-palette"></i> Studio Canva</div>
+      <select id="campaign" aria-label="Campagne"></select>
+      <div class="tools">
+        <div class="search"><i class="fa-solid fa-magnifying-glass"></i><input id="search" type="search" placeholder="Rechercher un produit…" aria-label="Rechercher un produit"></div>
+        <label class="toggle"><input type="checkbox" id="onlyPromo"> Remisés</label>
+      </div>
+      <p class="hint" id="hint"></p>
+    </header>
+    <div id="list" class="list" aria-live="polite"></div>
+    <footer class="foot">
+      <span id="count" class="muted small"></span>
+      <a class="btn sm" id="zipLink" href="#" download><i class="fa-solid fa-file-zipper"></i> Dossier ZIP</a>
+    </footer>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="/studio/studio.js"></script>
+</body>
+</html>

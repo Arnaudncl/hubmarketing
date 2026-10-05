@@ -21,7 +21,7 @@ import {
 } from './access.js';
 import { buildDashboard } from './dashboard.js';
 import { createVisualStore, VISUAL_MAX_BYTES } from './visuals.js';
-import { buildCampaignZip } from './export.js';
+import { buildCampaignZip, campaignRows } from './export.js';
 import { sanitizeStrategy } from './strategy.js';
 import { createChatStore, createChatRouter } from './chat.js';
 
@@ -461,6 +461,39 @@ export function createCampaignsRouter({
     const price = Number(p.price || 0);
     return { price: price > 0 ? Math.round(price) : null, family: p.collection && p.collection !== 'Collection House' ? p.collection : '' };
   };
+  // Studio Canva (administrateur) : produits de la campagne pour le volet gauche, photos servies
+  // par le serveur (jamais d'URL publique), mises en cache quelques minutes.
+  const studioImages = new Map(); // ref -> { at, img }
+  const STUDIO_IMAGE_TTL_MS = 10 * 60 * 1000;
+  router.get('/:id/studio', need('admin', 'Le Studio Canva est réservé à l’administrateur.'), async (req, res) => {
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    try {
+      const rows = await campaignRows(campaign, fetchProductInfo);
+      res.json({
+        campaign: { id: campaign.id, name: campaign.name, startDate: campaign.startDate, endDate: campaign.endDate, status: campaign.status },
+        products: rows.map((r) => ({ ...r, image: `/api/campaigns/${campaign.id}/studio/image/${encodeURIComponent(r.ref)}` })),
+      });
+    } catch (e) { res.status(500).json({ error: `Lecture des produits impossible : ${e.message}` }); }
+  });
+  router.get('/:id/studio/image/:ref', need('admin', 'Le Studio Canva est réservé à l’administrateur.'), async (req, res) => {
+    const campaign = store.get(req.params.id);
+    const ref = String(req.params.ref || '').toUpperCase();
+    if (!campaign || !(campaign.items || []).some((i) => i.ref === ref)) return res.status(404).json({ error: 'Produit introuvable.' });
+    let hit = studioImages.get(ref);
+    if (!hit || Date.now() - hit.at > STUDIO_IMAGE_TTL_MS) {
+      let img = null;
+      try { img = await fetchProductImage(ref); } catch { img = null; }
+      hit = { at: Date.now(), img };
+      studioImages.set(ref, hit);
+      if (studioImages.size > 300) studioImages.delete(studioImages.keys().next().value);
+    }
+    if (!hit.img) return res.status(404).json({ error: 'Pas de photo pour ce produit.' });
+    res.setHeader('Content-Type', hit.img.contentType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=600');
+    res.send(hit.img.buffer);
+  });
+
   router.get('/:id/export.zip', need('admin', 'Le dossier de campagne est réservé à l’administrateur.'), async (req, res) => {
     const campaign = store.get(req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });

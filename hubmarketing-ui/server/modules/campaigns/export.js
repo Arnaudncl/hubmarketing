@@ -70,7 +70,8 @@ async function mapLimit(list, limit, fn) {
 
 // fetchImage(ref) -> { buffer, contentType } | null
 // fetchInfo(ref) -> { price, family } | null : prix Sage actuel (si non enregistré) et famille (sous-titre Canva).
-export async function buildCampaignZip(campaign, { fetchImage, fetchInfo = async () => null }) {
+// Lignes produits de la campagne avec prix et famille Sage actuels (dossier ZIP et Studio Canva).
+export async function campaignRows(campaign, fetchInfo = async () => null) {
   const prices = {};
   const families = {};
   await mapLimit((campaign?.items || []).map((i) => i.ref), IMAGE_CONCURRENCY, async (ref) => {
@@ -79,7 +80,11 @@ export async function buildCampaignZip(campaign, { fetchImage, fetchInfo = async
     prices[ref] = info?.price ?? null;
     families[ref] = info?.family || '';
   });
-  const rows = exportRows(campaign, prices, families);
+  return exportRows(campaign, prices, families);
+}
+
+export async function buildCampaignZip(campaign, { fetchImage, fetchInfo = async () => null }) {
+  const rows = await campaignRows(campaign, fetchInfo);
   const folder = safeFileName(`Campagne ${campaign.name}`);
   const zip = new JSZip();
   const root = zip.folder(folder);

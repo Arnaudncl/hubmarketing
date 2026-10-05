@@ -527,3 +527,37 @@ test('API messagerie : envoi, non-lus, pièce jointe et message privé protégé
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Studio Canva : lignes produits (prix enregistré ou prix Sage actuel) et accès administrateur', async () => {
+  const { campaignRows } = await import('./export.js');
+  const rows = await campaignRows({ items: [
+    { ref: 'A1', name: 'Canapé', remisePct: 20, snapshot: { priceTtc: 189900, discountedTtc: 151920 } },
+    { ref: 'B2', name: 'Lampe', remisePct: 10 },
+  ] }, async (ref) => (ref === 'B2' ? { price: 5000, family: 'Luminaires' } : null));
+  assert.deepEqual(rows.map((r) => [r.ref, r.priceTtc, r.discountedTtc, r.family]), [['A1', 189900, 151920, ''], ['B2', 5000, 4500, 'Luminaires']]);
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-api-'));
+  const access = createAccessStore({ dataDir: dir });
+  access.save({ roles: DEFAULT_ROLES, users: [{ username: 'gerant.s', role: 'gerant', auth: 'local' }] }, 'test');
+  const pwd = `Studio-${Math.random().toString(36).slice(2)}-Pwd`;
+  access.setPassword('gerant.s', pwd, 'test');
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({
+    dataDir: dir, isServerLocal: () => false, resolveSession: () => null,
+    runReportingQuery: async () => [], isReportingEnabled: () => false,
+    salesLinesTable: 'x', salesDateColumn: 'x', salesFilterSql: '1=1', createPromotionsBatch: async () => ({ status: 200, json: {} }),
+  }));
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  try {
+    const login = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'gerant.s', password: pwd }) });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const created = await (await fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ name: 'Test', startDate: '2026-11-01', endDate: '2026-11-30' }) })).json();
+    assert.equal((await fetch(`${base}/${created.campaign.id}/studio`, { headers: { Cookie: cookie } })).status, 403);
+    assert.equal((await fetch(`${base}/${created.campaign.id}/studio/image/A1`, { headers: { Cookie: cookie } })).status, 403);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
