@@ -19174,7 +19174,15 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
       currentPath: toPath(currentSeries),
       previousPath: toPath(previousSeries),
       cashPath: cashSeries.length === n ? toPath(cashSeries, "amountTtc") : "",
-      points: currentSeries.map((p, i) => ({ x: xAt(i), y: yAt(p?.amountHt), label: p?.label, amountHt: toNum(p?.amountHt) })),
+      points: currentSeries.map((p, i) => ({
+        x: xAt(i),
+        y: yAt(p?.amountHt),
+        label: p?.label,
+        amountHt: toNum(p?.amountHt),
+        previousHt: previousSeries[i] ? toNum(previousSeries[i]?.amountHt) : null,
+        cashTtc: cashSeries.length === n ? toNum(cashSeries[i]?.amountTtc) : null,
+      })),
+      plotW, padR,
       xTicks: currentSeries.map((p, i) => ({ x: xAt(i), label: p?.label })).filter((_, i) => i % tickEvery === 0),
     };
   }, [salesLiveDashboard.data]);
@@ -19246,6 +19254,33 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     openSalesLiveDashboard(salesLiveDashboard.granularity, toIsoDay(d));
   };
   const dashboardGranularityLabels = { day: "Jour", week: "Semaine", month: "Mois" };
+  const [dashboardHoverIdx, setDashboardHoverIdx] = useState(null);
+  // Onglets "Encaissements | Chiffre d'affaires" : les deux fenêtres restent séparées, on bascule de l'une à l'autre.
+  const renderCashSalesTabs = (activeTab) => (
+    <div role="tablist" style={{display:"inline-flex",border:`1px solid ${T.border}`,borderRadius:999,overflow:"hidden"}}>
+      {[["payments", "Encaissements"], ["sales", "Chiffre d'affaires"]].map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === id}
+          onClick={() => {
+            if (activeTab === id) return;
+            if (id === "sales") {
+              setPaymentsModal(prev => ({ ...prev, open: false }));
+              openSalesLiveDashboard("day", toIsoDay(new Date()));
+            } else {
+              setSalesLiveDashboard(prev => ({ ...prev, open: false }));
+              openPaymentsBreakdown("today");
+            }
+          }}
+          style={{padding:"6px 14px",fontSize:11,fontWeight:700,border:"none",cursor:activeTab === id ? "default" : "pointer",background:activeTab === id ? T.ink : "transparent",color:activeTab === id ? "#fff" : T.ivoryMuted,fontFamily:"inherit"}}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
   const lastOpenDayCashSignalRef = useRef(0);
   useEffect(() => {
     const signal = toNum(openDayCashSignal || 0);
@@ -20245,9 +20280,12 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
       {paymentsModal.open && (
         <div onClick={() => setPaymentsModal(prev => ({ ...prev, open: false }))} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.58)",zIndex:951,display:"grid",placeItems:"center",padding:16}}>
           <div onClick={e => e.stopPropagation()} style={{width:"min(1120px,96vw)",maxHeight:"88vh",overflow:"hidden",background:T.panel,border:`1px solid ${T.border}`,borderRadius:14,display:"flex",flexDirection:"column"}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 12px",borderBottom:`1px solid ${T.border}`}}>
-              <div style={{fontSize:12,fontWeight:700,color:T.ink}}>
-                {paymentsModal.title}
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 12px",borderBottom:`1px solid ${T.border}`,gap:8,flexWrap:"wrap"}}>
+              <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+                {renderCashSalesTabs("payments")}
+                <div style={{fontSize:12,fontWeight:700,color:T.ink}}>
+                  {paymentsModal.title}
+                </div>
               </div>
               <button onClick={() => setPaymentsModal(prev => ({ ...prev, open: false }))} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:"pointer"}}>Fermer</button>
             </div>
@@ -20480,7 +20518,8 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
         <div onClick={() => setSalesLiveDashboard(prev => ({ ...prev, open: false }))} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.58)",zIndex:952,display:"grid",placeItems:"center",padding:16}}>
           <div onClick={e => e.stopPropagation()} style={{width:"min(1180px,97vw)",maxHeight:"92vh",overflow:"hidden",background:T.panel,border:`1px solid ${T.border}`,borderRadius:14,display:"flex",flexDirection:"column"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 16px",borderBottom:`1px solid ${T.border}`,flexWrap:"wrap",gap:8}}>
-              <div style={{display:"flex",alignItems:"center",gap:10}}>
+              <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+                {renderCashSalesTabs("sales")}
                 <div style={{fontSize:14,fontWeight:800,color:T.ink}}>Tableau de bord des ventes</div>
                 {d?.isToday && (
                   <span style={{display:"inline-flex",alignItems:"center",gap:5,fontSize:10,fontWeight:700,color:T.green,background:T.green+"16",padding:"3px 9px",borderRadius:999}}>
@@ -20550,14 +20589,14 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
                         {dashboardTrendBadge(trend.docsPct)}
                       </div>
                       <div style={{fontSize:22,fontWeight:800,color:T.ink,marginTop:6}}>{parseNum(kpiCurrent.docs)}</div>
-                      <div style={{fontSize:10,color:T.ivoryMuted,marginTop:4}}>Panier moyen: {money(toNum(kpiCurrent.panierMoyen))}</div>
+                      <div style={{fontSize:10,color:T.ivoryMuted,marginTop:4}}>Panier moyen: {money(Math.round(toNum(kpiCurrent.panierMoyen)))}</div>
                     </div>
                     <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:14,background:"#fff"}}>
                       <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
                         <div style={{fontSize:11,color:T.ivoryMuted,fontWeight:600}}>Panier moyen HT</div>
                         {dashboardTrendBadge(trend.panierMoyenPct)}
                       </div>
-                      <div style={{fontSize:22,fontWeight:800,color:T.ink,marginTop:6}}>{money(toNum(kpiCurrent.panierMoyen))}</div>
+                      <div style={{fontSize:22,fontWeight:800,color:T.ink,marginTop:6}}>{money(Math.round(toNum(kpiCurrent.panierMoyen)))}</div>
                       <div style={{fontSize:10,color:T.ivoryMuted,marginTop:4}}>par commande</div>
                     </div>
                     <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:14,background:"#fff"}}>
@@ -20576,8 +20615,18 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
                     <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:14,background:"#fff"}}>
                       <div style={{fontSize:12,fontWeight:700,color:T.ink,marginBottom:2}}>{chartTitle}</div>
                       <div style={{fontSize:10,color:T.ivoryMuted,marginBottom:8}}>Comparaison avec la période précédente</div>
-                      {dashboardChart && (
-                        <svg viewBox={`0 0 ${dashboardChart.width} ${dashboardChart.height}`} style={{width:"100%",height:"auto"}}>
+                      {dashboardChart && (() => {
+                        const pts = dashboardChart.points;
+                        const hover = dashboardHoverIdx !== null && pts[dashboardHoverIdx] ? pts[dashboardHoverIdx] : null;
+                        const step = pts.length > 1 ? (pts[1].x - pts[0].x) : dashboardChart.width;
+                        const hoverTitle = hover
+                          ? (gran === "day"
+                            ? `${hover.label} · ${d?.current?.label || ""}`
+                            : gran === "week" ? `${hover.label} · ${d?.current?.label || ""}` : `${hover.label} ${d?.current?.label || ""}`)
+                          : "";
+                        return (
+                        <div style={{position:"relative"}} onMouseLeave={() => setDashboardHoverIdx(null)}>
+                        <svg viewBox={`0 0 ${dashboardChart.width} ${dashboardChart.height}`} style={{width:"100%",height:"auto",display:"block"}}>
                           {[0,0.25,0.5,0.75,1].map((f) => (
                             <line
                               key={f}
@@ -20591,14 +20640,62 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
                           {dashboardChart.cashPath && (
                             <path d={dashboardChart.cashPath} fill="none" stroke={T.orange} strokeWidth={2} strokeDasharray="2 3" />
                           )}
-                          {dashboardChart.points.map((p, i) => (
-                            <circle key={i} cx={p.x} cy={p.y} r={3} fill={T.green} />
+                          {hover && (
+                            <line x1={hover.x} x2={hover.x} y1={dashboardChart.padT} y2={dashboardChart.padT + dashboardChart.plotH} stroke={T.green} strokeWidth={1} strokeDasharray="3 3" opacity={0.6} />
+                          )}
+                          {pts.map((p, i) => (
+                            <circle key={i} cx={p.x} cy={p.y} r={dashboardHoverIdx === i ? 5 : 3} fill={T.green} stroke={dashboardHoverIdx === i ? "#fff" : "none"} strokeWidth={2} />
                           ))}
                           {dashboardChart.xTicks.map((t, i) => (
                             <text key={i} x={t.x} y={dashboardChart.height-6} fontSize={9} fill={T.ivoryMuted} textAnchor="middle">{t.label}</text>
                           ))}
+                          {/* Zones de survol : une bande verticale par point, toute la hauteur du graphe. */}
+                          {pts.map((p, i) => (
+                            <rect
+                              key={`hit-${i}`}
+                              x={p.x - step / 2}
+                              y={0}
+                              width={step}
+                              height={dashboardChart.height}
+                              fill="transparent"
+                              style={{cursor:"crosshair"}}
+                              onMouseEnter={() => setDashboardHoverIdx(i)}
+                            />
+                          ))}
                         </svg>
-                      )}
+                        {hover && (
+                          <div
+                            role="tooltip"
+                            style={{
+                              position:"absolute",
+                              top:0,
+                              left:`${(hover.x / dashboardChart.width) * 100}%`,
+                              transform:`translateX(${hover.x / dashboardChart.width > 0.7 ? "calc(-100% - 10px)" : "10px"})`,
+                              background:T.ink,
+                              color:"#fff",
+                              borderRadius:10,
+                              padding:"8px 10px",
+                              fontSize:11,
+                              lineHeight:1.45,
+                              whiteSpace:"nowrap",
+                              pointerEvents:"none",
+                              boxShadow:"0 8px 20px rgba(15,23,42,.25)",
+                              zIndex:2,
+                            }}
+                          >
+                            <div style={{fontWeight:800,marginBottom:2}}>{hoverTitle}</div>
+                            <div>{gran === "day" ? "CA HT cumulé" : "CA HT"} : <b>{money(hover.amountHt)}</b></div>
+                            {hover.previousHt !== null && (
+                              <div style={{color:"rgba(255,255,255,.7)"}}>{previousLegend} : {money(hover.previousHt)}</div>
+                            )}
+                            {hover.cashTtc !== null && hover.cashTtc > 0 && (
+                              <div style={{color:"#fdba74"}}>Caisse TTC (estim.) : {money(hover.cashTtc)}</div>
+                            )}
+                          </div>
+                        )}
+                        </div>
+                        );
+                      })()}
                       <div style={{display:"flex",gap:14,marginTop:6,flexWrap:"wrap"}}>
                         <span style={{display:"flex",alignItems:"center",gap:5,fontSize:10,color:T.ivoryMuted}}><span style={{width:14,height:2,background:T.green,display:"inline-block"}} /> {currentLegend}</span>
                         <span style={{display:"flex",alignItems:"center",gap:5,fontSize:10,color:T.ivoryMuted}}><span style={{width:14,height:2,background:T.border,display:"inline-block"}} /> {previousLegend}</span>
@@ -20620,7 +20717,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
                     </div>
                     <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:14,background:"#fff",display:"flex",flexDirection:"column"}}>
                       <div style={{fontSize:12,fontWeight:700,color:T.ink,marginBottom:2}}>Ventes par catégorie</div>
-                      <div style={{fontSize:10,color:T.ivoryMuted,marginBottom:8}}>Répartition du CA du jour</div>
+                      <div style={{fontSize:10,color:T.ivoryMuted,marginBottom:8}}>{gran === "day" ? "Répartition du CA du jour" : gran === "week" ? "Répartition du CA de la semaine" : "Répartition du CA du mois"}</div>
                       {dashboardDonut.total > 0 ? (
                         <div style={{display:"flex",alignItems:"center",gap:10,flex:1}}>
                           <svg viewBox="0 0 152 152" style={{width:110,height:110,flexShrink:0}}>
