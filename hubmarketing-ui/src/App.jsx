@@ -2036,7 +2036,10 @@ const shapeStrokeDashPattern = (style, width = 1) => {
 };
 const mojibakeFix = val => {
   let s = String(val ?? "");
-  const bad = /[ÃƒÃ‚Ã¢Ã°Ã¯ï¿½]/;
+  // Vraies séquences de mojibake (UTF-8 relu en latin-1 / cp1252) : "Ã©", "Â°", "â€¦", "ï¿½"…
+  // Ne pas tester des caractères isolés : "°" ou "ï" sont légitimes ("n° de pièce", "maïs") et la
+  // relecture octet par octet ci-dessous les transformait en "�" (et "…" en "&").
+  const bad = /Ã[\u0080-¿ŒœŠšŸŽžƒˆ˜–-›€™]|Â[\u0080-¿]|â€|ï¿½/;
   if (!bad.test(s)) return s;
 
   const directMap = [
@@ -2087,11 +2090,18 @@ const mojibakeFix = val => {
   ];
   for (const [from, to] of directMap) s = s.split(from).join(to);
 
+  // cp1252 -> octet (le mojibake vient presque toujours d'une relecture Windows-1252, pas latin-1 pur).
+  const cp1252Byte = { 0x20AC: 0x80, 0x201A: 0x82, 0x0192: 0x83, 0x201E: 0x84, 0x2026: 0x85, 0x2020: 0x86, 0x2021: 0x87, 0x02C6: 0x88, 0x2030: 0x89, 0x0160: 0x8A, 0x2039: 0x8B, 0x0152: 0x8C, 0x017D: 0x8E, 0x2018: 0x91, 0x2019: 0x92, 0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97, 0x02DC: 0x98, 0x2122: 0x99, 0x0161: 0x9A, 0x203A: 0x9B, 0x0153: 0x9C, 0x017E: 0x9E, 0x0178: 0x9F };
   const decodeAsLatin1Utf8 = input => {
-    const bytes = Uint8Array.from(Array.from(input).map(ch => ch.charCodeAt(0) & 0xff));
+    const bytes = Uint8Array.from(Array.from(input).map(ch => {
+      const code = ch.charCodeAt(0);
+      return code < 0x100 ? code : (cp1252Byte[code] ?? 0x3F);
+    }));
     return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
   };
-  const badCount = input => (input.match(bad) || []).length;
+  // Les "�" comptent comme défauts : une "réparation" qui en ajoute est refusée.
+  const badGlobal = new RegExp(bad.source, "g");
+  const badCount = input => (input.match(badGlobal) || []).length + (input.match(/�/g) || []).length;
 
   for (let i = 0; i < 2; i += 1) {
     let candidate = s;
@@ -43834,15 +43844,56 @@ export default function App() {
         })
         .slice(0, 6)
         .map((p) => ({
+          kind: "product",
           id: toNum(p?.id || 0),
           ref: String(p?.displayRef || p?.ref || ""),
           name: String(p?.name || ""),
           priceTtc: toNum(p?.priceTTC || 0),
           stock: toNum(p?.stock || 0),
         }));
-      shell.sendBulleSearchResults({ requestId, query: String(query || "").trim(), results: matches, catalogReady: (PRODUCTS || []).length > 0 });
+      const trimmed = String(query || "").trim();
+      const reply = (results) => shell.sendBulleSearchResults({ requestId, query: trimmed, results, catalogReady: (PRODUCTS || []).length > 0 });
+      // Articles tout de suite, puis clients et documents Sage quand le serveur répond (même requestId).
+      reply(matches);
+      if (trimmed.length < 2) return;
+      fetch(`${API_BASE}/sage/global-search?q=${encodeURIComponent(trimmed)}`)
+        .then((r) => r.json())
+        .then((j) => {
+          if (!j?.ok) return;
+          // L'ouverture repasse par le shell bureau, qui ne transmet que { id, ref, query } :
+          // on code la cible dans query ("@client:…" / "@doc:domaine|type|pièce").
+          const clients = (j.clients || []).slice(0, 3).map((c) => ({
+            kind: "client",
+            id: 0,
+            ref: c.code,
+            name: c.name,
+            meta: [c.city, c.dormant ? "en sommeil" : ""].filter(Boolean).join(" · "),
+            openQuery: `@client:${c.code}`,
+          }));
+          const docs = (j.documents || []).slice(0, 4).map((d) => ({
+            kind: d.kind === "purchase" ? "purchase" : "sale",
+            id: 0,
+            ref: d.pieceDisplay || d.piece,
+            name: [d.typeLabel, d.partyName].filter(Boolean).join(" · "),
+            meta: [formatDateFr(d.docDate, ""), money(Math.round(toNum(d.totalHt)))].filter(Boolean).join(" · "),
+            openQuery: `@doc:${d.domain}|${d.docType}|${d.piece}`,
+          }));
+          const exact = docs.filter((d) => d.ref === trimmed.toUpperCase());
+          reply([...exact, ...matches, ...clients, ...docs.filter((d) => !exact.includes(d))]);
+        })
+        .catch(() => {});
     });
     const offOpen = shell.onOpenProduct?.(({ id, ref, query }) => {
+      const target = String(query || "");
+      if (target.startsWith("@client:")) {
+        setSageRecord({ kind: "client", code: target.slice(8) });
+        return;
+      }
+      if (target.startsWith("@doc:")) {
+        const [domain, docType, ...pieceParts] = target.slice(5).split("|");
+        setSageRecord({ kind: "document", domain: toNum(domain), docType: toNum(docType), piece: pieceParts.join("|") });
+        return;
+      }
       const pid = toNum(id || 0);
       const product = (pid && (PRODUCTS || []).find((p) => toNum(p?.id || 0) === pid))
         || (ref && (PRODUCTS || []).find((p) => String(p?.displayRef || p?.ref || "") === String(ref)));

@@ -139,6 +139,8 @@ function useIdleGesture(enabled) {
   return enabled ? gesture : null;
 }
 
+const BULLE_HIT_KIND_LABELS = { client: "Client", sale: "Vente", purchase: "Achat" };
+
 // Barre de recherche d'article de la fenêtre bureau. Les suggestions viennent de la fenêtre principale
 // (catalogue en mémoire) ; Entrée ouvre la fiche dans House Insight. Se ferme sur Échap ou perte du focus.
 function BulleSearch({ shell, onClose }) {
@@ -183,7 +185,8 @@ function BulleSearch({ shell, onClose }) {
   const fresh = q.length >= 2 && reply.query === q;
   const results = fresh ? reply.results : [];
   const open = (item) => {
-    shell.openProduct(item ? { id: item.id, ref: item.ref, query: q } : { query: q });
+    // Client / document : la cible est codée dans query (le shell bureau ne relaie que id, ref, query).
+    shell.openProduct(item ? { id: item.id, ref: item.openQuery ? "" : item.ref, query: item.openQuery || q } : { query: q });
     onClose();
   };
   const onKeyDown = (e) => {
@@ -198,10 +201,10 @@ function BulleSearch({ shell, onClose }) {
   };
 
   let hint = "";
-  if (q.length < 2) hint = "Tapez une référence ou un nom d'article";
+  if (q.length < 2) hint = "Article, réf. fournisseur, client ou n° de pièce";
   else if (!fresh) hint = "Recherche…";
   else if (!reply.catalogReady) hint = "Catalogue pas encore chargé : ouvrez House Insight une fois.";
-  else if (results.length === 0) hint = "Aucun article. Entrée : chercher dans le catalogue.";
+  else if (results.length === 0) hint = "Aucun résultat. Entrée : chercher dans le catalogue.";
 
   return (
     <div className="hi-bulle-bubble hi-bulle-bubble--search">
@@ -212,9 +215,9 @@ function BulleSearch({ shell, onClose }) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Rechercher un article…"
+          placeholder="Article, client, n° de pièce…"
           spellCheck={false}
-          aria-label="Rechercher un article"
+          aria-label="Rechercher un article, un client ou un document"
         />
         <button type="button" className="hi-bulle-close" onClick={onClose} aria-label="Fermer la recherche">×</button>
       </div>
@@ -232,7 +235,11 @@ function BulleSearch({ shell, onClose }) {
             >
               <span className="hi-bulle-hit-ref">{r.ref}</span>
               <span className="hi-bulle-hit-name">{r.name}</span>
-              <span className="hi-bulle-hit-meta">{fmtXpf(r.priceTtc)} · stock {r.stock}</span>
+              <span className="hi-bulle-hit-meta">
+                {r.kind && r.kind !== "product"
+                  ? [BULLE_HIT_KIND_LABELS[r.kind], r.meta].filter(Boolean).join(" · ")
+                  : `${fmtXpf(r.priceTtc)} · stock ${r.stock}`}
+              </span>
             </button>
           ))}
         </div>
