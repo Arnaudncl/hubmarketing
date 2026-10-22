@@ -5628,6 +5628,13 @@ function ProductModal({
                         <i className="fa-solid fa-barcode" style={{ color: "#6366f1" }} />
                         RÉFÉRENCE : {mojibakeFix(product?.displayRef || product?.ref || "—")}
                       </div>
+                      {String(product?.supplierRef || "").trim() && (
+                        <div title={product?.supplier ? `Fournisseur principal : ${mojibakeFix(product.supplier)}` : "Référence fournisseur (Sage)"} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#fff7ed", color: "#9a3412", border: "1px solid #fed7aa", fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999 }}>
+                          <i className="fa-solid fa-truck" style={{ color: "#f97316" }} />
+                          RÉF. FOURNISSEUR : {mojibakeFix(product.supplierRef)}
+                          {product?.supplier ? <span style={{ fontWeight: 600, color: "#c2410c" }}>· {mojibakeFix(product.supplier)}</span> : null}
+                        </div>
+                      )}
                       {newProductHint && (
                         <div title={newProductHint.title} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#ecfeff", color: "#0e7490", border: "1px solid #a5f3fc", fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 999, textTransform: "uppercase", letterSpacing: 0.4 }}>
                           <i className="fa-solid fa-star" style={{ color: "#06b6d4" }} />
