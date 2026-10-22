@@ -12,6 +12,8 @@ const fmtDate = (iso) => {
   return d && m && y ? `${d}/${m}/${y}` : iso;
 };
 const fmtQty = (n) => toNum(n).toLocaleString("fr-FR", { maximumFractionDigits: 2 });
+// Écouté par App : bascule sur Achats et ouvre la fiche du fournisseur.
+const openSupplierSheet = (name) => window.dispatchEvent(new CustomEvent("hub:open-supplier", { detail: { name } }));
 
 function Picture({ src, alt }) {
   const [failed, setFailed] = useState(false);
@@ -125,7 +127,10 @@ export function DocumentsTab({ apiBase, refs, kind, money, active }) {
     {!loading && !error && data && !filtered.length && <p className="psd-muted">Aucun document {kind === "purchases" ? "d'achat" : "de vente"} sur la période.</p>}
     {data?.truncated && <p className="psd-muted">Affichage limité aux {data.count} lignes les plus récentes.</p>}
     {view === "parties" ? <ul className="psd-list">
-      {parties.map((p) => <li key={p.key}>
+      {parties.map((p) => <li key={p.key} className={kind === "purchases" ? "psd-party-item" : undefined}>
+        {kind === "purchases" && p.name ? <button className="psd-supplier-link" onClick={() => openSupplierSheet(p.name)} title={`Ouvrir la fiche fournisseur ${p.name}`}>
+          <i className="fa-solid fa-arrow-up-right-from-square" /> Fiche fournisseur
+        </button> : null}
         <button className="psd-row" onClick={() => { setPartyFilter(p.key); setView("docs"); }} title={`Voir les documents de ${p.name}`}>
           <div className="psd-row-main">
             <strong>{p.name || "—"}</strong><span>{p.code}{p.lastDate ? ` · dernier le ${fmtDate(p.lastDate)}` : ""}</span>

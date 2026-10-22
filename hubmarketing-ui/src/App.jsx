@@ -3995,6 +3995,13 @@ function ProductModal({
 }) {
   const [tab, setTab] = useState("fiche");
   const [desktopTab, setDesktopTab] = useState("general");
+  // Lien "Fiche fournisseur" (onglet achats) : on ferme la fiche article pour laisser voir le fournisseur.
+  useEffect(() => {
+    if (typeof onClose !== "function") return undefined;
+    const close = () => onClose();
+    window.addEventListener("hub:open-supplier", close);
+    return () => window.removeEventListener("hub:open-supplier", close);
+  }, [onClose]);
   const [compactAdvanced, setCompactAdvanced] = useState(false);
   const [modalViewportWidth, setModalViewportWidth] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1366));
   const modalMobile = modalViewportWidth <= 980;
@@ -22151,6 +22158,9 @@ function PurchasesModule({
   const [supplierModalSort, setSupplierModalSort] = useState("stock_value");
   const [supplierDetailTab, setSupplierDetailTab] = useState("summary");
   const [supplierProductModal, setSupplierProductModal] = useState(null);
+  const [supplierProductsView, setSupplierProductsView] = useState("list");
+  const [supplierGallerySelection, setSupplierGallerySelection] = useState(() => new Set());
+  const [supplierGalleryZip, setSupplierGalleryZip] = useState({ busy: false, done: 0, total: 0, error: "" });
   const [supplierProductsExportBusy, setSupplierProductsExportBusy] = useState(false);
   const [purchaseOrdersExportBusy, setPurchaseOrdersExportBusy] = useState(false);
   const [purchaseOrdersPdfBusy, setPurchaseOrdersPdfBusy] = useState(false);
@@ -22626,6 +22636,7 @@ function PurchasesModule({
         reorderVolumeM3: reorderQty * unitVolumeM3,
         imageUrl: String(p.imageUrl || "").trim(),
         imageProxyUrl: String(p.imageProxyUrl || "").trim(),
+        presta: !!p.presta,
       });
       map.set(key, rec);
     });
@@ -23079,6 +23090,10 @@ function PurchasesModule({
     setSupplierModalPage(1);
   }, [supplierModalSort, supplierModalKey]);
   useEffect(() => {
+    setSupplierGallerySelection(new Set());
+    setSupplierGalleryZip({ busy: false, done: 0, total: 0, error: "" });
+  }, [supplierModalKey]);
+  useEffect(() => {
     setSupplierStatsDocsState((prev) => (
       prev?.open
         ? { ...prev, open: false, loading: false, error: "" }
@@ -23439,11 +23454,11 @@ function PurchasesModule({
     Array.isArray(supplierDetailView?.products) ? supplierDetailView.products.slice(0, 5) : []
   ), [supplierDetailView]);
   const supplierDetailTabs = useMemo(() => ([
-    { id: "summary", label: "Résumé" },
-    { id: "products", label: "Produits" },
-    { id: "stats", label: "Statistiques" },
-    { id: "activity", label: "Activité" },
-    { id: "docs", label: "Documents" },
+    { id: "summary", label: "Résumé", faIcon: "fa-circle-info" },
+    { id: "products", label: "Produits", faIcon: "fa-boxes-stacked" },
+    { id: "stats", label: "Statistiques", faIcon: "fa-chart-line" },
+    { id: "activity", label: "Activité", faIcon: "fa-clock-rotate-left" },
+    { id: "docs", label: "Documents", faIcon: "fa-file-lines" },
   ]), []);
   const selectedDailyCashDay = useMemo(() => {
     const rows = Array.isArray(dailyCashState.days) ? dailyCashState.days : [];
@@ -23953,6 +23968,7 @@ function PurchasesModule({
     const key = String(supplierJumpKey || "").trim();
     if (!key) return;
     setTab("suppliers");
+    setSupplierProductModal(null);
     openSupplierModal(key);
   }, [supplierJumpSignal, supplierJumpKey, openSupplierModal]);
   const openPurchaseOrdersModalForSupplier = useCallback((supplierRec = null) => {
@@ -24156,6 +24172,59 @@ function PurchasesModule({
     a.remove();
     URL.revokeObjectURL(url);
   }, []);
+  // Galerie fiche fournisseur : zip de toutes les images PrestaShop des produits cochés (un dossier par réf.).
+  const downloadSupplierGalleryZip = useCallback(async () => {
+    const rows = supplierProductRows.filter((p) => supplierGallerySelection.has(`${p.id}-${p.ref}`));
+    if (!rows.length || supplierGalleryZip.busy) return;
+    setSupplierGalleryZip({ busy: true, done: 0, total: rows.length, error: "" });
+    const zip = new JSZip();
+    let files = 0;
+    const extFor = (type) => (/png/i.test(type) ? "png" : /webp/i.test(type) ? "webp" : /gif/i.test(type) ? "gif" : "jpg");
+    const fetchSources = async (p) => {
+      const fallback = [p.imageProxyUrl || p.imageUrl].filter(Boolean);
+      if (!p.presta || !p.id) return fallback;
+      try {
+        const r = await fetch(`${API_BASE}/prestashop/product-gallery/${p.id}`);
+        const j = await r.json().catch(() => ({}));
+        const ids = (Array.isArray(j?.rows) ? j.rows : []).map((x) => toNum(x?.id)).filter(Boolean);
+        return ids.length ? ids.map((imageId) => `${API_BASE}/prestashop/image/${p.id}/${imageId}`) : fallback;
+      } catch {
+        return fallback;
+      }
+    };
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < rows.length) {
+        const p = rows[cursor];
+        cursor += 1;
+        const folder = sanitizeExportToken(p.ref, `article_${p.id}`);
+        const sources = await fetchSources(p);
+        for (let i = 0; i < sources.length; i += 1) {
+          try {
+            const r = await fetch(sources[i]);
+            if (!r.ok) continue;
+            const blob = await r.blob();
+            if (!blob.size) continue;
+            zip.file(`${folder}/${folder}_${i + 1}.${extFor(blob.type)}`, blob);
+            files += 1;
+          } catch {
+            // image inaccessible : on passe à la suivante
+          }
+        }
+        setSupplierGalleryZip((prev) => ({ ...prev, done: prev.done + 1 }));
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, rows.length) }, worker));
+      if (!files) throw new Error("Aucune image téléchargeable pour la sélection.");
+      const content = await zip.generateAsync({ type: "blob" });
+      const supplierToken = sanitizeExportToken(supplierDetail?.supplier, "fournisseur");
+      downloadBlobFile(content, `medias_${supplierToken}_${localDateYmd(new Date()).replace(/-/g, "")}.zip`);
+      setSupplierGalleryZip({ busy: false, done: rows.length, total: rows.length, error: "" });
+    } catch (e) {
+      setSupplierGalleryZip({ busy: false, done: 0, total: 0, error: e?.message || "Téléchargement impossible." });
+    }
+  }, [supplierProductRows, supplierGallerySelection, supplierGalleryZip.busy, sanitizeExportToken, downloadBlobFile, supplierDetail?.supplier]);
 
   const exportPurchaseOrdersModalLinesXlsx = useCallback(() => {
     if (purchaseOrdersExportBusy || !openPurchaseOrdersModalView) return;
@@ -26437,99 +26506,76 @@ function PurchasesModule({
               background:"#fff",
             }}
           >
-            <div
-              style={{
-                padding:"18px 24px 14px",
-                background:"linear-gradient(135deg,#0f2b8f 0%, #1338b8 56%, #2f55f7 100%)",
-                color:"#fff",
-                borderBottom:"1px solid rgba(148,163,184,.24)",
-              }}
-            >
-              <div
-                style={{
-                  display:"grid",
-                  gridTemplateColumns: supplierModalDesktopPanel ? "auto 1fr" : "auto 1fr minmax(420px,auto)",
-                  alignItems:"center",
-                  gap:16,
-                }}
-              >
-                <button
-                  onClick={closeSupplierModal}
-                  style={{width:42,height:42,borderRadius:12,border:"1px solid rgba(255,255,255,.35)",background:"rgba(15,23,42,.2)",color:"#fff",fontSize:22,cursor:"pointer",fontFamily:"inherit",lineHeight:1}}
-                  title="Retour"
-                >
-                  ←
-                </button>
-                <div style={{display:"flex",alignItems:"center",gap:14,minWidth:0}}>
-                  <div style={{width:56,height:56,borderRadius:"50%",display:"grid",placeItems:"center",background:"linear-gradient(145deg,#3b82f6,#2563eb)",color:"#fff",fontSize:28,fontWeight:900,flexShrink:0}}>
-                    {supplierDetailInitials}
-                  </div>
-                  <div style={{minWidth:0}}>
-                    <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-                      <div style={{fontSize:supplierModalDesktopPanel ? 34 : 44,fontFamily:"'Roboto Slab', Georgia, serif",fontWeight:900,lineHeight:.95,letterSpacing:"-.02em",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{mojibakeFix(supplierDetail.supplier)}</div>
-                      <span style={{display:"inline-flex",alignItems:"center",padding:"6px 10px",borderRadius:999,border:`1px solid ${supplierDetailStatus.border}`,background:supplierDetailStatus.bg,color:supplierDetailStatus.color,fontSize:12,fontWeight:800}}>
-                        {supplierDetailStatus.label}
-                      </span>
+            {/* En-tête calqué sur la fiche article : carte blanche, pastilles, nom, indicateurs clés. */}
+            <div style={{padding:"16px 20px 0",background:"#f8fafc"}}>
+              <div style={{background:"#fff",borderRadius:16,border:"1px solid rgba(226,232,240,.9)",boxShadow:"0 1px 2px rgba(15,23,42,.05)",padding:"18px 20px"}}>
+                <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:14,paddingBottom:16,borderBottom:"1px solid #f1f5f9"}}>
+                  <div style={{display:"flex",alignItems:"center",gap:14,minWidth:0,flex:"1 1 320px"}}>
+                    <div style={{width:56,height:56,borderRadius:14,border:"1px solid #e0e7ff",background:"#eef2ff",color:"#4338ca",display:"grid",placeItems:"center",fontSize:22,fontWeight:800,flexShrink:0}}>
+                      {supplierDetailInitials}
                     </div>
-                    <div style={{marginTop:6,fontSize:supplierModalDesktopPanel ? 16 : 22,color:"rgba(219,234,254,.95)"}}>
-                      Fiche fournisseur · Vue détaillée
+                    <div style={{minWidth:0}}>
+                      <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",gap:6,marginBottom:8}}>
+                        <div style={{display:"inline-flex",alignItems:"center",gap:6,background:"#eef2ff",color:"#4338ca",border:"1px solid #e0e7ff",fontSize:11,fontWeight:700,padding:"3px 10px",borderRadius:999}}>
+                          <i className="fa-solid fa-truck" style={{color:"#6366f1"}} />
+                          FICHE FOURNISSEUR
+                        </div>
+                        <span style={{display:"inline-flex",alignItems:"center",padding:"3px 10px",borderRadius:999,border:`1px solid ${supplierDetailStatus.border}`,background:supplierDetailStatus.bg,color:supplierDetailStatus.color,fontSize:11,fontWeight:800,textTransform:"uppercase",letterSpacing:0.4}}>
+                          {supplierDetailStatus.label}
+                        </span>
+                      </div>
+                      <div style={{fontSize:28,lineHeight:1.1,fontWeight:800,letterSpacing:-0.6,color:"#0f172a",overflow:"hidden",display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical"}}>
+                        {mojibakeFix(supplierDetail.supplier)}
+                      </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={closeSupplierModal}
+                    title="Fermer"
+                    style={{width:42,height:42,borderRadius:12,border:"1px solid #e2e8f0",background:"#f1f5f9",color:"#64748b",fontSize:18,cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center"}}
+                  >
+                    <i className="fa-solid fa-xmark" />
+                  </button>
                 </div>
-                <div
-                  style={{
-                    display:"grid",
-                    gridTemplateColumns:"repeat(5,minmax(0,1fr))",
-                    gap:8,
-                    gridColumn: supplierModalDesktopPanel ? "1 / -1" : "auto",
-                    marginTop: supplierModalDesktopPanel ? 2 : 0,
-                  }}
-                >
+                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit, minmax(150px, 1fr))",gap:12,marginTop:16}}>
                   {[
-                    { l: "Références", v: fmtInt(supplierDetail.refs) },
-                    { l: "Stock total", v: fmtInt(supplierDetail.stock) },
-                    { l: "Valeur stock", v: money(supplierDetail.stockValue), c: "#93c5fd" },
-                    { l: "Taux rupture", v: fmtRate(supplierDetail.ruptureRate), c: toNum(supplierDetail.ruptureRate || 0) > 0.2 ? "#fca5a5" : "#bbf7d0" },
-                    { l: "Dernier ajout", v: supplierDetail.lastDate ? formatDateFr(supplierDetail.lastDate) : "—" },
+                    { l: "Références", v: fmtInt(supplierDetail.refs), c: "#0f172a" },
+                    { l: "Stock total", v: `${fmtInt(supplierDetail.stock)} u.`, c: toNum(supplierDetail.stock) > 0 ? "#059669" : "#e11d48" },
+                    { l: "Valeur stock", v: money(supplierDetail.stockValue), c: "#4f46e5" },
+                    { l: "Taux rupture", v: fmtRate(supplierDetail.ruptureRate), c: toNum(supplierDetail.ruptureRate || 0) > 0.2 ? "#e11d48" : "#059669" },
+                    { l: "Dernier ajout", v: supplierDetail.lastDate ? formatDateFr(supplierDetail.lastDate) : "—", c: "#0f172a" },
                   ].map((item) => (
-                    <div key={item.l} style={{padding:"9px 10px",borderRadius:12,border:"1px solid rgba(255,255,255,.34)",background:"rgba(15,23,42,.22)"}}>
-                      <div style={{fontSize:10,textTransform:"uppercase",letterSpacing:1.1,color:"rgba(191,219,254,.95)",fontWeight:700}}>{item.l}</div>
-                      <div style={{marginTop:4,fontFamily:"'DM Mono',monospace",fontSize:20,fontWeight:800,color:item.c || "#fff",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{item.v}</div>
+                    <div key={item.l} style={{background:"#f8fafc",border:"1px solid rgba(226,232,240,.8)",padding:"12px 14px",borderRadius:12,minWidth:0}}>
+                      <div style={{fontSize:11,fontWeight:700,color:"#64748b",letterSpacing:0.6,textTransform:"uppercase"}}>{item.l}</div>
+                      <div style={{marginTop:4,fontSize:20,fontWeight:900,color:item.c,fontVariantNumeric:"tabular-nums",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{item.v}</div>
                     </div>
                   ))}
                 </div>
               </div>
             </div>
 
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"10px 20px",minHeight:56,borderBottom:`1px solid ${T.border}`,background:"#fff",flexWrap:"wrap"}}>
-              <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-                {supplierDetailTabs.map((tabItem) => (
-                  <button
-                    key={tabItem.id}
-                    onClick={() => setSupplierDetailTab(tabItem.id)}
-                    style={{
-                      height:38,
-                      padding:"0 16px",
-                      borderRadius:10,
-                      border:supplierDetailTab === tabItem.id ? "1px solid rgba(37,99,235,.42)" : `1px solid ${T.border}`,
-                      background:supplierDetailTab === tabItem.id ? "rgba(37,99,235,.08)" : "#fff",
-                      color:supplierDetailTab === tabItem.id ? "#2563eb" : T.inkMuted,
-                      fontSize:13,
-                      fontWeight:700,
-                      cursor:"pointer",
-                      fontFamily:"inherit",
-                    }}
-                  >
-                    {tabItem.label}
-                  </button>
-                ))}
+            <div style={{padding:"12px 20px",background:"#f8fafc"}}>
+              <div role="tablist" style={{background:"#fff",borderRadius:16,border:"1px solid rgba(226,232,240,.9)",boxShadow:"0 6px 16px -10px rgba(15,23,42,.35)",padding:8,display:"flex",gap:6,overflowX:"auto",minHeight:56}}>
+                {supplierDetailTabs.map((tabItem) => {
+                  const activeTab = supplierDetailTab === tabItem.id;
+                  return (
+                    <button
+                      key={tabItem.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab}
+                      onClick={() => setSupplierDetailTab(tabItem.id)}
+                      onMouseEnter={(e) => { if (!activeTab) e.currentTarget.style.background = "#f1f5f9"; }}
+                      onMouseLeave={(e) => { if (!activeTab) e.currentTarget.style.background = "transparent"; }}
+                      style={{display:"inline-flex",alignItems:"center",gap:8,height:40,padding:"0 18px",borderRadius:12,border:"none",flexShrink:0,cursor:"pointer",fontSize:13.5,whiteSpace:"nowrap",fontFamily:"inherit",fontWeight:activeTab ? 800 : 600,background:activeTab ? "#4f46e5" : "transparent",color:activeTab ? "#fff" : "#475569",boxShadow:activeTab ? "0 1px 2px rgba(15,23,42,.12)" : "none"}}
+                    >
+                      <i className={`fa-solid ${tabItem.faIcon}`} />
+                      {tabItem.label}
+                    </button>
+                  );
+                })}
               </div>
-              <button
-                onClick={closeSupplierModal}
-                style={{height:34,padding:"0 14px",borderRadius:999,border:`1px solid ${T.border}`,background:T.panel,color:T.ink,fontSize:11,cursor:"pointer",fontFamily:"inherit",fontWeight:700}}
-              >
-                Fermer
-              </button>
             </div>
 
             <div style={{padding:"16px 20px",flex:1,minHeight:0,overflow:"auto",background:"#f8fafc"}}>
@@ -26539,7 +26585,7 @@ function PurchasesModule({
                     <div style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:14,padding:"14px 16px"}}>
                       <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
                         <div style={{width:32,height:32,borderRadius:8,display:"grid",placeItems:"center",background:"#e8f0ff",color:"#2563eb"}}><UiIcon name="info" size={16} color="currentColor" /></div>
-                        <div style={{fontSize:32,fontFamily:"'Roboto Slab', Georgia, serif",fontWeight:900,color:"#0f172a"}}>Informations générales</div>
+                        <div style={{fontSize:13,fontWeight:800,color:"#0f172a",textTransform:"uppercase",letterSpacing:0.8}}>Informations générales</div>
                       </div>
                       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:0}}>
                         {[["Code fournisseur", supplierDetail.key.toUpperCase()],["Nom", supplierDetail.supplier],["Statut", supplierDetailStatus.label],["Famille", supplierTopCategory],["Créé le", supplierCreatedAt ? formatDateFr(supplierCreatedAt) : "—"]].map((row, idx) => (
@@ -26561,7 +26607,7 @@ function PurchasesModule({
                     <div style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:14,padding:"14px 16px"}}>
                       <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
                         <div style={{width:32,height:32,borderRadius:8,display:"grid",placeItems:"center",background:"#e8f0ff",color:"#2563eb"}}><UiIcon name="analytics" size={16} color="currentColor" /></div>
-                        <div style={{fontSize:32,fontFamily:"'Roboto Slab', Georgia, serif",fontWeight:900,color:"#0f172a"}}>Indicateurs clés</div>
+                        <div style={{fontSize:13,fontWeight:800,color:"#0f172a",textTransform:"uppercase",letterSpacing:0.8}}>Indicateurs clés</div>
                       </div>
                       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:0}}>
                         {[["CA Sage HT", money(supplierDetailView?.caSageHt || 0)],["Ventes réalisées", fmtInt(supplierDetailView?.salesSage || 0)],["Commandes ouvertes HT", money(supplierOpenPurchaseKpi?.amountOpenHt || 0)],["Dernière activité", supplierDetail.lastDate ? formatDateFr(supplierDetail.lastDate) : "—"]].map((row, idx) => (
@@ -26577,7 +26623,7 @@ function PurchasesModule({
                   <div style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:14,padding:"14px 16px"}}>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,marginBottom:8}}>
                       <div>
-                        <div style={{fontSize:38,fontFamily:"'Roboto Slab', Georgia, serif",fontWeight:900,color:"#0f172a"}}>Articles du fournisseur</div>
+                        <div style={{fontSize:13,fontWeight:800,color:"#0f172a",textTransform:"uppercase",letterSpacing:0.8}}>Articles du fournisseur</div>
                         <div style={{fontSize:13,color:"#64748b"}}>{fmtInt(supplierDetail.refs)} références</div>
                       </div>
                       <button onClick={() => setSupplierDetailTab("products")} style={{height:40,padding:"0 16px",borderRadius:12,border:`1px solid ${T.blue}55`,background:"#eef4ff",color:T.blue,fontSize:14,cursor:"pointer",fontFamily:"inherit",fontWeight:800}}>Ouvrir la fiche complète</button>
@@ -26658,6 +26704,23 @@ function PurchasesModule({
                         <option value="age">Âge stock desc</option>
                         <option value="name">Nom A-Z</option>
                       </select>
+                      <div role="group" aria-label="Affichage des produits" style={{display:"inline-flex",padding:3,borderRadius:10,border:`1px solid ${T.border}`,background:"#fff",gap:2}}>
+                        {[["list", "Liste", "fa-list"], ["grid", "Grille", "fa-table-cells-large"]].map(([id, label, icon]) => {
+                          const on = supplierProductsView === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() => setSupplierProductsView(id)}
+                              style={{display:"inline-flex",alignItems:"center",gap:6,height:28,padding:"0 12px",borderRadius:8,border:"none",background:on ? "#4f46e5" : "transparent",color:on ? "#fff" : "#475569",fontSize:11.5,fontWeight:on ? 800 : 600,cursor:"pointer",fontFamily:"inherit"}}
+                            >
+                              <i className={`fa-solid ${icon}`} />
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                     <div style={{display:"inline-flex",alignItems:"center",gap:8,flexWrap:"wrap",justifyContent:"flex-end"}}>
                       <button
@@ -26692,6 +26755,98 @@ function PurchasesModule({
                     </div>
                   </div>
 
+                  {supplierProductsView === "grid" && (() => {
+                    const rowKey = (p) => `${p.id}-${p.ref}`;
+                    const allSelected = supplierProductRows.length > 0 && supplierProductRows.every((p) => supplierGallerySelection.has(rowKey(p)));
+                    const toggleRow = (p) => setSupplierGallerySelection((prev) => {
+                      const next = new Set(prev);
+                      const k = rowKey(p);
+                      if (next.has(k)) next.delete(k); else next.add(k);
+                      return next;
+                    });
+                    const selectedCount = supplierGallerySelection.size;
+                    return (
+                      <div style={{display:"grid",gap:12}}>
+                        <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:10,background:"#fff",border:"1px solid rgba(226,232,240,.9)",borderRadius:12,padding:"10px 12px"}}>
+                          <label style={{display:"inline-flex",alignItems:"center",gap:8,fontSize:12,fontWeight:700,color:"#334155",cursor:"pointer"}}>
+                            <input
+                              type="checkbox"
+                              checked={allSelected}
+                              onChange={() => setSupplierGallerySelection(allSelected ? new Set() : new Set(supplierProductRows.map(rowKey)))}
+                            />
+                            Tout sélectionner ({fmtInt(supplierProductRows.length)})
+                          </label>
+                          <div style={{display:"inline-flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+                            {supplierGalleryZip.busy && <span style={{fontSize:11,color:"#64748b"}}>Préparation… {supplierGalleryZip.done}/{supplierGalleryZip.total} produits</span>}
+                            {supplierGalleryZip.error && <span style={{fontSize:11,color:"#e11d48",fontWeight:600}}>{supplierGalleryZip.error}</span>}
+                            <button
+                              type="button"
+                              onClick={downloadSupplierGalleryZip}
+                              disabled={!selectedCount || supplierGalleryZip.busy}
+                              title="Télécharge toutes les images PrestaShop des produits cochés (zip, un dossier par référence)"
+                              style={{display:"inline-flex",alignItems:"center",gap:8,height:34,padding:"0 14px",borderRadius:10,border:"none",background:selectedCount ? "#4f46e5" : "#e2e8f0",color:selectedCount ? "#fff" : "#94a3b8",fontSize:12,fontWeight:800,cursor:(!selectedCount || supplierGalleryZip.busy) ? "not-allowed" : "pointer",fontFamily:"inherit"}}
+                            >
+                              <i className={`fa-solid ${supplierGalleryZip.busy ? "fa-spinner fa-spin" : "fa-download"}`} />
+                              Télécharger la sélection ({fmtInt(selectedCount)})
+                            </button>
+                          </div>
+                        </div>
+                        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(180px, 1fr))",gap:12}}>
+                          {supplierProductRows.map((p) => {
+                            const k = rowKey(p);
+                            const checked = supplierGallerySelection.has(k);
+                            const src = p.imageProxyUrl || p.imageUrl;
+                            return (
+                              <div
+                                key={k}
+                                onClick={() => toggleRow(p)}
+                                style={{position:"relative",background:"#fff",borderRadius:14,border:checked ? "2px solid #4f46e5" : "1px solid rgba(226,232,240,.9)",boxShadow:checked ? "0 0 0 3px rgba(79,70,229,.12)" : "0 1px 2px rgba(15,23,42,.05)",overflow:"hidden",cursor:"pointer",display:"flex",flexDirection:"column"}}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleRow(p)}
+                                  aria-label={`Sélectionner ${p.ref}`}
+                                  style={{position:"absolute",top:10,left:10,width:18,height:18,zIndex:1,cursor:"pointer"}}
+                                />
+                                <div style={{aspectRatio:"1 / 1",background:"#f8fafc",display:"grid",placeItems:"center",borderBottom:"1px solid #f1f5f9"}}>
+                                  {src ? (
+                                    <img src={src} alt={mojibakeFix(p.name)} loading="lazy" style={{width:"100%",height:"100%",objectFit:"contain"}} onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                                  ) : (
+                                    <i className="fa-regular fa-image" style={{fontSize:32,color:"#cbd5e1"}} />
+                                  )}
+                                </div>
+                                <div style={{padding:"10px 12px",display:"grid",gap:4,flex:1}}>
+                                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
+                                    <span style={{fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:700,color:"#4338ca"}}>{mojibakeFix(p.ref || "—")}</span>
+                                    <span style={{display:"inline-flex",alignItems:"center",padding:"2px 7px",borderRadius:999,fontSize:9.5,fontWeight:700,border:`1px solid ${p.statusColor}44`,background:`${p.statusColor}14`,color:p.statusColor,whiteSpace:"nowrap"}}>{p.statusLabel}</span>
+                                  </div>
+                                  <div style={{fontSize:12.5,fontWeight:700,color:"#0f172a",lineHeight:1.3,overflow:"hidden",display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical"}}>{mojibakeFix(p.name)}</div>
+                                  {p.supplierRef ? <div style={{fontFamily:"'DM Mono',monospace",fontSize:10.5,color:"#94a3b8"}}>Réf. fourn. {mojibakeFix(p.supplierRef)}</div> : null}
+                                  <div style={{marginTop:"auto",paddingTop:6,display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
+                                    <span style={{fontSize:11,fontWeight:700,color:toNum(p.stock) > 0 ? "#059669" : "#e11d48"}}>{fmtInt(p.stock)} u.</span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => { e.stopPropagation(); openSupplierProduct(p); }}
+                                      style={{height:24,padding:"0 10px",borderRadius:999,border:"1px solid #e2e8f0",background:"#f8fafc",color:"#334155",fontSize:10,fontWeight:700,cursor:"pointer",fontFamily:"inherit"}}
+                                    >
+                                      Ouvrir
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {supplierProductRows.length === 0 && (
+                            <div style={{padding:"14px 12px",color:T.ivoryMuted}}>Aucun article correspondant.</div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {supplierProductsView === "list" && (
                   <div style={{background:T.panel,borderRadius:14,overflow:"hidden",border:`1px solid ${T.border}`,display:"flex",flexDirection:"column",minHeight:420}}>
                     <div style={{flex:1,minHeight:0,overflow:"auto"}}>
                       <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
@@ -26770,6 +26925,7 @@ function PurchasesModule({
                       </div>
                     )}
                   </div>
+                  )}
                 </div>
               )}
 
@@ -43491,6 +43647,20 @@ export default function App() {
     }
     openCatalogFromSidebarSearch(result?.product || result);
   }, [openCatalogFromSidebarSearch]);
+  // Ouverture d'une fiche fournisseur depuis n'importe quel écran (ex. onglet achats de la fiche article).
+  useEffect(() => {
+    const onOpenSupplier = (e) => {
+      const name = String(e?.detail?.name || "").trim();
+      if (!name) return;
+      setActive("purchases");
+      setPurchaseSupplierJump((prev) => ({
+        key: supplierKeyForSearch(name),
+        signal: Number(prev?.signal || 0) + 1,
+      }));
+    };
+    window.addEventListener("hub:open-supplier", onOpenSupplier);
+    return () => window.removeEventListener("hub:open-supplier", onOpenSupplier);
+  }, [supplierKeyForSearch]);
   // Recherche depuis Bulle (fenêtre bureau) : la fenêtre principale a le catalogue en mémoire,
   // elle répond aux suggestions et ouvre la fiche choisie (Entrée dans Bulle).
   useEffect(() => {
