@@ -1,6 +1,8 @@
 const path = require("path");
 const fs = require("fs");
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage } = require("electron");
+const {
+  app, BrowserWindow, BaseWindow, WebContentsView, Menu, Tray, dialog, ipcMain, nativeImage, clipboard, shell, screen,
+} = require("electron");
 const { pathToFileURL } = require("url");
 
 let servicesStarted = false;
@@ -509,7 +511,41 @@ const MODULE_WINDOW_CONFIG = {
     minWidth: 1100,
     minHeight: 700,
   },
+  inventory: {
+    title: "Inventaire — House Insight",
+    width: 1280,
+    height: 880,
+    minWidth: 900,
+    minHeight: 640,
+  },
 };
+
+// Cahier d'encaissement : page servie par l'API (/cahier-encaissement), même session que House Insight.
+function openCahierWindow() {
+  const existing = moduleWindows.cahier;
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return;
+  }
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 860,
+    minWidth: 760,
+    minHeight: 560,
+    title: "Cahier d'encaissement — House Insight",
+    autoHideMenuBar: true,
+    backgroundColor: "#f4f6f9",
+    show: false,
+    icon: resolveWindowIcon(),
+    webPreferences: { contextIsolation: true, sandbox: true },
+  });
+  moduleWindows.cahier = win;
+  win.once("ready-to-show", () => { win.show(); win.focus(); });
+  win.on("closed", () => { if (moduleWindows.cahier === win) delete moduleWindows.cahier; });
+  win.loadURL(`${remoteServerUrl || "http://127.0.0.1:4000"}/cahier-encaissement`);
+}
 
 function openModuleWindow(moduleId) {
   const cfg = MODULE_WINDOW_CONFIG[moduleId];
@@ -557,7 +593,300 @@ function openModuleWindow(moduleId) {
   return { ok: true, reused: false };
 }
 
+// --- Bulle sur le bureau ------------------------------------------------------
+// Petite fenêtre transparente, toujours au premier plan, qui affiche la mascotte et les encaissements
+// du jour (page /app/?standalone=bulle, même session que House Insight). Activable par poste depuis
+// le menu de l'icône ; position et choix mémorisés dans bulle-widget.json.
+// Les zones transparentes laissent passer la souris : la page signale quand le curseur est sur
+// Bulle ou sa bulle (bulle:set-interactive), et déplace la fenêtre elle-même (bulle:drag-by).
+const BULLE_PREF_FILENAME = "bulle-widget.json";
+// Assez haut pour la barre de recherche et ses suggestions ; le vide autour reste traversé par la souris.
+const BULLE_SIZE = { width: 420, height: 380 };
+let bulleWindow = null;
+
+function bullePrefPath() {
+  return path.join(app.getPath("userData"), BULLE_PREF_FILENAME);
+}
+
+function readBullePref() {
+  try {
+    const json = JSON.parse(fs.readFileSync(bullePrefPath(), "utf8"));
+    return json && typeof json === "object" ? json : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBullePref(patch) {
+  const next = { ...readBullePref(), ...patch };
+  try {
+    fs.mkdirSync(path.dirname(bullePrefPath()), { recursive: true });
+    fs.writeFileSync(bullePrefPath(), JSON.stringify(next, null, 2), "utf8");
+  } catch {}
+  return next;
+}
+
+// Position mémorisée si elle tombe encore sur un écran (écran débranché, résolution changée), sinon en bas à gauche.
+function resolveBullePosition() {
+  const pref = readBullePref();
+  if (Number.isFinite(pref.x) && Number.isFinite(pref.y)) {
+    const visible = screen.getAllDisplays().some(({ workArea: wa }) => (
+      pref.x + 80 > wa.x && pref.x < wa.x + wa.width - 80 && pref.y >= wa.y - 40 && pref.y < wa.y + wa.height - 80
+    ));
+    if (visible) return { x: Math.round(pref.x), y: Math.round(pref.y) };
+  }
+  const wa = screen.getPrimaryDisplay().workArea;
+  return { x: wa.x + 12, y: wa.y + wa.height - BULLE_SIZE.height - 8 };
+}
+
+function isBulleSender(event) {
+  return !!bulleWindow && !bulleWindow.isDestroyed() && event.sender === bulleWindow.webContents;
+}
+
+function showBulleWindow() {
+  if (bulleWindow && !bulleWindow.isDestroyed()) {
+    bulleWindow.showInactive();
+    return;
+  }
+  const win = new BrowserWindow({
+    ...BULLE_SIZE,
+    ...resolveBullePosition(),
+    title: "Bulle",
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    hasShadow: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      preload: preloadPath(),
+    },
+  });
+  bulleWindow = win;
+  win.setAlwaysOnTop(true, "floating");
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.once("ready-to-show", () => win.showInactive());
+  win.on("closed", () => {
+    if (bulleWindow === win) bulleWindow = null;
+  });
+  loadAppInWindow(win, { standalone: "bulle", mode: "desktop" });
+}
+
+// Envoie un message à la fenêtre principale, après son chargement si elle vient d'être (re)créée.
+function sendToMainWindow(channel, payload) {
+  const wc = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+  if (!wc) return;
+  const send = () => setTimeout(() => { if (!wc.isDestroyed()) wc.send(channel, payload); }, 300);
+  if (wc.isLoading()) wc.once("did-finish-load", send);
+  else send();
+}
+
+// Ouvre la fiche choisie dans la recherche de Bulle (ou le catalogue filtré sur la saisie).
+function openAppProduct(product) {
+  restoreWindowFromTray();
+  sendToMainWindow("desktop:open-product", {
+    id: Number(product?.id) || 0,
+    ref: String(product?.ref || "").slice(0, 80),
+    query: String(product?.query || "").slice(0, 80),
+  });
+}
+
+function setBulleEnabled(enabled) {
+  writeBullePref({ enabled: !!enabled });
+  if (enabled) {
+    showBulleWindow();
+  } else if (bulleWindow && !bulleWindow.isDestroyed()) {
+    bulleWindow.close();
+  }
+  refreshTrayMenu();
+}
+
+function registerBulleIpcHandlers() {
+  ipcMain.on("bulle:set-interactive", (event, interactive) => {
+    if (!isBulleSender(event)) return;
+    bulleWindow.setIgnoreMouseEvents(!interactive, { forward: true });
+  });
+  ipcMain.on("bulle:drag-by", (event, dx, dy) => {
+    if (!isBulleSender(event)) return;
+    const [x, y] = bulleWindow.getPosition();
+    bulleWindow.setPosition(Math.round(x + (Number(dx) || 0)), Math.round(y + (Number(dy) || 0)));
+  });
+  ipcMain.on("bulle:drag-end", (event) => {
+    if (!isBulleSender(event)) return;
+    const [x, y] = bulleWindow.getPosition();
+    writeBullePref({ x, y });
+  });
+  ipcMain.on("bulle:open-app", (event) => {
+    if (!isBulleSender(event)) return;
+    restoreWindowFromTray();
+  });
+  ipcMain.on("bulle:hide", (event) => {
+    if (!isBulleSender(event)) return;
+    setBulleEnabled(false);
+  });
+  // La barre de recherche a besoin du clavier : la fenêtre (créée inactive) prend le focus.
+  ipcMain.on("bulle:focus", (event) => {
+    if (!isBulleSender(event)) return;
+    bulleWindow.focus();
+  });
+  // Suggestions : Bulle -> fenêtre principale (catalogue en mémoire) -> Bulle.
+  ipcMain.on("bulle:search", (event, requestId, query) => {
+    if (!isBulleSender(event)) return;
+    const wc = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+    if (!wc || wc.isLoading()) {
+      event.sender.send("bulle:search-results", { requestId, query: String(query || "").trim(), results: [], catalogReady: false });
+      return;
+    }
+    wc.send("desktop:bulle-search", { requestId, query: String(query || "").slice(0, 80) });
+  });
+  ipcMain.on("desktop:bulle-search-results", (event, payload) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
+    if (bulleWindow && !bulleWindow.isDestroyed()) bulleWindow.webContents.send("bulle:search-results", payload || {});
+  });
+  ipcMain.on("bulle:open-product", (event, product) => {
+    if (!isBulleSender(event)) return;
+    openAppProduct(product);
+  });
+  ipcMain.on("bulle:show-menu", (event) => {
+    if (!isBulleSender(event)) return;
+    Menu.buildFromTemplate([
+      { label: "Ouvrir House Insight", click: () => restoreWindowFromTray() },
+      {
+        label: "Rechercher un article…",
+        click: () => { if (bulleWindow && !bulleWindow.isDestroyed()) bulleWindow.webContents.send("bulle:start-search"); },
+      },
+      { type: "separator" },
+      { label: "Cahier d'encaissement", click: () => openCahierWindow() },
+      { label: "Inventaire", click: () => openModuleWindow("inventory") },
+      { label: "Étiquettes", click: () => openModuleWindow("labels") },
+      { type: "separator" },
+      { label: "Actualiser", click: () => { if (bulleWindow && !bulleWindow.isDestroyed()) bulleWindow.webContents.reload(); } },
+      { type: "separator" },
+      { label: "Masquer Bulle du bureau", click: () => setBulleEnabled(false) },
+    ]).popup({ window: bulleWindow });
+  });
+}
+
+// --- Studio Canva -------------------------------------------------------------
+// Fenêtre partagée : à gauche le volet produits de la campagne (page /studio du serveur, même session
+// que House Insight), à droite Canva (session « persist:canva » conservée : connexion une seule fois).
+// Canva interdit son affichage dans une page web : seule l'application de bureau peut le juxtaposer.
+const STUDIO_LEFT_WIDTH = 440;
+let studio = null; // { win, left, right }
+const studioFiles = new Map(); // url du volet -> chemin du fichier téléchargé
+const studioBaseUrl = () => remoteServerUrl || "http://127.0.0.1:4000";
+const studioUrl = (campaignId) => `${studioBaseUrl()}/studio/${campaignId ? `?campaign=${encodeURIComponent(campaignId)}` : ""}`;
+const CANVA_POPUP_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(canva\.com|google\.com|googleusercontent\.com|gstatic\.com|apple\.com|facebook\.com|microsoftonline\.com|live\.com|microsoft\.com)(:\d+)?\//i;
+
+function openCanvaStudio(campaignId = "") {
+  if (studio && !studio.win.isDestroyed()) {
+    if (campaignId) studio.left.webContents.loadURL(studioUrl(campaignId));
+    if (studio.win.isMinimized()) studio.win.restore();
+    studio.win.show();
+    studio.win.focus();
+    return { ok: true, reused: true };
+  }
+  const win = new BaseWindow({
+    width: 1680, height: 980, minWidth: 1100, minHeight: 700,
+    title: "Studio Canva — House Insight", backgroundColor: "#f4f6f9", icon: resolveWindowIcon(), autoHideMenuBar: true,
+  });
+  const left = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true, preload: preloadPath() } });
+  const right = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true, partition: "persist:canva" } });
+  win.contentView.addChildView(left);
+  win.contentView.addChildView(right);
+  const layout = () => {
+    const { width, height } = win.getContentBounds();
+    const lw = Math.min(STUDIO_LEFT_WIDTH, Math.round(width * 0.4));
+    left.setBounds({ x: 0, y: 0, width: lw, height });
+    right.setBounds({ x: lw, y: 0, width: Math.max(0, width - lw), height });
+  };
+  layout();
+  win.on("resize", layout);
+
+  // Canva refuse certains navigateurs « intégrés » : on se présente comme Chrome.
+  right.webContents.setUserAgent(right.webContents.getUserAgent().replace(/\s(Electron|House Insight|hubmarketing-ui)\/\S+/gi, ""));
+  right.webContents.setWindowOpenHandler(({ url }) => {
+    if (CANVA_POPUP_HOSTS.test(url)) {
+      return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { partition: "persist:canva" } } };
+    }
+    shell.openExternal(url);
+    return { action: "deny" };
+  });
+  left.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
+  // Téléchargements (dossier ZIP, exports Canva) : boîte « Enregistrer sous » standard.
+  left.webContents.loadURL(studioUrl(campaignId));
+  right.webContents.loadURL("https://www.canva.com/");
+
+  win.on("closed", () => {
+    try { left.webContents.close(); } catch {}
+    try { right.webContents.close(); } catch {}
+    studio = null;
+  });
+  studio = { win, left, right };
+  return { ok: true, reused: false };
+}
+
+const isStudioSender = (event) => !!studio && !studio.win.isDestroyed() && event.sender === studio.left.webContents;
+const safeStudioName = (name) => String(name || "image").replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) || "image";
+const IMAGE_EXT = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif" };
+
+// Télécharge une photo du volet (session House Insight) dans le dossier temporaire, nommée par la désignation.
+async function studioDownload(sender, url, name) {
+  if (!/^\/api\/campaigns\/[0-9a-f-]{36}\/studio\/image\/[^/?#]+$/i.test(url)) return null;
+  if (studioFiles.has(url) && fs.existsSync(studioFiles.get(url))) return studioFiles.get(url);
+  const res = await sender.session.fetch(`${studioBaseUrl()}${url}`);
+  if (!res.ok) return null;
+  const type = String(res.headers.get("content-type") || "").split(";")[0].trim();
+  const dir = path.join(app.getPath("temp"), "house-insight-studio");
+  fs.mkdirSync(dir, { recursive: true });
+  let file = path.join(dir, `${safeStudioName(name)}${IMAGE_EXT[type] || ".jpg"}`);
+  if ([...studioFiles.values()].includes(file)) file = file.replace(/(\.\w+)$/, ` ${url.split("/").pop()}$1`);
+  fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  studioFiles.set(url, file);
+  return file;
+}
+
+function registerStudioIpcHandlers() {
+  ipcMain.handle("desktop:open-canva-studio", async (_event, campaignId) => openCanvaStudio(String(campaignId || "")));
+  ipcMain.handle("studio:prefetch", async (event, items) => {
+    if (!isStudioSender(event)) return { ok: false };
+    const missing = [];
+    const list = (Array.isArray(items) ? items : []).slice(0, 500);
+    for (let i = 0; i < list.length; i += 4) {
+      await Promise.all(list.slice(i, i + 4).map(async ({ url, name }) => {
+        try { if (!(await studioDownload(event.sender, String(url || ""), name))) missing.push(url); } catch { missing.push(url); }
+      }));
+    }
+    return { ok: true, missing };
+  });
+  ipcMain.on("studio:start-drag", (event, url) => {
+    if (!isStudioSender(event)) return;
+    const file = studioFiles.get(String(url || ""));
+    if (!file || !fs.existsSync(file)) return;
+    let icon = nativeImage.createFromPath(file);
+    icon = icon.isEmpty() ? nativeImage.createFromPath(resolveWindowIcon() || "") : icon.resize({ width: 96 });
+    event.sender.startDrag({ file, icon });
+  });
+  ipcMain.handle("studio:copy-image", async (event, url, name) => {
+    if (!isStudioSender(event)) return { ok: false };
+    const file = await studioDownload(event.sender, String(url || ""), name).catch(() => null);
+    const img = file ? nativeImage.createFromPath(file) : null;
+    if (!img || img.isEmpty()) return { ok: false };
+    clipboard.writeImage(img);
+    return { ok: true };
+  });
+}
+
 function registerDesktopIpcHandlers() {
+  registerStudioIpcHandlers();
+  registerBulleIpcHandlers();
   ipcMain.handle("desktop:get-startup-settings", async () => readDesktopStartupSettings());
   ipcMain.handle("desktop:set-launch-at-startup-background", async (_event, enabled) => (
     writeDesktopStartupSettings(!!enabled)
@@ -571,15 +900,21 @@ function registerDesktopIpcHandlers() {
   });
 }
 
-async function createTray() {
-  if (tray || isServiceBackendMode) return;
-  const icon = await resolveTrayIcon();
-  tray = new Tray(icon);
-  tray.setToolTip(TRAY_TOOLTIP);
-  const menu = Menu.buildFromTemplate([
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
     {
       label: "Restaurer",
       click: () => restoreWindowFromTray(),
+    },
+    {
+      label: "Studio Canva",
+      click: () => openCanvaStudio(),
+    },
+    {
+      label: "Bulle sur le bureau",
+      type: "checkbox",
+      checked: !!readBullePref().enabled,
+      click: (item) => setBulleEnabled(item.checked),
     },
     { type: "separator" },
     {
@@ -587,9 +922,21 @@ async function createTray() {
       click: () => quitExplicitly(),
     },
   ]);
-  tray.setContextMenu(menu);
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
+  try { tray.setContextMenu(buildTrayMenu()); } catch {}
+}
+
+async function createTray() {
+  if (tray || isServiceBackendMode) return;
+  const icon = await resolveTrayIcon();
+  tray = new Tray(icon);
+  tray.setToolTip(TRAY_TOOLTIP);
+  tray.setContextMenu(buildTrayMenu());
   tray.on("right-click", () => {
-    try { tray.popUpContextMenu(menu); } catch {}
+    try { tray.popUpContextMenu(buildTrayMenu()); } catch {}
   });
   tray.on("double-click", () => {
     restoreWindowFromTray();
@@ -660,6 +1007,7 @@ app.whenReady().then(async () => {
     applyDefaultStartupPreference();
     await createTray();
     createWindow({ startHidden: shouldStartHidden });
+    if (readBullePref().enabled) showBulleWindow();
   }
 
   app.on("activate", () => {

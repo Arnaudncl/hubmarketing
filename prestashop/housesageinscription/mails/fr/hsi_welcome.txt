@@ -1,0 +1,11 @@
+Bienvenue {firstname} !
+
+Merci pour votre inscription en magasin. Votre compte client en ligne sur {shop_name} est créé avec l'adresse {email}.
+
+Pour pouvoir vous connecter et commander en ligne, choisissez votre mot de passe :
+{url}
+
+Ce lien est valable pour une durée limitée. Passé ce délai, utilisez « Mot de passe oublié » sur la page de connexion.
+Si vous vous connectez avec Google, vous n'avez rien à faire.
+
+{shop_name} - {shop_url}

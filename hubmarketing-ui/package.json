@@ -1,7 +1,7 @@
 {
   "name": "hubmarketing-ui",
   "private": true,
-  "version": "1.0.141",
+  "version": "1.0.165",
   "main": "desktop/main.cjs",
   "type": "module",
   "scripts": {
@@ -18,7 +18,8 @@
     "desktop:pack:win": "rmdir /s /q dist 2>nul & rmdir /s /q desktop-dist 2>nul & npm run build && electron-builder --win nsis",
     "desktop:pack:mac": "npm run build && electron-builder --mac dmg zip",
     "desktop:pack:linux": "npm run build && electron-builder --linux AppImage",
-    "deploy:64": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64.ps1"
+    "deploy:64": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64.ps1",
+    "deploy:64:ui": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64-ui.ps1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

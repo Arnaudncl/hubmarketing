@@ -24,11 +24,14 @@
         <button class="step-tab" data-tab="decision"><span class="n">3</span> Remises &amp; promotions</button>
         <button class="step-tab" data-tab="creation"><span class="n">4</span> Création (ChatGPT)</button>
         <button class="step-tab" data-tab="publish"><span class="n">5</span> Visuels &amp; diffusion</button>
+        <button class="step-tab" data-tab="report" hidden><span class="n"><i class="fa-solid fa-chart-column" aria-hidden="true"></i></span> Reporting</button>
+        <button class="step-tab" data-tab="labels" hidden><span class="n"><i class="fa-solid fa-tags" aria-hidden="true"></i></span> Étiquettes &amp; PLV</button>
         <button class="step-tab" data-tab="admin" hidden><span class="n"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></span> Administration</button>
       </nav>
       <div class="session" id="session"></div>
     </div>
   </header>
+  <div id="sageDbBanner" class="sage-db-banner" role="alert" hidden></div>
 
   <main class="page">
     <div id="notices"></div>
@@ -49,6 +52,8 @@
     <section id="tab-decision" class="tab" hidden></section>
     <section id="tab-creation" class="tab" hidden></section>
     <section id="tab-publish" class="tab" hidden></section>
+    <section id="tab-report" class="tab" hidden></section>
+    <section id="tab-labels" class="tab" hidden></section>
     <section id="tab-admin" class="tab" hidden></section>
 
     <div id="savebar" class="savebar" hidden>
@@ -108,6 +113,7 @@
     </div>
   </dialog>
 
+  <script src="/campagnes/vendor/jsbarcode/JsBarcode.all.min.js" defer></script>
   <script type="module" src="/campagnes/app.js"></script>
 </body>
 </html>

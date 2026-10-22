@@ -17,11 +17,19 @@ import { readOutlookConfig, createGraphClient, createOutlookSync } from './outlo
 import { buildPromotionPlan, mergePromotionResults } from './promotions.js';
 import {
   PERMISSIONS, PASSWORD_MIN_LENGTH, createAccessStore, resolveAccess, checkItemsChange, publicAccess,
-  normalizeUser, verifyPassword, signSession, verifySession,
+  normalizeUser, verifyPassword, signSession, verifySession, isStoreRole, storeVisible, stripMargins, PREPARATION_PERMISSIONS,
 } from './access.js';
+import QRCode from 'qrcode';
 import { buildDashboard } from './dashboard.js';
 import { createVisualStore, VISUAL_MAX_BYTES } from './visuals.js';
 import { buildCampaignZip, campaignRows } from './export.js';
+import {
+  reportPeriods, buildReportSql, chunkRefs, assembleReport, createReportCustomStore, sanitizeXlsxPayload, buildReportXlsx,
+} from './report.js';
+import ExcelJS from 'exceljs';
+import {
+  SAGE_PROMOS_SQL, groupSagePromos, sagePromoCampaign, buildDiscountedRefsSql, discountedCampaign, localYmd as todayYmdOf,
+} from './sage-promos.js';
 import { sanitizeStrategy } from './strategy.js';
 import { createChatStore, createChatRouter } from './chat.js';
 
@@ -57,11 +65,13 @@ export function createCampaignsRouter({
   salesDateColumn,
   salesFilterSql,
   createPromotionsBatch = null,
+  // Base Sage de la requête si l'administrateur en consulte une autre que HOUSE ('' sinon) : cloisonne les caches.
+  sageDbKey = () => '',
   // API locale (photos PrestaShop pour le dossier ZIP), appelée depuis le serveur lui-même.
   internalApiBase = `http://127.0.0.1:${process.env.PORT || 4000}`,
 }) {
   const router = express.Router();
-  router.use(express.json({ limit: '2mb' }));
+  router.use(express.json({ limit: '10mb' }));
   const store = createCampaignStore({ dataDir });
   const accessStore = createAccessStore({ dataDir });
   const visualStore = createVisualStore({ dataDir });
@@ -76,27 +86,46 @@ export function createCampaignsRouter({
   outlook?.start();
 
   // ── Connexion par compte House Insight (avant le contrôle des droits) ───────
-  router.post('/auth/login', (req, res) => {
-    const username = normalizeUser(req.body?.username);
-    const password = String(req.body?.password || '');
-    if (!username || !password) return res.status(400).json({ error: 'Saisissez votre identifiant et votre mot de passe.' });
+  // Partagée avec la connexion de l'interface principale (router.authenticate).
+  const authenticate = (rawUsername, rawPassword) => {
+    const username = normalizeUser(rawUsername);
+    const password = String(rawPassword || '');
+    if (!username || !password) return { status: 400, error: 'Saisissez votre identifiant et votre mot de passe.' };
     const lock = failures.get(username);
     if (lock?.until > Date.now()) {
-      return res.status(429).json({ error: `Trop d’essais. Réessayez dans ${Math.ceil((lock.until - Date.now()) / 60000)} min.` });
+      return { status: 429, error: `Trop d’essais. Réessayez dans ${Math.ceil((lock.until - Date.now()) / 60000)} min.` };
     }
     const user = accessStore.get().users.find((u) => u.username === username && u.active);
-    // Compte Windows (ou inconnu ici) : le navigateur bascule sur la connexion Windows.
-    if (!user || user.auth !== 'local') return res.status(404).json({ code: 'NOT_LOCAL_ACCOUNT', error: 'Compte Windows.' });
+    // Compte Windows (ou inconnu ici) : seul un administrateur CAMPAIGNS_ADMINS peut encore passer par Windows.
+    if (!user || user.auth !== 'local') return { status: 404, code: 'NOT_LOCAL_ACCOUNT', username, error: 'Compte House Insight inconnu.' };
     if (!user.passwordHash || !verifyPassword(password, user.passwordHash)) {
       const count = (lock?.until > Date.now() ? 0 : (lock?.count || 0)) + 1;
       failures.set(username, { count, until: count >= LOGIN_MAX_FAILURES ? Date.now() + LOGIN_LOCK_MS : 0 });
       accessStore.log({ user: username, action: 'Connexion refusée', detail: count >= LOGIN_MAX_FAILURES ? 'compte bloqué 5 min' : `essai ${count}` });
-      return res.status(401).json({ error: user.passwordHash ? 'Identifiant ou mot de passe incorrect.' : 'Aucun mot de passe défini pour ce compte : demandez-le à l’administrateur.' });
+      return { status: 401, error: user.passwordHash ? 'Identifiant ou mot de passe incorrect.' : 'Aucun mot de passe défini pour ce compte : demandez-le à l’administrateur.' };
     }
     failures.delete(username);
+    accessStore.log({ user: user.displayName || username, action: 'Connexion' });
+    return { ok: true, username };
+  };
+  router.authenticate = authenticate;
+  router.isEnvAdmin = (name) => envAdmins.map(normalizeUser).includes(normalizeUser(name));
+  // Profil de l'interface principale pour un compte : rôle, administrateur ou non, menus choisis (null = défaut du rôle).
+  router.profileFor = (name, { serverLocal = false } = {}) => {
+    const who = resolveAccess(accessStore.get(), name, { serverLocal, envAdmins });
+    if (!who) return null;
+    return {
+      username: who.username, displayName: who.displayName || '', role: who.role, roleLabel: who.roleLabel,
+      isAdmin: who.permissions.has('admin'), menus: who.menus || null,
+    };
+  };
+
+  router.post('/auth/login', (req, res) => {
+    const result = authenticate(req.body?.username, req.body?.password);
+    if (!result.ok) return res.status(result.status).json({ code: result.code, error: result.error });
+    const username = result.username;
     const token = signSession({ u: username, exp: Date.now() + SESSION_HOURS * 3600_000 }, sessionSecret);
     res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}`);
-    accessStore.log({ user: user.displayName || username, action: 'Connexion' });
     res.json({ ok: true });
   });
   router.post('/auth/logout', (_req, res) => {
@@ -134,6 +163,9 @@ export function createCampaignsRouter({
   const need = (perm, message) => (req, res, next) =>
     (can(req, perm) ? next() : res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: message || 'Action non autorisée pour votre profil.' }));
   const userFrom = (req) => req.campaignUser.displayName || req.campaignUser.username;
+  // Équipe de vente : campagnes validées seulement, sans coût ni marge (voir access.js).
+  const storeUser = (req) => isStoreRole(req.campaignUser);
+  const forUser = (req, campaign) => (storeUser(req) ? stripMargins(campaign) : campaign);
   const log = (req, action, campaign, detail = '') => accessStore.log({
     user: userFrom(req), action, campaignId: campaign?.id || '', campaignName: campaign?.name || '', detail,
   });
@@ -154,7 +186,20 @@ export function createCampaignsRouter({
 
   router.get('/me', (req, res) => {
     const u = req.campaignUser;
-    res.json({ username: u.username, displayName: u.displayName || '', role: u.role, roleLabel: u.roleLabel, permissions: [...u.permissions] });
+    res.json({ username: u.username, displayName: u.displayName || '', role: u.role, roleLabel: u.roleLabel, menus: u.menus || null, permissions: [...u.permissions] });
+  });
+  // Changement de son propre mot de passe (compte House Insight) : l'ancien est exigé.
+  router.post('/me/password', (req, res) => {
+    const u = req.campaignUser;
+    const user = accessStore.get().users.find((x) => x.username === u.username);
+    if (!user || user.auth !== 'local') return res.status(400).json({ error: 'Ce compte n’a pas encore de mot de passe House Insight : demandez-le à l’administrateur.' });
+    if (!user.passwordHash || !verifyPassword(String(req.body?.currentPassword || ''), user.passwordHash)) {
+      return res.status(401).json({ error: 'Mot de passe actuel incorrect.' });
+    }
+    const result = accessStore.setPassword(u.username, req.body?.newPassword, userFrom(req));
+    if (result.error) return res.status(400).json({ error: result.error });
+    log(req, 'Mot de passe changé', null, u.username);
+    res.json({ ok: true });
   });
 
   // ── Ventes sur une fenêtre glissante (défaut 90 jours = délai de réapprovisionnement) ──
@@ -171,7 +216,7 @@ export function createCampaignsRouter({
     const fromDate = new Date(today);
     fromDate.setDate(fromDate.getDate() - days + 1);
     const from = localYmd(fromDate);
-    const key = `${days}|${to}`;
+    const key = `${sageDbKey()}|${days}|${to}`;
     const cached = salesCache.get(key);
     if (cached && req.query.nocache !== '1' && Date.now() - cached.at < SALES_CACHE_TTL_MS) return res.json(cached.payload);
     try {
@@ -199,6 +244,138 @@ export function createCampaignsRouter({
     } catch (e) {
       res.status(502).json({ error: `Lecture des ventes impossible : ${e.message}` });
     }
+  });
+
+  // ── Promotions Sage de la base active (HOUSE, ou la base de session de l'administrateur, ex. EXP_REDSTORE) ──
+  // Lecture seule (F_TARIF / F_TARIFSELECT). Le reporting d'une promotion réutilise celui des campagnes.
+  const readSagePromos = async () => groupSagePromos(await runReportingQuery(SAGE_PROMOS_SQL), todayYmdOf(new Date()));
+  router.get('/sage-promos', async (req, res) => {
+    if (storeUser(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: 'Réservé aux gérants et à l’administrateur.' });
+    if (!isReportingEnabled()) return res.status(503).json({ error: 'La base de reporting (HOUSE_REPORTING) n’est pas configurée sur ce serveur.' });
+    try {
+      const promos = await readSagePromos();
+      res.json({ promos: promos.map(({ refs, ...p }) => ({ ...p, articles: refs.length })) });
+    } catch (e) {
+      res.status(502).json({ error: `Lecture des promotions Sage impossible : ${e.message}` });
+    }
+  });
+  router.get('/sage-promos/:key/report', async (req, res) => {
+    if (storeUser(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: 'Le reporting (coûts et marges) n’est pas accessible à l’équipe de vente.' });
+    if (!isReportingEnabled()) return res.status(503).json({ error: 'La base de reporting (HOUSE_REPORTING) n’est pas configurée sur ce serveur.' });
+    try {
+      const key = String(req.params.key || '');
+      const today = todayYmdOf(new Date());
+      const promos = await readSagePromos();
+      const discounted = key === 'sage-discounted';
+      // Ventes remisées : 90 derniers jours par défaut, articles recalculés sur la période demandée.
+      let campaign = discounted
+        ? { id: key, startDate: sagePromoCampaign([], 'sage-all', today).startDate, endDate: today }
+        : sagePromoCampaign(promos, key, today);
+      if (!campaign) return res.status(404).json({ error: 'Promotion Sage introuvable dans cette base.' });
+      const periods = reportPeriods({ campaign, from: req.query.from, to: req.query.to, compare: req.query.compare });
+      if (periods.error) return res.status(400).json({ error: periods.error });
+      if (discounted) {
+        const refs = await runReportingQuery(
+          buildDiscountedRefsSql({ table: salesLinesTable, dateColumn: salesDateColumn, filterSql: salesFilterSql }),
+          { from: periods.from, to: periods.to },
+        );
+        campaign = discountedCampaign({ refs: refs || [], promos, from: periods.from, to: periods.to });
+      }
+      const rows = [];
+      for (const chunk of chunkRefs(campaign.items.map((i) => i.ref))) {
+        const params = { from: periods.from, to: periods.to, prevFrom: periods.prevFrom, prevTo: periods.prevTo };
+        chunk.forEach((ref, i) => { params[`r${i}`] = ref; });
+        const sql = buildReportSql({ table: salesLinesTable, dateColumn: salesDateColumn, filterSql: salesFilterSql, refCount: chunk.length, discountedOnly: discounted });
+        rows.push(...((await runReportingQuery(sql, params)) || []));
+      }
+      res.json(assembleReport({ campaign, rows, periods }));
+    } catch (e) {
+      res.status(502).json({ error: `Lecture des ventes impossible : ${e.message}` });
+    }
+  });
+
+  // ── Reporting par promotion : ventes de la période, CMUP des ventes, marge (pas pour l'équipe de vente) ──
+  const reportCache = new Map();
+  router.get('/:id/report', async (req, res) => {
+    if (storeUser(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: 'Le reporting (coûts et marges) n’est pas accessible à l’équipe de vente.' });
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    if (!isReportingEnabled()) {
+      return res.status(503).json({ error: 'La base de reporting (HOUSE_REPORTING) n’est pas configurée sur ce serveur.' });
+    }
+    const periods = reportPeriods({ campaign, from: req.query.from, to: req.query.to, compare: req.query.compare });
+    if (periods.error) return res.status(400).json({ error: periods.error });
+    const refs = [...new Set((campaign.items || []).map((i) => String(i.ref || '').trim().toUpperCase()).filter(Boolean))];
+    const key = `${sageDbKey()}|${campaign.id}|${campaign.updatedAt}|${periods.from}|${periods.to}|${periods.compare}`;
+    const cached = reportCache.get(key);
+    if (cached && req.query.nocache !== '1' && Date.now() - cached.at < SALES_CACHE_TTL_MS) return res.json(cached.payload);
+    try {
+      const rows = [];
+      for (const chunk of chunkRefs(refs)) {
+        const params = { from: periods.from, to: periods.to, prevFrom: periods.prevFrom, prevTo: periods.prevTo };
+        chunk.forEach((ref, i) => { params[`r${i}`] = ref; });
+        const sql = buildReportSql({ table: salesLinesTable, dateColumn: salesDateColumn, filterSql: salesFilterSql, refCount: chunk.length });
+        rows.push(...((await runReportingQuery(sql, params)) || []));
+      }
+      const payload = assembleReport({ campaign, rows, periods });
+      if (reportCache.size > 50) reportCache.clear();
+      reportCache.set(key, { at: Date.now(), payload });
+      res.json(payload);
+    } catch (e) {
+      res.status(502).json({ error: `Lecture des ventes impossible : ${e.message}` });
+    }
+  });
+
+  // ── Reporting : colonnes personnalisées partagées et export Excel ──
+  // Lecture : tous ceux qui voient le reporting. Création / saisie : profils de préparation (gérant, admin).
+  const reportCustom = createReportCustomStore({ dataDir, fs, path });
+  const canEditReport = (req) => !storeUser(req) && PREPARATION_PERMISSIONS.some((p) => req.campaignUser.permissions.has(p));
+  const REPORT_DENIED = 'Le reporting (coûts et marges) n’est pas accessible à l’équipe de vente.';
+  const EDIT_DENIED = 'Votre profil peut consulter le reporting mais pas créer de colonnes ni saisir de valeurs.';
+  router.get('/:id/report/custom', (req, res) => {
+    if (storeUser(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: REPORT_DENIED });
+    if (!store.get(req.params.id)) return res.status(404).json({ error: 'Campagne introuvable.' });
+    try {
+      res.json({ columns: reportCustom.columns(), values: reportCustom.values(req.params.id), canEdit: canEditReport(req) });
+    } catch (e) { res.status(500).json({ error: `Lecture des colonnes impossible : ${e.message}` }); }
+  });
+  router.put('/report/columns', (req, res) => {
+    if (!canEditReport(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: EDIT_DENIED });
+    try {
+      const before = reportCustom.columns().map((c) => c.label);
+      const columns = reportCustom.saveColumns(req.body?.columns, userFrom(req));
+      const after = columns.map((c) => c.label);
+      const added = after.filter((l) => !before.includes(l));
+      const removed = before.filter((l) => !after.includes(l));
+      log(req, 'Reporting : colonnes personnalisées', null, [added.length ? `ajout ${added.join(', ')}` : '', removed.length ? `suppression ${removed.join(', ')}` : ''].filter(Boolean).join(' · ') || 'modification');
+      res.json({ columns });
+    } catch (e) { res.status(500).json({ error: `Enregistrement des colonnes impossible : ${e.message}` }); }
+  });
+  router.put('/:id/report/values', (req, res) => {
+    if (!canEditReport(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: EDIT_DENIED });
+    if (!store.get(req.params.id)) return res.status(404).json({ error: 'Campagne introuvable.' });
+    try {
+      const result = reportCustom.setValue(req.params.id, req.body?.ref, String(req.body?.columnId || ''), req.body?.value, userFrom(req));
+      if (result.error) return res.status(400).json({ error: result.error });
+      res.json({ value: result.value });
+    } catch (e) { res.status(500).json({ error: `Enregistrement impossible : ${e.message}` }); }
+  });
+  router.post('/:id/report.xlsx', async (req, res) => {
+    if (storeUser(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: REPORT_DENIED });
+    const payload = sanitizeXlsxPayload(req.body);
+    // Promotion Sage (sage-<TF_No> / sage-all) : pas de campagne enregistrée, le titre vient du tableau exporté.
+    const sagePromo = /^sage-(all|discounted|\d+)$/.test(String(req.params.id));
+    const campaign = sagePromo ? { id: req.params.id, name: String(req.body?.title || 'promotion-sage').split(' · ')[0] } : store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    if (!payload.columns.length) return res.status(400).json({ error: 'Aucune colonne à exporter.' });
+    try {
+      const buffer = await buildReportXlsx(ExcelJS, payload);
+      const name = `reporting-${String(campaign.name || 'campagne').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.xlsx`;
+      log(req, 'Reporting exporté (Excel)', campaign, `${payload.rows.length} ligne(s), ${payload.columns.length} colonne(s)`);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="reporting.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`);
+      res.send(buffer);
+    } catch (e) { res.status(500).json({ error: `Création du fichier Excel impossible : ${e.message}` }); }
   });
 
   // ── Outlook ────────────────────────────────────────────────────────────────
@@ -248,15 +425,25 @@ export function createCampaignsRouter({
   });
 
   // ── Campagnes ──────────────────────────────────────────────────────────────
-  router.get('/', (_req, res) => {
-    try { res.json({ campaigns: store.list() }); }
-    catch (e) { res.status(500).json({ error: `Lecture des campagnes impossible : ${e.message}` }); }
+  // Un brouillon n'existe pas pour l'équipe de vente, quelle que soit la route.
+  router.param('id', (req, res, next, id) => {
+    if (!storeUser(req)) return next();
+    const campaign = store.get(id);
+    if (campaign && !storeVisible(campaign)) return res.status(404).json({ error: 'Campagne introuvable.' });
+    next();
+  });
+
+  router.get('/', (req, res) => {
+    try {
+      const list = store.list();
+      res.json({ campaigns: storeUser(req) ? list.filter(storeVisible).map(stripMargins) : list });
+    } catch (e) { res.status(500).json({ error: `Lecture des campagnes impossible : ${e.message}` }); }
   });
 
   router.get('/:id', (req, res) => {
     const campaign = store.get(req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
-    res.json({ campaign });
+    res.json({ campaign: forUser(req, campaign) });
   });
 
   router.post('/', need('planning.edit', 'Vous n’avez pas le droit de créer une campagne.'), (req, res) => {
@@ -273,6 +460,7 @@ export function createCampaignsRouter({
   });
 
   router.put('/:id', (req, res) => {
+    if (storeUser(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: 'L’équipe de vente consulte les campagnes sans les modifier.' });
     try {
       const current = store.get(req.params.id);
       if (!current) return res.status(404).json({ error: 'Campagne introuvable.' });
@@ -494,6 +682,52 @@ export function createCampaignsRouter({
     res.send(hit.img.buffer);
   });
 
+  // ── Étiquettes promo et PLV (magasin), une fois les remises validées ──────
+  // Fiche Sage complète (dimensions, matière, adresse de la fiche produit pour le QR code).
+  const fetchLabelProduct = async (ref) => {
+    const r = await fetch(`${internalApiBase}/api/labels/product/${encodeURIComponent(ref)}`, { signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) return null;
+    return (await r.json().catch(() => ({})))?.product || null;
+  };
+  const LABELS_DENIED = 'La préparation des étiquettes n’est pas ouverte à votre profil.';
+  router.get('/:id/labels', need('labels.print', LABELS_DENIED), async (req, res) => {
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    if (!storeVisible(campaign)) return res.status(409).json({ error: 'Les étiquettes sont disponibles une fois les remises validées.' });
+    try {
+      const details = new Map();
+      const rows = await campaignRows(campaign, async (ref) => {
+        const p = await fetchLabelProduct(ref);
+        details.set(ref, p || {});
+        const price = Number(p?.price || 0);
+        return p ? { price: price > 0 ? Math.round(price) : null, family: p.collection && p.collection !== 'Collection House' ? p.collection : '' } : null;
+      });
+      // Seules les données imprimées sont renvoyées : ni coût ni marge.
+      const labels = await Promise.all(rows.map(async (r) => {
+        const p = details.get(r.ref) || {};
+        let qr = '';
+        if (p.url) {
+          try { qr = await QRCode.toDataURL(String(p.url), { margin: 1, width: 240, errorCorrectionLevel: 'M' }); } catch { qr = ''; }
+        }
+        const dim = (v) => (Number(v) > 0 ? Number(v) : 0);
+        return {
+          ref: r.ref, name: r.name, family: r.family, priceTtc: r.priceTtc, remisePct: r.remisePct, discountedTtc: r.discountedTtc,
+          material: String(p.material || ''), lengthCm: dim(p.lengthCm), depthCm: dim(p.depthCm), heightCm: dim(p.heightCm), qr,
+        };
+      }));
+      res.json({ campaign: { id: campaign.id, name: campaign.name, startDate: campaign.startDate, endDate: campaign.endDate, status: campaign.status }, labels });
+    } catch (e) { res.status(500).json({ error: `Lecture des produits impossible : ${e.message}` }); }
+  });
+  // Trace dans le journal (tableau de bord de l'administrateur) : qui a imprimé quoi.
+  router.post('/:id/labels/printed', need('labels.print', LABELS_DENIED), (req, res) => {
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    const format = req.body?.format === 'gondole' ? 'gondole 8×4 cm' : 'étiquette 7×20 cm';
+    const count = Math.max(0, Math.min(10_000, Math.round(Number(req.body?.count) || 0)));
+    log(req, 'Étiquettes préparées', campaign, `${count} ${format}`);
+    res.json({ ok: true });
+  });
+
   router.get('/:id/export.zip', need('admin', 'Le dossier de campagne est réservé à l’administrateur.'), async (req, res) => {
     const campaign = store.get(req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
@@ -523,11 +757,23 @@ export function createCampaignsRouter({
 
   // Pour le contrôle global de l'API : identifiant de la session Campagnes (compte House Insight) si elle
   // est valide et que l'utilisateur a toujours accès à la page, sinon ''.
-  router.sessionUser = (req) => {
+  // catalog : lecture des données Sage brutes (prix d'achat compris), refusée à l'équipe de vente.
+  router.sessionUser = (req, { catalog = false } = {}) => {
     const s = verifySession(readCookie(req, SESSION_COOKIE), sessionSecret);
     if (!s) return '';
     const who = resolveAccess(accessStore.get(), s.u, { envAdmins });
-    return who?.permissions.has('view') ? who.username : '';
+    if (!who?.permissions.has('view') || (catalog && isStoreRole(who))) return '';
+    return who.username;
+  };
+  // Administrateur House Insight connecté avec un mot de passe (compte House Insight ou Windows), sinon null.
+  // Le poste serveur sans session n'est pas retenu : les appels internes en 127.0.0.1 passent aussi par là.
+  router.adminUser = (req) => {
+    const local = verifySession(readCookie(req, SESSION_COOKIE), sessionSecret);
+    const session = local ? { username: local.u, mode: 'local' } : resolveSession(req);
+    if (!session?.username || !(session.mode === 'local' || session.mode === 'password')) return null;
+    const who = resolveAccess(accessStore.get(), session.username, { envAdmins });
+    if (!who || (who.auth && (who.auth === 'local') !== (session.mode === 'local'))) return null;
+    return who.permissions.has('admin') ? who : null;
   };
 
   return router;

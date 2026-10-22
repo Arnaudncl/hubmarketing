@@ -11,7 +11,10 @@ import RemotionExportModule from "./components/RemotionExportModule.jsx";
 import LabelPrintModule from "./components/LabelPrintModule.jsx";
 import TemplateGeneratorModule from "./components/TemplateGeneratorModule.jsx";
 import CatalogueBetaView from "./components/CatalogueBetaView.jsx";
+import ArrivalsSelectionModule from "./components/ArrivalsSelectionModule.jsx";
 import CompactProductPanel from "./components/CompactProductPanel.jsx";
+import ProductSheetDrawer, { ProductRefHoverLauncher, DocumentsTab as ProductDocumentsTab } from "./components/ProductSheetDrawer.jsx";
+import { collectProductRefs } from "./components/productRefs.js";
 
 const PACK_FORMATS = ["Post Carre (1:1)", "Story (9:16)", "Banniere Web"];
 const isRenderableImageSrc = (src) => {
@@ -121,6 +124,18 @@ function UiIcon({ name, size = 18, color = "currentColor", stroke = 1.8 }) {
       return <svg {...common}><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg>;
     case "product":
       return <svg {...common}><path d="M4 7h16"/><path d="M7 7V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v2"/><rect x="5" y="7" width="14" height="14" rx="2"/></svg>;
+    case "selection":
+      return <svg {...common}><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="m9 12 2 2 4-4"/><path d="M9 17h6"/></svg>;
+    case "tag":
+      return <svg {...common}><path d="M3 12V4h8l10 10-8 8L3 12Z"/><circle cx="7.5" cy="8.5" r="1.4"/></svg>;
+    case "wand":
+      return <svg {...common}><path d="m4 20 11-11"/><path d="m13 7 4 4"/><path d="M18 3v3"/><path d="M16.5 4.5h3"/><path d="M20 9v2"/><path d="M19 10h2"/><path d="M8 3v2"/><path d="M7 4h2"/></svg>;
+    case "palette":
+      return <svg {...common}><path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.8 0-.5-.2-.9-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1 .8-1.6 1.8-1.6H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>;
+    case "gauge":
+      return <svg {...common}><path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/><circle cx="12" cy="18" r="1.2"/><path d="M6.5 12.5 8 13.5"/><path d="M12 7v2"/><path d="m17.5 12.5-1.5 1"/></svg>;
+    case "users":
+      return <svg {...common}><circle cx="9" cy="8" r="3"/><path d="M3 20c.8-3.4 3.2-5.5 6-5.5s5.2 2.1 6 5.5"/><path d="M16 5.2a3 3 0 0 1 0 5.6"/><path d="M18 14.8c1.5.8 2.5 2.6 3 5.2"/></svg>;
     default:
       return <svg {...common}><circle cx="12" cy="12" r="8"/></svg>;
   }
@@ -659,11 +674,15 @@ function renderCode128BarcodeToDataUrl(value, { scale = 3, height = 96, quietZon
   const text = String(value || "").trim();
   if (!text) return null;
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  // CODE128 needs a quiet zone of at least 10 modules on each side, otherwise scanners miss start/stop.
+  const sideQuietZone = Math.max(Number(quietZone), 10 * Number(scale));
   JsBarcode(svg, text, {
     format: "CODE128",
     width: Number(scale),
     height: Number(height),
     margin: Number(quietZone),
+    marginLeft: sideQuietZone,
+    marginRight: sideQuietZone,
     displayValue: true,
     fontSize: Number(textHeight),
     textMargin: 6,
@@ -3311,7 +3330,10 @@ function mapPrestaProducts(
       caWebN1Ht,
       caTotalHt: caSageHt + caWebHt,
       createdAt,
+      sageCreatedAt: createdAtSage || "",
+      arrivalsKnown: firstArrivalByRef.size > 0,
       firstArrivalAt: firstArrivalAt || "",
+      lastArrivalAt: lastArrivalAt || "",
       stockStartAt,
       daysInStock,
       isNew: firstArrivalAt
@@ -3391,6 +3413,7 @@ function mapPrestaProducts(
     const createdAtKnown = normalizeYmd(r.cbCreation || r.AR_DateCreation || r.DateCreation || "");
     const createdAt = createdAtKnown || new Date().toISOString().slice(0, 10);
     const firstArrivalAt = pickFirstArrivalForRefs([ref]);
+    const lastArrivalAt = pickLastArrivalForRefs([ref]);
     const stockStartAt = (firstArrivalAt && createdAt)
       ? (firstArrivalAt > createdAt ? firstArrivalAt : createdAt)
       : (firstArrivalAt || createdAt);
@@ -3450,7 +3473,10 @@ function mapPrestaProducts(
       caWebN1Ht: aPrestaN1,
       caTotalHt: aSage + aPresta,
       createdAt,
+      sageCreatedAt: createdAtKnown || "",
+      arrivalsKnown: firstArrivalByRef.size > 0,
       firstArrivalAt: firstArrivalAt || "",
+      lastArrivalAt: lastArrivalAt || "",
       stockStartAt,
       daysInStock,
       isNew: !!firstArrivalAt && daysSince(firstArrivalAt) <= 30,
@@ -3476,6 +3502,7 @@ function mapPrestaProducts(
   return [...mapped, ...extras];
 }
 
+const PRODUCT_SHEET_WIDTH = 460; // doit rester aligné sur la largeur de .psd (ProductSheetDrawer.css)
 const stockStatus = p => p.stock === 0 ? {label:"Rupture", c:T.red} : p.stock <= p.stockMin ? {label:"Critique", c:T.orange} : {label:"OK", c:T.green};
 const PRICE_MISMATCH_ROWS_CACHE = new WeakMap();
 const getPriceMismatchRows = p => {
@@ -3962,6 +3989,9 @@ function ProductModal({
   prestaFeatureValues = [],
   webDesktopMode = false,
   docked = false,
+  onSyncWithVariants = null,
+  // Largeur réservée à gauche (panneau fiche produit latéral resté visible).
+  leftInset = 0,
 }) {
   const [tab, setTab] = useState("fiche");
   const [desktopTab, setDesktopTab] = useState("general");
@@ -4719,6 +4749,18 @@ function ProductModal({
 
   const syncProductToPresta = useCallback(async () => {
     if (product?.presta) return;
+    // Article à déclinaisons Sage : on passe par le panneau des déclinaisons (1 fiche PrestaShop,
+    // attribut + valeurs à valider) au lieu de créer un produit simple — les boutons « Envoyer »
+    // des onglets bureau n'affichent pas la section déclinaisons.
+    if (useVariants && typeof onSyncWithVariants === "function") {
+      const siblings = variantRefList
+        .map(refU => (PRODUCTS || []).find(p => String(p?.displayRef || p?.ref || "").trim().toUpperCase() === refU))
+        .filter(Boolean);
+      if (siblings.length > 1) {
+        onSyncWithVariants(siblings, product);
+        return;
+      }
+    }
     setSyncState({ loading: true, error: "", success: "" });
     try {
       const overridePrice = parseMetricValue(manualPriceHt);
@@ -4831,7 +4873,7 @@ function ProductModal({
     } catch (err) {
       setSyncState({ loading: false, error: String(err?.message || "Synchronisation impossible."), success: "" });
     }
-  }, [product, refreshAfterPrestaMutation, selectedCategoryId, manualPriceHt, useVariants, variantRefsInput, variantBaseName, variantAttributeGroup, variantValueTags, variantAttributesByRef, featureTags, strictPrestaExisting, recapInput, descInput, publishToPresta]);
+  }, [product, refreshAfterPrestaMutation, selectedCategoryId, manualPriceHt, useVariants, variantRefsInput, variantBaseName, variantAttributeGroup, variantValueTags, variantAttributesByRef, featureTags, strictPrestaExisting, recapInput, descInput, publishToPresta, variantRefList, onSyncWithVariants]);
   const syncStockToPresta = useCallback(async () => {
     if (!canSyncProductStock) {
       const reason = !product?.sage
@@ -5174,6 +5216,45 @@ function ProductModal({
     }
   }, [product?.id, refreshAfterPrestaMutation]);
 
+  // Prix manuel d'un produit déjà sur PrestaShop (produit simple) : TTC saisi, HT déduit de la taxe.
+  const [manualPriceApplyState, setManualPriceApplyState] = useState({ loading: false, error: "", success: "" });
+  const currentTaxRate = useMemo(() => {
+    const gid = toNum(product?.taxRulesGroupId || 0);
+    const group = (prestaTaxRuleGroups || []).find(g => toNum(g?.id || 0) === gid);
+    return toNum(group?.rate || 0) || toNum(product?.taxRate || 0);
+  }, [prestaTaxRuleGroups, product?.taxRulesGroupId, product?.taxRate]);
+  const applyManualPrestaPrice = useCallback(async () => {
+    const pid = toNum(product?.id || 0);
+    const targetTtc = parseMetricValue(manualPriceTtc);
+    const taxRate = currentTaxRate;
+    if (!pid || !(targetTtc > 0)) {
+      setManualPriceApplyState({ loading: false, error: "Saisis un prix TTC valide.", success: "" });
+      return;
+    }
+    if (!(taxRate > 0)) {
+      setManualPriceApplyState({ loading: false, error: "Choisis d'abord une règle de taxe.", success: "" });
+      return;
+    }
+    const targetHt = toNum((targetTtc / (1 + taxRate / 100)).toFixed(6));
+    setManualPriceApplyState({ loading: true, error: "", success: "" });
+    try {
+      const r = await fetch(`${API_BASE}/prestashop/update-prices`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [{ productId: pid, combinationId: 0, targetTtc, targetHt, taxRate }] }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || toNum(j?.success || 0) <= 0) {
+        const firstError = Array.isArray(j?.results) ? String(j.results.find(x => !x?.ok)?.error || "").trim() : "";
+        throw new Error(firstError || j?.message || "Mise à jour du prix échouée.");
+      }
+      setManualPriceApplyState({ loading: false, error: "", success: `Prix PrestaShop mis à jour : ${money(targetTtc)} TTC.` });
+      await refreshAfterPrestaMutation({ targetProductId: pid });
+    } catch (error) {
+      setManualPriceApplyState({ loading: false, error: String(error?.message || "Échec."), success: "" });
+    }
+  }, [product?.id, manualPriceTtc, currentTaxRate, refreshAfterPrestaMutation]);
+
   const declinationOptionSuggestions = useMemo(() => {
     const groupNameById = new Map((prestaOptionGroups || []).map(g => [toNum(g?.id || 0), g?.name || ""]));
     const usedValueIds = new Set((product.variations || []).flatMap(v => v.optionValueIds || []));
@@ -5441,7 +5522,7 @@ function ProductModal({
         onRefreshData={onRefreshData} onOpenProduct={onOpenProduct} onToggleRuptureExclusion={onToggleRuptureExclusion}
         copyPromptTemplate={copyPromptTemplate} prestaCategories={prestaCategories} prestaOptionGroups={prestaOptionGroups}
         prestaOptionValues={prestaOptionValues} prestaTaxRuleGroups={prestaTaxRuleGroups}
-        prestaFeatureGroups={prestaFeatureGroups} prestaFeatureValues={prestaFeatureValues} webDesktopMode />}
+        prestaFeatureGroups={prestaFeatureGroups} prestaFeatureValues={prestaFeatureValues} webDesktopMode onSyncWithVariants={onSyncWithVariants} />}
     </>;
   }
 
@@ -5454,8 +5535,27 @@ function ProductModal({
       { id: "stock", label: "Stocks & Sage", icon: "◌", faIcon: "fa-boxes-stacked" },
       { id: "presta", label: "PrestaShop", icon: "◎", faIcon: "fa-globe" },
       { id: "media", label: "Média", icon: "▣", faIcon: "fa-photo-film" },
+      { id: "docSales", label: "Ventes", icon: "◷", faIcon: "fa-cart-shopping" },
+      { id: "docPurchases", label: "Achats fournisseurs", icon: "◷", faIcon: "fa-truck" },
     ];
     const activeDesktopTab = desktopTabs.some((t) => t.id === desktopTab) ? desktopTab : "general";
+    // Produit "nouveau" : jamais entré en stock (seulement si l'historique des arrivées est chargé, et
+    // pour un article créé il y a moins de 6 mois), créé récemment dans Sage, ou 1re entrée récente.
+    const newProductHint = (() => {
+      if (!product?.sage) return null;
+      const createdAt = product?.sageCreatedAt || "";
+      const createdDays = createdAt ? daysSince(createdAt) : null;
+      if (product?.arrivalsKnown && !product?.firstArrivalAt && (createdDays === null || createdDays <= 180)) {
+        return { label: "pas encore reçu", title: `Aucune entrée en stock dans Sage${createdAt ? ` · créé le ${formatDateFr(createdAt)}` : ""}` };
+      }
+      if (createdDays !== null && createdDays <= 30) {
+        return { label: `créé le ${formatDateFr(createdAt)}`, title: "Article créé dans Sage il y a moins de 30 jours" };
+      }
+      if (product?.isNew && product?.firstArrivalAt) {
+        return { label: `1re entrée le ${formatDateFr(product.firstArrivalAt)}`, title: "Première entrée en stock il y a moins de 30 jours" };
+      }
+      return null;
+    })();
     // Dans la fiche grand format, les sections prennent le style carte blanche de la maquette.
     const GlassSection = FicheSection;
 
@@ -5471,7 +5571,7 @@ function ProductModal({
         } : {
           position: "fixed",
           top: "var(--topbar-h, 72px)",
-          left: 0,
+          left: leftInset,
           right: 0,
           bottom: 0,
           zIndex: 1000,
@@ -5523,9 +5623,17 @@ function ProductModal({
                     <ProductThumb product={product} size={56} />
                   </div>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#eef2ff", color: "#4338ca", border: "1px solid #e0e7ff", fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999, marginBottom: 8 }}>
-                      <i className="fa-solid fa-barcode" style={{ color: "#6366f1" }} />
-                      RÉFÉRENCE : {mojibakeFix(product?.displayRef || product?.ref || "—")}
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginBottom: 8 }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#eef2ff", color: "#4338ca", border: "1px solid #e0e7ff", fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999 }}>
+                        <i className="fa-solid fa-barcode" style={{ color: "#6366f1" }} />
+                        RÉFÉRENCE : {mojibakeFix(product?.displayRef || product?.ref || "—")}
+                      </div>
+                      {newProductHint && (
+                        <div title={newProductHint.title} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#ecfeff", color: "#0e7490", border: "1px solid #a5f3fc", fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 999, textTransform: "uppercase", letterSpacing: 0.4 }}>
+                          <i className="fa-solid fa-star" style={{ color: "#06b6d4" }} />
+                          Nouveau · {newProductHint.label}
+                        </div>
+                      )}
                     </div>
                     <div style={{ fontSize: 28, lineHeight: 1.1, fontWeight: 800, letterSpacing: -0.6, color: "#0f172a", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
                       {mojibakeFix(product?.name || "Produit")}
@@ -5533,6 +5641,18 @@ function ProductModal({
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  {!product?.presta && product?.sage ? (
+                  <button
+                    type="button"
+                    onClick={syncProductToPresta}
+                    disabled={syncState.loading}
+                    title="Créer la fiche de ce produit sur PrestaShop"
+                    style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 42, padding: "0 16px", borderRadius: 12, border: "none", background: "#4f46e5", color: "#fff", fontSize: 13, fontWeight: 700, cursor: syncState.loading ? "wait" : "pointer", opacity: syncState.loading ? 0.7 : 1 }}
+                  >
+                    <i className={`fa-solid ${syncState.loading ? "fa-spinner fa-spin" : "fa-cloud-arrow-up"}`} />
+                    {syncState.loading ? "Synchronisation…" : "Envoyer vers PrestaShop"}
+                  </button>
+                  ) : (
                   <button
                     type="button"
                     onClick={() => product?.productUrl && window.open(product.productUrl, "_blank", "noopener,noreferrer")}
@@ -5543,6 +5663,7 @@ function ProductModal({
                     <i className="fa-solid fa-arrow-up-right-from-square" style={{ color: "#4f46e5" }} />
                     Ouvrir dans PrestaShop
                   </button>
+                  )}
                   {!docked && (
                     <button
                       type="button"
@@ -5555,6 +5676,12 @@ function ProductModal({
                   )}
                 </div>
               </div>
+              {activeDesktopTab !== "general" && (syncState.error || syncState.success) && (
+                <div style={{ marginTop: 12 }}>
+                  {syncState.error && <UiFeedback tone="error">{syncState.error}</UiFeedback>}
+                  {syncState.success && <UiFeedback tone="success">{syncState.success}</UiFeedback>}
+                </div>
+              )}
 
               <div
                 onDragEnter={onGalleryDragEnter}
@@ -5734,6 +5861,17 @@ function ProductModal({
                 );
               })}
             </div>
+            {(activeDesktopTab === "docSales" || activeDesktopTab === "docPurchases") && (
+              <GlassSection
+                style={{ flexShrink: 0 }}
+                title={activeDesktopTab === "docSales" ? "Documents de vente" : "Achats par fournisseur"}
+                subtitle={activeDesktopTab === "docSales" ? "Devis, commandes, livraisons, factures et tickets Sage contenant l'article." : "Bons de commande et factures d'achat Sage, regroupés par fournisseur."}
+              >
+                <div className="psd-embed">
+                  <ProductDocumentsTab key={activeDesktopTab} apiBase={API_BASE} refs={collectProductRefs(product)} kind={activeDesktopTab === "docPurchases" ? "purchases" : "sales"} money={money} active />
+                </div>
+              </GlassSection>
+            )}
             {activeDesktopTab === "general" && (
               <div style={{ display: "grid", gap: 18 }}>
                 <GlassSection title="Vue principale" subtitle="Désignation, dimensions, catégories et action principale.">
@@ -6124,6 +6262,70 @@ function ProductModal({
                     </GlassSection>
                   )}
 
+                  {product?.presta && (
+                    <GlassSection title="Prix & taxe PrestaShop" subtitle="Règle de taxe et prix de vente appliqués sur la boutique.">
+                      <div style={{ display: "grid", gap: 10 }}>
+                        <label style={{ display: "grid", gap: 6, fontSize: 11, color: "#64748b", fontWeight: 700 }}>
+                          Règle de taxe
+                          {prestaTaxRuleGroups.length > 0 ? (
+                            <select
+                              value={toNum(product?.taxRulesGroupId || 0)}
+                              onChange={(e) => updateTaxRuleGroup(e.target.value)}
+                              disabled={taxRateState.loading}
+                              style={{ height: 42, borderRadius: 14, border: "1px solid rgba(203,213,225,.95)", padding: "0 12px", fontSize: 12, fontFamily: "inherit", background: "#fff", color: "#334155" }}
+                            >
+                              <option value={0}>Aucune taxe sélectionnée</option>
+                              {prestaTaxRuleGroups.map(g => (
+                                <option key={`tax-presta-${g.id}`} value={g.id}>{g.name}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <div style={{ fontSize: 12, color: "#334155" }}>{currentTaxRate ? `${currentTaxRate}%` : "—"}</div>
+                          )}
+                        </label>
+                        {taxRateState.loading && <div style={{ fontSize: 11, color: "#64748b" }}>Mise à jour de la taxe...</div>}
+                        {taxRateState.error && <UiFeedback tone="error">{taxRateState.error}</UiFeedback>}
+                        {!toNum(product?.taxRulesGroupId || 0) && (
+                          <UiFeedback tone="error">Aucune règle de taxe sur PrestaShop : le prix TTC affiché sur le site est faux.</UiFeedback>
+                        )}
+                        {Array.isArray(product?.variations) && product.variations.length > 0 ? (
+                          <div style={{ fontSize: 11, color: "#64748b" }}>
+                            Produit à déclinaisons : le prix se règle par déclinaison (onglet Déclinaisons) ou avec « Forcer la synchro prix ».
+                          </div>
+                        ) : (
+                          <>
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                              <label style={{ display: "grid", gap: 6, fontSize: 11, color: "#64748b", fontWeight: 700 }}>
+                                Prix TTC
+                                <input
+                                  value={manualPriceTtc}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setManualPriceTtc(val);
+                                    const ttc = parseMetricValue(val);
+                                    const ht = computeHtFromTtc(ttc, currentTaxRate);
+                                    setManualPriceHt(ht > 0 ? String(Math.round(ht)) : "");
+                                  }}
+                                  placeholder="0"
+                                  style={{ height: 42, borderRadius: 14, border: "1px solid rgba(203,213,225,.95)", padding: "0 12px", fontSize: 12, fontFamily: "inherit" }}
+                                />
+                              </label>
+                              <label style={{ display: "grid", gap: 6, fontSize: 11, color: "#64748b", fontWeight: 700 }}>
+                                Prix HT (calculé)
+                                <input value={manualPriceHt} readOnly placeholder="0" style={{ height: 42, borderRadius: 14, border: "1px solid rgba(203,213,225,.95)", padding: "0 12px", fontSize: 12, fontFamily: "inherit", background: "#f8fafc", color: "#64748b" }} />
+                              </label>
+                            </div>
+                            <UiActionButton tone="primary" size="lg" block onClick={applyManualPrestaPrice} loading={manualPriceApplyState.loading}>
+                              {manualPriceApplyState.loading ? "Mise à jour..." : "Appliquer le prix sur PrestaShop"}
+                            </UiActionButton>
+                            {manualPriceApplyState.error && <UiFeedback tone="error">{manualPriceApplyState.error}</UiFeedback>}
+                            {manualPriceApplyState.success && <UiFeedback tone="success">{manualPriceApplyState.success}</UiFeedback>}
+                          </>
+                        )}
+                      </div>
+                    </GlassSection>
+                  )}
+
                   <GlassSection title="Publication" subtitle="Pilotage rapide de la présence web et de la catégorie.">
                     <div style={{ display: "grid", gap: 12 }}>
                       <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#334155", fontWeight: 700 }}>
@@ -6184,7 +6386,7 @@ function ProductModal({
             )}
 
             {activeDesktopTab === "declinations" && (
-              <GlassSection title="Gérer les déclinaisons" subtitle="Comme sur PrestaShop : impact prix, quantité, déclinaison par défaut.">
+              <GlassSection title="Gérer les déclinaisons" subtitle="Comme sur PrestaShop : impact prix, quantité, déclinaison par défaut." style={{ flexShrink: 0 }}>
                 <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 14, padding: 10, borderRadius: 12, background: "#f8fafc", border: "1px solid rgba(226,232,240,.95)" }}>
                   <label style={{ display: "grid", gap: 4, fontSize: 10, color: "#94a3b8", minWidth: 220 }}>
                     Taux de taxe appliqué
@@ -6477,7 +6679,7 @@ function ProductModal({
   }
 
   return renderProductModalLayer(
-    <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(10,9,8,0.85)",zIndex:1000,display:"flex",alignItems:modalMobile ? "stretch" : "center",justifyContent:"center",padding:modalMobile ? 8 : 24,backdropFilter:"blur(12px)",overflowY:"auto"}}>
+    <div onClick={onClose} style={{position:"fixed",inset:0,left:leftInset,background:"rgba(10,9,8,0.85)",zIndex:1000,display:"flex",alignItems:modalMobile ? "stretch" : "center",justifyContent:"center",padding:modalMobile ? 8 : 24,backdropFilter:"blur(12px)",overflowY:"auto"}}>
       <div onClick={e=>e.stopPropagation()} style={{background:T.bgWarm,border:`1px solid ${T.borderWarm}`,borderRadius:modalMobile ? 14 : 24,width:"100%",maxWidth:modalMobile ? "100%" : 780,maxHeight:modalMobile ? "none" : "92vh",overflow:"auto",animation:"modalIn .25s cubic-bezier(.4,0,.2,1)",boxShadow:"0 40px 120px rgba(0,0,0,.8)"}}>
 
         {/* Ribbon top */}
@@ -6586,6 +6788,8 @@ function ProductModal({
         <div style={{padding:modalMobile ? "8px 12px 0" : "10px 32px 0",display:"flex",gap:8,overflowX:modalMobile ? "auto" : "visible"}}>
           <Pill active={tab==="fiche"} onClick={()=>setTab("fiche")} color={T.bronze}>Fiche</Pill>
           <Pill active={tab==="sales"} onClick={()=>setTab("sales")} color={T.gold}>Ventes</Pill>
+          <Pill active={tab==="docSales"} onClick={()=>setTab("docSales")} color={T.gold}>Documents de vente</Pill>
+          <Pill active={tab==="docPurchases"} onClick={()=>setTab("docPurchases")} color={T.gold}>Achats fournisseurs</Pill>
         </div>
 
         {tab==="fiche" && (
@@ -7355,6 +7559,12 @@ function ProductModal({
                 </table>
               </div>
             </div>
+          </div>
+        )}
+
+        {(tab==="docSales" || tab==="docPurchases") && (
+          <div className="psd-embed" style={{padding:modalMobile ? "14px 12px 16px" : "22px 32px 28px"}}>
+            <ProductDocumentsTab key={tab} apiBase={API_BASE} refs={collectProductRefs(product)} kind={tab==="docPurchases" ? "purchases" : "sales"} money={money} active />
           </div>
         )}
       </div>
@@ -12217,6 +12427,21 @@ function ProductsModule({
 
   syncGroupToPrestaRef.current = syncGroupToPresta;
 
+  // Envoi depuis la fiche produit d'un article à déclinaisons : ouvre le panneau des déclinaisons.
+  const syncSheetWithVariants = useCallback((products = [], current = null) => {
+    const list = (products || []).filter(Boolean);
+    if (list.length < 2) return;
+    const primary = current || list[0];
+    const baseName = deriveVariantBaseDisplay(primary?.name || "") || String(primary?.name || "").trim();
+    setModal(null);
+    syncGroupToPresta({
+      ...primary,
+      primaryProductId: toNum(primary?.id || 0),
+      name: baseName,
+      children: list.map((product) => ({ product })),
+    });
+  }, [syncGroupToPresta]);
+
   const updateGroupSyncRef = useCallback((ref, nextRef) => {
     setGroupSyncModal(prev => ({
       ...prev,
@@ -13279,6 +13504,7 @@ function ProductsModule({
           if (typeof helpers.onOpenProduct === "function") helpers.onOpenProduct(id);
         }}
         webDesktopMode
+        onSyncWithVariants={syncSheetWithVariants}
       />
     ),
     syncSelectedRowsToPresta, catalogBulkSyncState,
@@ -13326,6 +13552,7 @@ function ProductsModule({
             if (found) setModal(found);
           }}
           webDesktopMode={!catalogMobile}
+          onSyncWithVariants={syncSheetWithVariants}
         />
       )}
       {priceListModalOpen && (
@@ -21996,6 +22223,25 @@ function PurchasesModule({
   const [downloadBarcodesBusy, setDownloadBarcodesBusy] = useState(false);
   const productCmupByRef = useMemo(() => buildProductCmupByRef(PRODUCTS), [PRODUCTS]);
   const productMediaByRef = useMemo(() => buildProductMediaByRef(PRODUCTS), [PRODUCTS]);
+  const productSupplierRefByRef = useMemo(() => {
+    const map = new Map();
+    (PRODUCTS || []).forEach((p) => {
+      const supplierRef = String(p?.supplierRef || "").trim();
+      if (!supplierRef) return;
+      [p?.ref, p?.displayRef, ...(Array.isArray(p?.refs) ? p.refs : [])]
+        .map((v) => String(v || "").trim().toUpperCase())
+        .filter(Boolean)
+        .forEach((ref) => { if (!map.has(ref)) map.set(ref, supplierRef); });
+    });
+    return map;
+  }, [PRODUCTS]);
+  const resolveLineSupplierRef = useCallback((line) => (
+    String(
+      line?.supplierRef || line?.supplierReference || line?.refSupplier || line?.refFournisseur
+      || productSupplierRefByRef.get(String(line?.ref || "").trim().toUpperCase())
+      || ""
+    ).trim()
+  ), [productSupplierRefByRef]);
 
   useEffect(() => {
     try {
@@ -22343,7 +22589,10 @@ function PurchasesModule({
       if (p?.isNew) rec.newRefs += 1;
       if (p?.supplierRef) rec.supplierRefSet.add(String(p.supplierRef).trim());
       if (p?.sage && !p?.presta) rec.sageOnlyRefs += 1;
-      if (created && (!rec.lastDate || created > rec.lastDate)) rec.lastDate = created;
+      // Dernier ajout = création de fiche ou dernière entrée en stock (réception conteneur, facture fournisseur).
+      const lastArrival = normalizeYmd(p.lastArrivalAt);
+      const lastActivity = lastArrival && (!created || lastArrival > created) ? lastArrival : created;
+      if (lastActivity && (!rec.lastDate || lastActivity > rec.lastDate)) rec.lastDate = lastActivity;
       rec.products.push({
         id: toNum(p.id || 0),
         ref: String(p.displayRef || p.ref || "").trim(),
@@ -26796,8 +27045,9 @@ function PurchasesModule({
                             {Array.isArray(doc?.lines) && doc.lines.length > 0 ? (
                               <div style={{display:"grid",gap:6}}>
                                 {doc.lines.map((line, lineIdx) => (
-                                  <div key={`supplier-open-doc-line-${doc?.piece || idx}-${line?.ref || lineIdx}`} style={{display:"grid",gridTemplateColumns:"120px minmax(0,1fr) auto auto",gap:8,alignItems:"center",padding:"7px 9px",border:`1px solid ${T.border}77`,borderRadius:8}}>
+                                  <div key={`supplier-open-doc-line-${doc?.piece || idx}-${line?.ref || lineIdx}`} style={{display:"grid",gridTemplateColumns:"80px 140px minmax(0,1fr) auto auto",gap:8,alignItems:"center",padding:"7px 9px",border:`1px solid ${T.border}77`,borderRadius:8}}>
                                     <div style={{fontFamily:"'DM Mono',monospace",fontSize:10,color:T.ivoryMuted}}>{mojibakeFix(line?.ref || "—").toUpperCase()}</div>
+                                    <div title="Référence fournisseur" style={{fontFamily:"'DM Mono',monospace",fontSize:10,color:T.ink,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{mojibakeFix(resolveLineSupplierRef(line) || "—").toUpperCase()}</div>
                                     <div style={{fontSize:11,color:T.ink,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{mojibakeFix(line?.designation || line?.ref || "—").toUpperCase()}</div>
                                     <div style={{fontFamily:"'DM Mono',monospace",fontSize:10,color:T.blue}}>{fmtInt(line?.qtyOpen || line?.qty || 0)} u</div>
                                     <div style={{fontFamily:"'DM Mono',monospace",fontSize:10,color:T.green}}>{money(line?.amountOpenHt || line?.amountHt || 0)}</div>
@@ -38863,7 +39113,6 @@ function WebLoginGate({
   onPassword = () => {},
   onSubmit = () => {},
 }) {
-  const passwordRequired = !!policy?.passwordRequired;
   const [showPassword, setShowPassword] = useState(false);
   const [progress, setProgress] = useState(0);
   const loadingPhase = bootLoading ? "boot" : (loading ? "auth" : "idle");
@@ -38946,9 +39195,7 @@ function WebLoginGate({
             </div>
 
             <div style={{marginTop:10,fontSize:13,color:"#52606d",lineHeight:1.6}}>
-              {passwordRequired
-                ? "Connexion hors reseau local : login Windows et mot de passe requis."
-                : "Connexion locale : saisissez votre login. Le mot de passe reste optionnel."}
+              Saisissez l'identifiant et le mot de passe de votre compte House Insight. Pas de compte ? Demandez-le à l'administrateur.
             </div>
 
             {!!error && (
@@ -38965,7 +39212,7 @@ function WebLoginGate({
                   <input
                     value={username}
                     onChange={(e)=>onUsername(e.target.value)}
-                    placeholder="Identifiant Windows"
+                    placeholder="Identifiant (ex. prenom.nom)"
                     autoComplete="username"
                     disabled={busy}
                     style={{flex:1,border:"none",outline:"none",fontSize:15,color:HOUSE.black,background:"transparent"}}
@@ -38981,7 +39228,7 @@ function WebLoginGate({
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e)=>onPassword(e.target.value)}
-                    placeholder={passwordRequired ? "Mot de passe Windows" : "Mot de passe (optionnel)"}
+                    placeholder="Mot de passe"
                     autoComplete="current-password"
                     disabled={busy}
                     style={{flex:1,border:"none",outline:"none",fontSize:15,color:HOUSE.black,background:"transparent"}}
@@ -39000,7 +39247,7 @@ function WebLoginGate({
 
             <button
               type="submit"
-              disabled={busy || !String(username || "").trim()}
+              disabled={busy || !String(username || "").trim() || !String(password || "")}
               style={{marginTop:18,width:"100%",height:56,borderRadius:18,border:`1px solid ${HOUSE.red}`,background:busy ? "linear-gradient(135deg, #8f1420, #c61d2d)" : `linear-gradient(135deg, ${HOUSE.red}, #c40316)`,color:"#fff",fontSize:15,fontWeight:800,letterSpacing:"0.06em",textTransform:"uppercase",cursor:busy ? "wait" : "pointer",boxShadow:`0 18px 34px ${HOUSE.red}33`,transition:"transform .18s ease, box-shadow .18s ease"}}
             >
               {bootLoading ? "Chargement de l'interface..." : loading ? "Validation en cours..." : "Entrer dans l'interface"}
@@ -40052,15 +40299,265 @@ function ServicesModule({
   );
 }
 
+// ── Comptes House Insight (identifiant, mot de passe, rôle, menus) ─────────────
+// Stockés sur le serveur (campaigns/access.json), partagés avec la page Campagnes.
+const accountsFetch = async (path, options = {}) => {
+  const r = await fetch(`${API_BASE}/campaigns${path}`, {
+    credentials: "include",
+    ...options,
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j?.error || j?.message || `HTTP ${r.status}`);
+  return j;
+};
+const accountInputStyle = {height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none",background:"#fff",minWidth:0};
+const accountLabelStyle = {fontSize:10,color:T.ivoryMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:1.1};
+
+function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUsername = "", onAccountsChanged = () => {} }) {
+  const [state, setState] = useState({ loading: true, saving: false, error: "", message: "" });
+  const [roles, setRoles] = useState({});
+  const [users, setUsers] = useState([]);
+  const [savedNames, setSavedNames] = useState(new Set());
+  const [minLength, setMinLength] = useState(8);
+  const [selected, setSelected] = useState("");
+  const [password, setPassword] = useState("");
+  const [dirty, setDirty] = useState(false);
+
+  const applyAccess = useCallback((j) => {
+    const list = Array.isArray(j?.users) ? j.users : [];
+    setRoles(j?.roles && typeof j.roles === "object" ? j.roles : {});
+    setUsers(list);
+    setSavedNames(new Set(list.map(u => u.username)));
+    setMinLength(Number(j?.passwordMinLength) || 8);
+    setDirty(false);
+    setSelected(prev => (list.some(u => u.username === prev) ? prev : (list[0]?.username || "")));
+  }, []);
+  const load = useCallback(async () => {
+    setState(s => ({ ...s, loading: true, error: "" }));
+    try {
+      applyAccess(await accountsFetch("/admin/access"));
+      setState(s => ({ ...s, loading: false }));
+    } catch (e) {
+      setState(s => ({ ...s, loading: false, error: e?.message || "Comptes indisponibles." }));
+    }
+  }, [applyAccess]);
+  useEffect(() => { load(); }, [load]);
+
+  const current = users.find(u => u.username === selected) || null;
+  const roleIsAdmin = (roleId) => String(roleId) === "admin";
+  const patch = (fields) => {
+    setUsers(prev => prev.map(u => (u.username === selected ? { ...u, ...fields } : u)));
+    setDirty(true);
+  };
+  const addAccount = () => {
+    let n = users.length + 1;
+    while (users.some(u => u.username === `nouveau.compte${n}`)) n += 1;
+    const username = `nouveau.compte${n}`;
+    setUsers(prev => [...prev, { username, displayName: "", role: "gerant", active: true, auth: "local", menus: DEFAULT_MENUS_BY_ROLE.gerant }]);
+    setSelected(username);
+    setPassword("");
+    setDirty(true);
+  };
+  const removeAccount = () => {
+    if (!current || current.username === currentUsername) return;
+    if (!window.confirm(`Supprimer le compte « ${current.displayName || current.username} » ?`)) return;
+    setUsers(prev => prev.filter(u => u.username !== current.username));
+    setSelected("");
+    setDirty(true);
+  };
+  const toggleMenu = (menuId, checked) => {
+    const base = new Set(menusForAccount(current));
+    if (checked) base.add(menuId); else base.delete(menuId);
+    patch({ menus: [...base] });
+  };
+  const save = async () => {
+    const names = users.map(u => String(u.username || "").trim().toLowerCase());
+    if (names.some(n => !/^[a-z0-9._-]{2,60}$/.test(n))) {
+      setState(s => ({ ...s, error: "Identifiant invalide : lettres minuscules, chiffres, point, tiret (2 caractères minimum)." }));
+      return;
+    }
+    if (new Set(names).size !== names.length) {
+      setState(s => ({ ...s, error: "Deux comptes ont le même identifiant." }));
+      return;
+    }
+    if (password && password.length < minLength) {
+      setState(s => ({ ...s, error: `Le mot de passe doit contenir au moins ${minLength} caractères.` }));
+      return;
+    }
+    setState(s => ({ ...s, saving: true, error: "", message: "" }));
+    try {
+      const target = current?.username || "";
+      let j = await accountsFetch("/admin/access", {
+        method: "PUT",
+        body: JSON.stringify({ roles, users: users.map(u => ({ ...u, username: String(u.username).trim().toLowerCase() })) }),
+      });
+      if (password && target) {
+        await accountsFetch(`/admin/users/${encodeURIComponent(target.toLowerCase())}/password`, { method: "POST", body: JSON.stringify({ password }) });
+        j = await accountsFetch("/admin/access");
+      }
+      applyAccess(j);
+      setSelected(target.toLowerCase());
+      setPassword("");
+      setState(s => ({ ...s, saving: false, message: password ? "Compte et mot de passe enregistrés." : "Comptes enregistrés." }));
+      onAccountsChanged();
+    } catch (e) {
+      setState(s => ({ ...s, saving: false, error: e?.message || "Enregistrement impossible." }));
+    }
+  };
+
+  const roleEntries = Object.entries(roles);
+  const isNew = current && !savedNames.has(current.username);
+  const currentIsAdmin = roleIsAdmin(current?.role);
+  const currentMenus = new Set(menusForAccount(current));
+  return (
+    <div style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:12}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,marginBottom:10}}>
+        <div>
+          <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontWeight:700,fontSize:15,color:T.ink}}>Comptes et profils</div>
+          <div style={{fontSize:11,color:T.ivoryMuted,marginTop:2}}>Chaque compte a son identifiant, son mot de passe, son rôle (droits Campagnes) et ses menus.</div>
+        </div>
+        <div style={{display:"flex",gap:6}}>
+          <button onClick={addAccount} disabled={state.loading} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#ecf3ff",color:T.blue,fontSize:11,fontWeight:700,cursor:"pointer"}}>+ Compte</button>
+          <button onClick={save} disabled={state.saving || state.loading || (!dirty && !password)} style={{padding:"6px 12px",borderRadius:8,border:"none",background:(dirty || password) ? T.green : T.ivoryDeep,color:"#fff",fontSize:11,fontWeight:700,cursor:(dirty || password) ? "pointer" : "default",opacity:state.saving ? 0.7 : 1}}>
+            {state.saving ? "Enregistrement..." : "Enregistrer"}
+          </button>
+        </div>
+      </div>
+      {!!state.error && <div style={{fontSize:12,color:T.red,marginBottom:8}}>{state.error}</div>}
+      {!!state.message && !dirty && <div style={{fontSize:12,color:T.green,marginBottom:8}}>{state.message}</div>}
+      {state.loading ? (
+        <div style={{fontSize:12,color:T.ivoryMuted}}>Chargement des comptes...</div>
+      ) : (
+        <div style={{display:"grid",gridTemplateColumns:"minmax(180px,240px) 1fr",gap:12}}>
+          <div style={{display:"grid",gap:6,alignContent:"start"}}>
+            {!users.length && <div style={{fontSize:12,color:T.ivoryMuted}}>Aucun compte. Ajoutez-en un.</div>}
+            {users.map(u => {
+              const active = u.username === selected;
+              const roleLabel = roles[u.role]?.label || u.role;
+              const hasPwd = u.auth === "local" && u.hasPassword;
+              return (
+                <button key={u.username} onClick={() => { setSelected(u.username); setPassword(""); }} style={{display:"grid",gap:2,padding:"8px 9px",borderRadius:9,border:`1px solid ${active ? T.blue + "66" : T.border}`,background:active ? "#eef4ff" : "#fff",color:T.ink,cursor:"pointer",fontSize:12,textAlign:"left",opacity:u.active === false ? 0.55 : 1}}>
+                  <span style={{fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{u.displayName || u.username}</span>
+                  <span style={{fontSize:10,color:T.ivoryMuted,display:"flex",justifyContent:"space-between",gap:6}}>
+                    <span>{roleLabel}{u.active === false ? " · désactivé" : ""}</span>
+                    <span style={{color:hasPwd ? T.green : T.red,fontWeight:700}}>{hasPwd ? "mot de passe ✓" : "sans mot de passe"}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {!current ? (
+            <div style={{fontSize:12,color:T.ivoryMuted}}>Sélectionnez un compte.</div>
+          ) : (
+            <div style={{display:"grid",gap:10,alignContent:"start"}}>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:8}}>
+                <label style={{display:"grid",gap:4}}>
+                  <span style={accountLabelStyle}>Nom affiché</span>
+                  <input value={current.displayName || ""} onChange={e => patch({ displayName: e.target.value })} placeholder="Prénom Nom" style={accountInputStyle} />
+                </label>
+                <label style={{display:"grid",gap:4}}>
+                  <span style={accountLabelStyle}>Identifiant (login)</span>
+                  <input
+                    value={current.username}
+                    disabled={!isNew}
+                    onChange={e => { const v = e.target.value.toLowerCase().replace(/\s+/g, ""); if (!v) return; setUsers(prev => prev.map(u => (u.username === selected ? { ...u, username: v } : u))); setSelected(v); setDirty(true); }}
+                    title={isNew ? "" : "L'identifiant d'un compte enregistré ne change pas (historique et messages)."}
+                    style={{...accountInputStyle,opacity:isNew ? 1 : 0.7}}
+                  />
+                </label>
+                <label style={{display:"grid",gap:4}}>
+                  <span style={accountLabelStyle}>Rôle</span>
+                  <select value={current.role} onChange={e => patch({ role: e.target.value })} disabled={current.username === currentUsername && currentIsAdmin} style={accountInputStyle}>
+                    {roleEntries.map(([id, r]) => <option key={id} value={id}>{r?.label || id}</option>)}
+                  </select>
+                </label>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr auto auto",gap:8,alignItems:"end"}}>
+                <label style={{display:"grid",gap:4}}>
+                  <span style={accountLabelStyle}>{current.auth === "local" && current.hasPassword ? "Nouveau mot de passe (laisser vide pour garder l'actuel)" : "Mot de passe"}</span>
+                  <input type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} placeholder={`${minLength} caractères minimum`} style={accountInputStyle} />
+                </label>
+                <label style={{display:"inline-flex",alignItems:"center",gap:6,fontSize:12,color:T.ink,height:34}}>
+                  <input type="checkbox" checked={current.active !== false} disabled={current.username === currentUsername} onChange={e => patch({ active: e.target.checked })} />
+                  Actif
+                </label>
+                <button onClick={removeAccount} disabled={current.username === currentUsername} style={{height:34,padding:"0 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:current.username === currentUsername ? T.ivoryDeep : T.red,cursor:current.username === currentUsername ? "not-allowed" : "pointer",fontSize:12,fontWeight:700}}>
+                  Supprimer
+                </button>
+              </div>
+              {!(current.auth === "local" && current.hasPassword) && !password && (
+                <div style={{fontSize:11,color:T.red}}>Ce compte ne peut pas se connecter tant qu'aucun mot de passe n'est défini.</div>
+              )}
+              <div style={accountLabelStyle}>Menus visibles</div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:8}}>
+                {menuAccessOptions.map(opt => (
+                  <label key={opt.id} style={{display:"flex",alignItems:"center",gap:7,padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ink,cursor:currentIsAdmin ? "default" : "pointer",opacity:currentIsAdmin ? 0.78 : 1}}>
+                    <input type="checkbox" checked={currentIsAdmin || currentMenus.has(opt.id)} disabled={currentIsAdmin} onChange={e => toggleMenu(opt.id, e.target.checked)} />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+              {currentIsAdmin && <div style={{fontSize:11,color:T.green}}>Le rôle Administrateur voit toujours tous les menus.</div>}
+              {!currentIsAdmin && !Array.isArray(current.menus) && <div style={{fontSize:11,color:T.ivoryMuted}}>Menus par défaut du rôle : cochez/décochez pour les personnaliser.</div>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MyAccountPanel({ profile = null }) {
+  const [form, setForm] = useState({ current: "", next: "", confirm: "" });
+  const [state, setState] = useState({ saving: false, error: "", message: "" });
+  const submit = async (e) => {
+    e?.preventDefault?.();
+    if (form.next !== form.confirm) { setState({ saving: false, error: "Les deux nouveaux mots de passe ne correspondent pas.", message: "" }); return; }
+    setState({ saving: true, error: "", message: "" });
+    try {
+      await accountsFetch("/me/password", { method: "POST", body: JSON.stringify({ currentPassword: form.current, newPassword: form.next }) });
+      setForm({ current: "", next: "", confirm: "" });
+      setState({ saving: false, error: "", message: "Mot de passe changé." });
+    } catch (err) {
+      setState({ saving: false, error: err?.message || "Changement impossible.", message: "" });
+    }
+  };
+  return (
+    <form onSubmit={submit} style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:12,display:"grid",gap:10}}>
+      <div>
+        <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontWeight:700,fontSize:15,color:T.ink}}>Mon compte</div>
+        <div style={{fontSize:12,color:T.ink,marginTop:4}}><b>{profile?.name || profile?.id}</b> · {profile?.id} · {profile?.roleLabel || (profile?.isAdmin ? "Administrateur" : "Standard")}</div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:8}}>
+        <label style={{display:"grid",gap:4}}>
+          <span style={accountLabelStyle}>Mot de passe actuel</span>
+          <input type="password" autoComplete="current-password" value={form.current} onChange={e => setForm(f => ({ ...f, current: e.target.value }))} style={accountInputStyle} />
+        </label>
+        <label style={{display:"grid",gap:4}}>
+          <span style={accountLabelStyle}>Nouveau mot de passe</span>
+          <input type="password" autoComplete="new-password" value={form.next} onChange={e => setForm(f => ({ ...f, next: e.target.value }))} style={accountInputStyle} />
+        </label>
+        <label style={{display:"grid",gap:4}}>
+          <span style={accountLabelStyle}>Confirmer</span>
+          <input type="password" autoComplete="new-password" value={form.confirm} onChange={e => setForm(f => ({ ...f, confirm: e.target.value }))} style={accountInputStyle} />
+        </label>
+      </div>
+      <div style={{display:"flex",alignItems:"center",gap:10}}>
+        <button type="submit" disabled={state.saving || !form.current || !form.next} style={{padding:"7px 12px",borderRadius:8,border:"none",background:T.blue,color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer",opacity:(state.saving || !form.current || !form.next) ? 0.6 : 1}}>
+          {state.saving ? "Enregistrement..." : "Changer mon mot de passe"}
+        </button>
+        {!!state.error && <span style={{fontSize:12,color:T.red}}>{state.error}</span>}
+        {!!state.message && <span style={{fontSize:12,color:T.green}}>{state.message}</span>}
+      </div>
+    </form>
+  );
+}
+
 function ProfilesModule({
-  profiles = [],
-  selectedProfileId = "",
-  setSelectedProfileId = () => {},
-  createUserProfile = () => {},
-  deleteUserProfile = () => {},
-  updateUserProfileName = () => {},
-  setUserProfileRole = () => {},
-  toggleUserProfileMenu = () => {},
+  currentProfile = null,
+  hasAccountSession = false,
+  onAccountsChanged = () => {},
   syncState,
   syncLiveData,
   backendCtl,
@@ -40102,8 +40599,6 @@ function ProfilesModule({
   onOpenServicesCenter = () => {},
   menuAccessOptions = MENU_ACCESS_OPTIONS,
 }) {
-  const currentProfile = profiles.find(p => String(p.id) === String(selectedProfileId)) || profiles[0] || null;
-  const currentMenus = new Set((currentProfile?.menus || []).map(v => String(v)));
   const isAdmin = !!currentProfile?.isAdmin;
   const [assistantKeyInput, setAssistantKeyInput] = useState("");
   const [assistantProviderInput, setAssistantProviderInput] = useState(String(assistantConfigState?.provider || "openai"));
@@ -40512,27 +41007,7 @@ function ProfilesModule({
   const onQuickStartApi = () => confirmAndControl("start", "Démarrer API");
   const onQuickRestartApi = () => confirmAndControl("restart", "Redémarrer API");
   return (
-    <div style={{padding:"24px 28px 28px",display:"grid",gridTemplateColumns:showServicesCenter?"1fr":"260px 1fr",gap:16}}>
-      {!showServicesCenter && (
-        <div style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:12}}>
-          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-            <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontWeight:700,fontSize:15,color:T.ink}}>Profils utilisateurs</div>
-            <button onClick={createUserProfile} style={{padding:"5px 8px",borderRadius:8,border:`1px solid ${T.border}`,background:"#ecf3ff",color:T.blue,fontSize:11,fontWeight:700,cursor:"pointer"}}>+ Profil</button>
-          </div>
-          <div style={{display:"grid",gap:6}}>
-            {profiles.map(p => {
-              const active = String(p.id) === String(selectedProfileId);
-              return (
-                <button key={p.id} onClick={()=>setSelectedProfileId(p.id)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 9px",borderRadius:9,border:`1px solid ${active?T.blue+"66":T.border}`,background:active?"#eef4ff":"#fff",color:T.ink,cursor:"pointer",fontSize:12,textAlign:"left"}}>
-                  <span style={{fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{p.name}</span>
-                  <span style={{fontSize:10,color:p.isAdmin?T.green:T.ivoryMuted,fontWeight:700}}>{p.isAdmin?"Type: Admin":"Type: Standard"}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
+    <div style={{padding:"24px 28px 28px",display:"grid",gridTemplateColumns:"1fr",gap:16}}>
       <div style={{display:"grid",gap:14,alignContent:"start"}}>
         {showServicesCenter ? (
           <>
@@ -40603,56 +41078,13 @@ function ProfilesModule({
           </>
         )}
 
-        {showAccountPanel && (
-        <div style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:12}}>
-          <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontWeight:700,fontSize:15,color:T.ink,marginBottom:10}}>Gestion des accès</div>
-          {!currentProfile ? (
-            <div style={{fontSize:12,color:T.ivoryMuted}}>Aucun profil disponible.</div>
-          ) : (
-            <>
-              <div style={{display:"grid",gridTemplateColumns:"1.2fr .8fr auto",gap:8,alignItems:"center",marginBottom:10}}>
-                <input
-                  value={currentProfile.name || ""}
-                  onChange={e=>updateUserProfileName(currentProfile.id, e.target.value)}
-                  placeholder="Nom du profil"
-                  style={{height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none"}}
-                />
-                <select
-                  value={isAdmin ? "admin" : "user"}
-                  onChange={e=>setUserProfileRole(currentProfile.id, e.target.value === "admin")}
-                  style={{height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 8px",fontSize:12,color:T.ink,background:"#fff"}}
-                >
-                  <option value="user">Type: Standard</option>
-                  <option value="admin">Type: Admin (accès total)</option>
-                </select>
-                <button
-                  onClick={()=>deleteUserProfile(currentProfile.id)}
-                  disabled={String(currentProfile.id) === "admin"}
-                  style={{height:34,padding:"0 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:String(currentProfile.id)==="admin"?T.ivoryDeep:T.red,cursor:String(currentProfile.id)==="admin"?"not-allowed":"pointer",opacity:String(currentProfile.id)==="admin"?0.6:1,fontSize:12,fontWeight:700}}
-                >
-                  Supprimer
-                </button>
-              </div>
-              <div style={{fontSize:10,color:T.ivoryMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:1.1,marginBottom:8}}>
-                Menus autorisés (cocher / décocher)
-              </div>
-              <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(180px,1fr))",gap:8}}>
-                {menuAccessOptions.map(opt => (
-                  <label key={opt.id} style={{display:"flex",alignItems:"center",gap:7,padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ink,cursor:isAdmin?"default":"pointer",opacity:isAdmin?0.78:1}}>
-                    <input
-                      type="checkbox"
-                      checked={isAdmin ? true : currentMenus.has(opt.id)}
-                      disabled={isAdmin}
-                      onChange={e=>toggleUserProfileMenu(currentProfile.id, opt.id, e.target.checked)}
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                ))}
-              </div>
-              {isAdmin && <div style={{fontSize:11,color:T.green,marginTop:8}}>Le profil Admin conserve toujours l’accès complet aux menus disponibles.</div>}
-            </>
-          )}
-        </div>
+        {showAccountPanel && hasAccountSession && <MyAccountPanel profile={currentProfile} />}
+        {showAccountPanel && isAdmin && (
+          <AccountsAdminPanel
+            menuAccessOptions={menuAccessOptions}
+            currentUsername={hasAccountSession ? String(currentProfile?.id || "") : ""}
+            onAccountsChanged={onAccountsChanged}
+          />
         )}
 
         {showAdvancedServices && (
@@ -42394,16 +42826,18 @@ const CORE_MODULES = [
   {id:"purchases", icon:"purchase",label:"Achats",             color:T.orange},
   {id:"sales",     icon:"sales",   label:"Ventes",             color:T.green},
   {id:"images",    icon:"images",  label:"Images",             color:T.blue},
+  {id:"arrivals",  icon:"selection",label:"Sélection produits", color:T.bronze},
   {id:"reporting", icon:"report",  label:"Promotions",         color:T.green},
-  {id:"labels",    icon:"product", label:"Etiquettes",         color:T.blue},
-  {id:"template-gen", icon:"images", label:"Template IA",     color:T.bronze},
+  {id:"labels",    icon:"tag",     label:"Etiquettes",         color:T.blue},
+  {id:"template-gen", icon:"wand", label:"Template IA",       color:T.bronze},
   {id:"studio",    icon:"studio",  label:"Studio",             color:T.gold},
+  {id:"canva-studio", icon:"palette", label:"Studio Canva",   color:T.blue},
   {id:"assistant", icon:"assistant",label:"Copilote IA",       color:T.ivoryDim},
-  {id:"runtime",   icon:"brand",   label:"Pilotage",           color:T.red},
+  {id:"runtime",   icon:"gauge",   label:"Pilotage",           color:T.red},
 ];
 const MODULES = [
   ...CORE_MODULES,
-  {id:"profiles", icon:"brand", label:"Profils", color:T.ivoryDim},
+  {id:"profiles", icon:"users", label:"Profils", color:T.ivoryDim},
 ];
 const WEB_HIDDEN_MODULE_IDS = ["studio", "assistant"];
 const WEB_BOTTOM_NAV_IDS = ["home", "products", "sales", "reporting"];
@@ -42415,10 +42849,17 @@ const WEB_LOGIN_SESSION_KEY = "hubmarketing:web-login-session:v1";
 const WEB_DESKTOP_SIDEBAR_COLLAPSED_KEY = "hubmarketing:web-desktop-sidebar-collapsed:v1";
 const LIVE_BOOT_SNAPSHOT_STORAGE_KEY = "hubmarketing:live-boot-snapshot:v1";
 const LIVE_BOOT_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
-const DEFAULT_USER_PROFILES = [
-  { id: "admin", name: "Nom Prénom", isAdmin: true, menus: MENU_ACCESS_OPTIONS.map(m => m.id) },
-  { id: "marketing", name: "Marketing", isAdmin: false, menus: ["home", "products", "purchases", "studio", "reporting", "assistant"] },
-];
+// Menus d'un compte House Insight dont l'administrateur n'a pas encore choisi les menus (par rôle).
+const DEFAULT_MENUS_BY_ROLE = {
+  gerant: ["home", "products", "inventory", "purchases", "sales", "arrivals", "reporting", "labels"],
+  vendeur: ["home", "products", "labels"],
+  lecture: ["home", "products", "sales"],
+};
+const DEFAULT_MENUS_FALLBACK = ["home", "products"];
+const menusForAccount = (account) => {
+  if (Array.isArray(account?.menus)) return account.menus.map(v => String(v));
+  return DEFAULT_MENUS_BY_ROLE[String(account?.role || "")] || DEFAULT_MENUS_FALLBACK;
+};
 
 // ── Mode standalone : fenêtre dédiée à un seul module ────────────────────────
 const resolveStandaloneModuleFromLocation = () => {
@@ -42438,6 +42879,46 @@ const resolveStandaloneModuleFromLocation = () => {
   }
 };
 const STANDALONE_MODULE_IDS = new Set(["labels", "template-gen", "inventory"]);
+
+// Base Sage de la session (administrateur uniquement) : HOUSE par défaut, autre base (ex. EXP_REDSTORE) en consultation.
+// Le choix ne concerne que ce navigateur ; le serveur revérifie le rôle administrateur à chaque requête.
+function useSessionSageDb(refreshKey) {
+  const [state, setState] = useState({ isAdmin: false, activeDatabase: "", defaultDatabase: "", databases: [], scoped: false, saving: false, error: "" });
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await fetch(`${API_BASE}/system/sage-db/session?nocache=${Date.now()}`, { cache: "no-store", credentials: "include" });
+        const j = await r.json().catch(() => ({}));
+        if (!cancelled && r.ok && j?.ok) setState(prev => ({ ...prev, ...j, error: "" }));
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [refreshKey]);
+  const select = useCallback(async (database) => {
+    const target = String(database || "").trim();
+    if (!target) return;
+    const toDefault = target.toLowerCase() === String(state.defaultDatabase || "").toLowerCase();
+    if (!toDefault && !window.confirm(`Passer sur la base Sage ${target} ?\n\nConsultation seule : les modifications Sage, PrestaShop et campagnes seront désactivées tant que vous n'êtes pas revenu sur ${state.defaultDatabase}.\nLes autres utilisateurs restent sur ${state.defaultDatabase}.`)) return;
+    setState(prev => ({ ...prev, saving: true, error: "" }));
+    try {
+      const r = await fetch(`${API_BASE}/system/sage-db/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ database: target }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
+      // Recharge tout : aucune donnée de l'ancienne base ne doit rester affichée.
+      window.location.reload();
+    } catch (e) {
+      setState(prev => ({ ...prev, saving: false, error: e?.message || "Bascule de base Sage impossible." }));
+      window.alert(e?.message || "Bascule de base Sage impossible.");
+    }
+  }, [state.defaultDatabase]);
+  return { ...state, select };
+}
 
 export default function App() {
   const standaloneModule = resolveStandaloneModuleFromLocation();
@@ -42471,6 +42952,12 @@ export default function App() {
   }, []);
   const navTo = useCallback((id) => {
     const shell = window?.desktopShell;
+    // Studio Canva : fenêtre partagée produits | Canva (application de bureau), sinon volet produits seul.
+    if (id === "canva-studio") {
+      if (typeof shell?.openCanvaStudio === "function") shell.openCanvaStudio("");
+      else window.open("/studio/", "_blank");
+      return;
+    }
     if (DEDICATED_WINDOW_MODULES.has(id)) {
       if (typeof shell?.openModuleWindow === "function") {
         Promise.resolve(shell.openModuleWindow(id))
@@ -42717,6 +43204,7 @@ export default function App() {
     expiresAt: null,
     error: "",
   });
+  const sessionSageDb = useSessionSageDb(`${authSessionState.authenticated}|${authSessionState.username}`);
   const [loginForm, setLoginForm] = useState(() => {
     try {
       return {
@@ -42746,6 +43234,8 @@ export default function App() {
   const [prestaFeatureValues, setPrestaFeatureValues] = useState([]);
   const [productContextMenu, setProductContextMenu] = useState({ open: false, x: 0, y: 0, product: null });
   const [globalProductModal, setGlobalProductModal] = useState(null);
+  // Fiche produit latérale (gauche), ouverte depuis n'importe quel écran ; la modale complète reste accessible depuis le panneau.
+  const [productSheet, setProductSheet] = useState(null);
   const syncInFlightRef = useRef(false);
   const hasLiveDataRef = useRef(false);
   const bootSnapshotHydratedRef = useRef(false);
@@ -42816,24 +43306,6 @@ export default function App() {
     success: "",
   });
   const [activePromoByRef, setActivePromoByRef] = useState({});
-  const [userProfiles, setUserProfiles] = useState(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY) || "[]");
-      if (!Array.isArray(raw) || !raw.length) return DEFAULT_USER_PROFILES;
-      const sanitized = raw
-        .map(p => ({
-          id: String(p?.id || ""),
-          name: String(p?.name || "Profil"),
-          isAdmin: !!p?.isAdmin,
-          menus: Array.isArray(p?.menus) ? p.menus.map(v => String(v)) : [],
-        }))
-        .filter(p => p.id);
-      return sanitized.length ? sanitized : DEFAULT_USER_PROFILES;
-    } catch {
-      return DEFAULT_USER_PROFILES;
-    }
-  });
-  const [selectedProfileId, setSelectedProfileId] = useState("admin");
   const [studioAssistantRequest, setStudioAssistantRequest] = useState(null);
   const [customKpis, setCustomKpis] = useState(() => {
     try {
@@ -43012,6 +43484,44 @@ export default function App() {
     }
     openCatalogFromSidebarSearch(result?.product || result);
   }, [openCatalogFromSidebarSearch]);
+  // Recherche depuis Bulle (fenêtre bureau) : la fenêtre principale a le catalogue en mémoire,
+  // elle répond aux suggestions et ouvre la fiche choisie (Entrée dans Bulle).
+  useEffect(() => {
+    const shell = typeof window !== "undefined" ? window.desktopShell : null;
+    if (!shell?.onBulleSearch) return undefined;
+    const offSearch = shell.onBulleSearch(({ requestId, query }) => {
+      const q = String(query || "").trim().toLowerCase();
+      const fields = (p) => [p?.displayRef, p?.ref, p?.name, p?.variantRefs, p?.supplier];
+      const matches = q.length < 2 ? [] : (PRODUCTS || [])
+        .filter((p) => fields(p).some((v) => String(v || "").toLowerCase().includes(q)))
+        .sort((a, b) => {
+          // Référence qui commence par la saisie en premier, puis nom qui commence par la saisie.
+          const rank = (p) => (String(p?.displayRef || p?.ref || "").toLowerCase().startsWith(q) ? 0
+            : String(p?.name || "").toLowerCase().startsWith(q) ? 1 : 2);
+          return rank(a) - rank(b);
+        })
+        .slice(0, 6)
+        .map((p) => ({
+          id: toNum(p?.id || 0),
+          ref: String(p?.displayRef || p?.ref || ""),
+          name: String(p?.name || ""),
+          priceTtc: toNum(p?.priceTTC || 0),
+          stock: toNum(p?.stock || 0),
+        }));
+      shell.sendBulleSearchResults({ requestId, query: String(query || "").trim(), results: matches, catalogReady: (PRODUCTS || []).length > 0 });
+    });
+    const offOpen = shell.onOpenProduct?.(({ id, ref, query }) => {
+      const pid = toNum(id || 0);
+      const product = (pid && (PRODUCTS || []).find((p) => toNum(p?.id || 0) === pid))
+        || (ref && (PRODUCTS || []).find((p) => String(p?.displayRef || p?.ref || "") === String(ref)));
+      if (product) openCatalogFromSidebarSearch(product);
+      else if (query || ref) submitSidebarSearchToCatalog(String(query || ref));
+    });
+    return () => {
+      if (typeof offSearch === "function") offSearch();
+      if (typeof offOpen === "function") offOpen();
+    };
+  }, [openCatalogFromSidebarSearch, submitSidebarSearchToCatalog]);
   // Recherche globale du header : Ctrl+K pour focus, clic extérieur pour fermer.
   useEffect(() => {
     const onKey = (e) => {
@@ -43142,7 +43652,7 @@ export default function App() {
   }, [activePromoByRef]);
   const openProductModal = useCallback((product) => {
     const resolved = resolveProductForModal(product);
-    if (resolved) setGlobalProductModal(resolved);
+    if (resolved) setProductSheet(resolved);
   }, [resolveProductForModal]);
   const findProductByRef = useCallback((rawRef) => {
     const ref = String(rawRef || "").trim().toUpperCase();
@@ -43165,15 +43675,50 @@ export default function App() {
     if (!pid) return false;
     const found = PRODUCTS.find(p => toNum(p?.id || 0) === pid);
     if (!found) return false;
-    setGlobalProductModal(found);
+    setProductSheet(found);
     return true;
   }, [PRODUCTS]);
   const openProductModalByRef = useCallback((rawRef) => {
     const found = findProductByRef(rawRef);
     if (!found) return false;
-    setGlobalProductModal(found);
+    setProductSheet(found);
     return true;
   }, [findProductByRef]);
+  // Index réf./désignation -> produit pour reconnaître un produit affiché n'importe où (bouton "fiche" au survol).
+  const productSheetIndex = useMemo(() => {
+    const byRef = new Map();
+    const byId = new Map();
+    const byName = new Map();
+    (Array.isArray(PRODUCTS) ? PRODUCTS : []).forEach((product) => {
+      if (product?.id) byId.set(String(product.id), product);
+      collectProductRefs(product).forEach((ref) => { if (!byRef.has(ref)) byRef.set(ref, product); });
+      const name = mojibakeFix(product?.name || "").trim().toUpperCase();
+      if (name.length >= 8) byName.set(name, byName.has(name) ? null : product);
+    });
+    return { byRef, byId, byName };
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps -- PRODUCTS est muté en place, version signale les rechargements
+  const resolveProductFromText = useCallback((rawText, { explicit = false } = {}) => {
+    const text = String(rawText || "").trim().toUpperCase();
+    if (!text) return null;
+    const { byRef, byId, byName } = productSheetIndex;
+    if (explicit && byId.has(text)) return byId.get(text);
+    const direct = byRef.get(text) || byName.get(text);
+    if (direct) return direct;
+    // "Réf. ABC123", "ABC123 · Désignation"... : on cherche une référence parmi quelques mots.
+    const tokens = text.split(/[\s·|,;()[\]/]+/).map((t) => t.replace(/[.:]+$/, "")).filter((t) => t.length >= 4);
+    if (tokens.length > 5) return null;
+    for (const token of tokens) {
+      const hit = byRef.get(token);
+      if (hit) return hit;
+    }
+    return null;
+  }, [productSheetIndex]);
+  const closeProductSheet = useCallback(() => setProductSheet(null), []);
+  // Si la fiche complète est ouverte, elle suit le produit affiché dans le panneau.
+  const openProductSheet = useCallback((product) => {
+    setProductSheet(product);
+    setGlobalProductModal((current) => (current ? product : current));
+  }, []);
   const openPurchaseLineProduct = useCallback((line = null, resolvedProduct = null) => {
     if (resolvedProduct && openProductModalById(resolvedProduct?.id)) return true;
     const refs = [
@@ -43193,7 +43738,7 @@ export default function App() {
       return !!nameNeedle && (nameNeedle === designationNeedle || nameNeedle.includes(designationNeedle) || designationNeedle.includes(nameNeedle));
     });
     if (!found) return false;
-    setGlobalProductModal(found);
+    setProductSheet(found);
     return true;
   }, [PRODUCTS, openProductModalById, openProductModalByRef]);
   const openProductContextMenu = useCallback((product, evt) => {
@@ -43271,6 +43816,7 @@ export default function App() {
         username: sessionUser,
         mode: String(j?.session?.mode || ""),
         expiresAt: j?.session?.expiresAt || null,
+        profile: j?.profile && typeof j.profile === "object" ? j.profile : null,
         error: "",
       });
       if (isAuthenticated) {
@@ -43292,6 +43838,7 @@ export default function App() {
             username: "",
             mode: "",
             expiresAt: null,
+            profile: null,
             error: message,
           };
         }
@@ -43327,7 +43874,7 @@ export default function App() {
     const username = String(loginForm.username || "").trim();
     const password = String(loginForm.password || "");
     if (!username) {
-      setLoginState({ loading: false, error: "Identifiant Windows requis." });
+      setLoginState({ loading: false, error: "Identifiant requis." });
       return;
     }
     setLoginState({ loading: true, error: "" });
@@ -43379,7 +43926,7 @@ export default function App() {
     } catch {}
     try { sessionStorage.removeItem(WEB_LOGIN_SESSION_KEY); } catch {}
     setLoginValidatedForTab(false);
-    setAuthSessionState({ loading: false, authenticated: false, username: "", mode: "", expiresAt: null, error: "" });
+    setAuthSessionState({ loading: false, authenticated: false, username: "", mode: "", expiresAt: null, profile: null, error: "" });
   }, []);
   const refreshBackendStatus = useCallback(async () => {
     try {
@@ -44591,10 +45138,19 @@ export default function App() {
     }
   }, [persistLiveBootSnapshot]);
 
-  const currentProfile = useMemo(
-    () => userProfiles.find(p => String(p.id) === String(selectedProfileId)) || userProfiles[0] || null,
-    [userProfiles, selectedProfileId]
-  );
+  // Profil = compte House Insight connecté (renvoyé par le serveur avec la session).
+  // Sans compte (poste serveur, ou connexion désactivée par l'administrateur) : accès complet comme avant.
+  const sessionProfile = authSessionState.profile || null;
+  const currentProfile = useMemo(() => {
+    if (!sessionProfile) return { id: "admin", name: authSessionState.username || "Administrateur", isAdmin: true, menus: MENU_ACCESS_OPTIONS.map(m => m.id) };
+    return {
+      id: sessionProfile.username,
+      name: sessionProfile.displayName || sessionProfile.username,
+      isAdmin: !!sessionProfile.isAdmin,
+      roleLabel: sessionProfile.roleLabel || "",
+      menus: menusForAccount(sessionProfile),
+    };
+  }, [sessionProfile, authSessionState.username]);
   const profileAllowedMenuIds = useMemo(() => {
     if (!currentProfile) return new Set(["profiles"]);
     if (currentProfile.isAdmin) return new Set([...MENU_ACCESS_OPTIONS.map(m => m.id), "profiles"]);
@@ -44635,56 +45191,7 @@ export default function App() {
     () => String(currentProfile?.name || "Nom Prénom").trim() || "Nom Prénom",
     [currentProfile]
   );
-  const profileTypeLabel = currentProfile?.isAdmin ? "Admin" : "Standard";
-
-  const createUserProfile = useCallback(() => {
-    const id = `profile-${Date.now()}`;
-    const rec = {
-      id,
-      name: `Profil ${userProfiles.length + 1}`,
-      isAdmin: false,
-      menus: ["products", "studio"],
-    };
-    setUserProfiles(prev => [...prev, rec]);
-    setSelectedProfileId(id);
-    setActive("profiles");
-  }, [userProfiles.length]);
-  const deleteUserProfile = useCallback((profileId) => {
-    if (String(profileId) === "admin") return;
-    setUserProfiles(prev => prev.filter(p => String(p.id) !== String(profileId)));
-  }, []);
-  const updateUserProfileName = useCallback((profileId, name) => {
-    const nextName = String(name || "").trim();
-    setUserProfiles(prev => prev.map(p => (
-      String(p.id) === String(profileId)
-        ? { ...p, name: nextName || p.name || "Profil" }
-        : p
-    )));
-  }, []);
-  const setUserProfileRole = useCallback((profileId, isAdmin) => {
-    setUserProfiles(prev => prev.map(p => (
-      String(p.id) === String(profileId)
-        ? {
-            ...p,
-            isAdmin: !!isAdmin,
-            menus: isAdmin ? MENU_ACCESS_OPTIONS.map(m => m.id) : [...new Set((p.menus || []).map(v => String(v)).filter(Boolean))],
-          }
-        : p
-    )));
-  }, []);
-  const toggleUserProfileMenu = useCallback((profileId, menuId, checked) => {
-    const targetMenu = String(menuId || "");
-    if (!targetMenu) return;
-    setUserProfiles(prev => prev.map(p => {
-      if (String(p.id) !== String(profileId)) return p;
-      if (p.isAdmin) return p;
-      const base = new Set((p.menus || []).map(v => String(v)));
-      if (checked) base.add(targetMenu);
-      else base.delete(targetMenu);
-      if (!base.size) base.add("products");
-      return { ...p, menus: [...base] };
-    }));
-  }, []);
+  const profileTypeLabel = currentProfile?.roleLabel || (currentProfile?.isAdmin ? "Admin" : "Standard");
   const requestStudioPromoPlan = useCallback((payload = {}) => {
     if (isWebMode) {
       return { ok: false, message: "Studio indisponible en version web/mobile." };
@@ -44884,14 +45391,9 @@ export default function App() {
     };
   }, [productContextMenu.open, productContextMenu.x, productContextMenu.y]);
   const profilesModuleProps = {
-    profiles: userProfiles,
-    selectedProfileId,
-    setSelectedProfileId,
-    createUserProfile,
-    deleteUserProfile,
-    updateUserProfileName,
-    setUserProfileRole,
-    toggleUserProfileMenu,
+    currentProfile,
+    hasAccountSession: !!sessionProfile && !!authSessionState.authenticated,
+    onAccountsChanged: refreshAuthSession,
     syncState,
     syncLiveData,
     backendCtl,
@@ -44950,6 +45452,7 @@ export default function App() {
     />,
     sales:<SalesModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} webDesktopMode={isWebMode && !isWebMobile} openDayCashSignal={salesDayCashModalSignal} />,
     images:<ImagesModule activePromoByRef={activePromoByRef} />,
+    arrivals:<ArrivalsSelectionModule apiBase={API_BASE} />,
     reporting:<ReportingModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} onProductContextMenu={openProductContextMenu} onRefreshData={() => syncLiveData(true)} />,
     labels:<LabelPrintModule />,
     remotion:<RemotionExportModule />,
@@ -45081,21 +45584,13 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfiles));
-    } catch {}
-  }, [userProfiles]);
-  useEffect(() => {
-    try {
       localStorage.setItem(CUSTOM_KPI_STORAGE_KEY, JSON.stringify((customKpis || []).slice(0, 24)));
     } catch {}
   }, [customKpis]);
-
+  // Anciens profils locaux (sans mot de passe) : remplacés par les comptes House Insight.
   useEffect(() => {
-    if (!userProfiles.length) return;
-    if (!userProfiles.some(p => String(p.id) === String(selectedProfileId))) {
-      setSelectedProfileId(String(userProfiles[0].id));
-    }
-  }, [userProfiles, selectedProfileId]);
+    try { localStorage.removeItem(PROFILE_STORAGE_KEY); } catch {}
+  }, []);
   useEffect(() => {
     if (active === "studio") setNavExpanded(false);
   }, [active]);
@@ -45104,12 +45599,13 @@ export default function App() {
       localStorage.setItem(WEB_DESKTOP_SIDEBAR_COLLAPSED_KEY, webDesktopSidebarCollapsed ? "1" : "0");
     } catch {}
   }, [webDesktopSidebarCollapsed]);
+  // Ferme la fiche complète globale en arrivant sur Catalogue/Achats (ils ont leur propre fiche),
+  // sans bloquer une ouverture explicite depuis le panneau latéral une fois sur ces écrans.
   useEffect(() => {
-    if (!globalProductModal) return;
     if (active === "products" || active === "purchases") {
       setGlobalProductModal(null);
     }
-  }, [active, globalProductModal]);
+  }, [active]);
 
   useEffect(() => {
     if (allowedMenuIds.has(active)) return;
@@ -45627,6 +46123,32 @@ export default function App() {
             {PRODUCTS.length} réf. · {PRODUCTS.reduce((s,p)=>s+p.stock,0)} u.
           </div>
         )}
+        {sessionSageDb.isAdmin && sessionSageDb.databases.length > 1 && (
+          <label
+            title={sessionSageDb.scoped
+              ? `Base Sage ${sessionSageDb.activeDatabase} (consultation, pour vous seul). Les autres utilisateurs restent sur ${sessionSageDb.defaultDatabase}.`
+              : "Base Sage active (choix réservé à l'administrateur, pour cette session uniquement)"}
+            style={{marginLeft:8,height:26,padding:"0 4px 0 10px",borderRadius:999,display:"inline-flex",alignItems:"center",gap:6,fontSize:10,fontWeight:800,
+              border:`1px solid ${sessionSageDb.scoped ? "#f59e0b" : "rgba(255,255,255,.28)"}`,
+              background:sessionSageDb.scoped ? "#f59e0b" : "transparent",
+              color:sessionSageDb.scoped ? "#1f1300" : "#e5e7eb"}}
+          >
+            {!isWebMobile && <span>Base Sage</span>}
+            <select
+              aria-label="Base Sage active"
+              value={sessionSageDb.activeDatabase}
+              disabled={sessionSageDb.saving}
+              onChange={(event) => sessionSageDb.select(event.target.value)}
+              style={{height:20,borderRadius:999,border:"none",padding:"0 6px",fontSize:10,fontWeight:800,cursor:"pointer",
+                background:sessionSageDb.scoped ? "#fff7e6" : "rgba(255,255,255,.12)",
+                color:sessionSageDb.scoped ? "#7c2d12" : "#fff"}}
+            >
+              {sessionSageDb.databases.map((db) => (
+                <option key={db} value={db} style={{color:"#0f172a"}}>{db}</option>
+              ))}
+            </select>
+          </label>
+        )}
         {authSessionState?.authenticated && (
           <button
             onClick={logoutWebSession}
@@ -45637,6 +46159,25 @@ export default function App() {
           </button>
         )}
       </header>
+      {sessionSageDb.scoped && (
+        <div
+          role="alert"
+          style={{flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",flexWrap:"wrap",gap:10,padding:"6px 16px",
+            background:"#f59e0b",color:"#1f1300",fontSize:12,fontWeight:700,borderBottom:"1px solid #b45309",zIndex:1150}}
+        >
+          <span>
+            Base Sage <b>{sessionSageDb.activeDatabase}</b> · consultation seule — ce ne sont pas les données {sessionSageDb.defaultDatabase}.
+            {" "}Modifications Sage / PrestaShop / campagnes désactivées.
+          </span>
+          <button
+            onClick={() => sessionSageDb.select(sessionSageDb.defaultDatabase)}
+            disabled={sessionSageDb.saving}
+            style={{height:24,padding:"0 12px",borderRadius:999,border:"1px solid #1f1300",background:"#fff",color:"#1f1300",fontSize:11,fontWeight:800,cursor:"pointer"}}
+          >
+            Revenir à {sessionSageDb.defaultDatabase}
+          </button>
+        </div>
+      )}
       <BarcodeScannerModal
         open={sidebarScannerOpen}
         title="Scanner code-barres (recherche rapide)"
@@ -45991,8 +46532,27 @@ export default function App() {
           onToggleRuptureExclusion={toggleProductRuptureExclusion}
           onOpenProduct={openProductModalById}
           webDesktopMode={desktopModalPanelMode}
+          leftInset={productSheet && !isWebMobile ? PRODUCT_SHEET_WIDTH : 0}
         />
       )}
+      {/* Le panneau reste visible à gauche de la fiche complète (sauf sur mobile, où il occuperait tout l'écran). */}
+      {productSheet && !(globalProductModal && isWebMobile) && (
+        <ProductSheetDrawer
+          key={`${productSheet.id}-${productSheet.ref}`}
+          product={productSheet}
+          onClose={closeProductSheet}
+          closeOnEscape={!globalProductModal}
+          fullOpen={!!globalProductModal}
+          onOpenFull={() => setGlobalProductModal(productSheet)}
+          onCloseFull={() => setGlobalProductModal(null)}
+          apiBase={API_BASE}
+          money={money}
+          status={stockStatus(productSheet)}
+          unitCostHt={Math.max(0, resolveUnitCostHt(productSheet))}
+          marginLabel={formatMarginPct(resolveProductMarginPct(productSheet), 1)}
+        />
+      )}
+      {!isWebMobile && <ProductRefHoverLauncher resolve={resolveProductFromText} onOpen={openProductSheet} />}
       {productContextMenu.open && productContextMenu.product && (
         <div onClick={closeProductContextMenu} style={{position:"fixed",inset:0,zIndex:2200}}>
           <div

@@ -21,7 +21,17 @@ import { createAutopilotRouter } from './modules/autopilot/router.js';
 import { createRemotionRouter } from './modules/remotion/router.js';
 import { createTemplateGeneratorRouter } from './modules/template-generator/router.js';
 import { createSupplierImagesRouter } from './modules/supplier-images/router.js';
+import { createArrivalsSelectionRouter } from './modules/arrivals-selection/router.js';
 import { createCampaignsRouter } from './modules/campaigns/router.js';
+import {
+  SAGE_DB_COOKIE,
+  runInSageDbScope,
+  scopedSageDatabase,
+  parseAdminDatabases,
+  resolveAllowedDatabase,
+  isWriteBlockedInScope,
+  sageDbCookie,
+} from './modules/sage-db-scope.js';
 import { parseTablePlan, createAssistantTable, selectSalesTableRows } from './modules/assistant-tables.js';
 
 const app = express();
@@ -514,6 +524,9 @@ const parseSageDevPresetDatabases = () => {
 };
 const DEFAULT_SAGE_DATABASE = sanitizeSageDatabaseName(resolveConnectionStringDatabase(DEFAULT_SAGE_CONNECTION_STRING));
 const SAGE_DEV_PRESET_DATABASES = parseSageDevPresetDatabases();
+// Autres bases Sage proposées à l'administrateur pour sa session (consultation), en plus de la base par défaut.
+const SAGE_ADMIN_DATABASES = parseAdminDatabases(process.env.SAGE_ADMIN_DATABASES)
+  .filter((db) => db.toLowerCase() !== DEFAULT_SAGE_DATABASE.toLowerCase());
 const SAGE_DEV_DB_DISCOVERY_INCLUDE = parseStringListCsv(
   process.env.SAGE_DEV_DB_DISCOVERY_INCLUDE,
   ['House', 'House-Test', 'House_Test', 'HOUSE-TEST']
@@ -1858,8 +1871,10 @@ const authPublicPaths = new Set([
 
 // Session de la page Campagnes (comptes House Insight) : renseigné quand le routeur est monté plus bas.
 let campaignsSessionUser = () => '';
+// Comptes House Insight (identifiant + mot de passe, profil de menus) : renseigné au montage du routeur Campagnes.
+let campaignsAccounts = null;
 // Lectures dont la page Campagnes a besoin, ouvertes aux utilisateurs connectés à la page.
-const CAMPAIGNS_PAGE_READS = new Set(['/sage/products', '/sage/stock', '/sage/taxes', '/prestashop/url-by-reference']);
+const CAMPAIGNS_PAGE_READS = new Set(['/sage/products', '/sage/stock', '/sage/taxes', '/sage/promotions', '/sage/promotions/refs-in-window', '/prestashop/url-by-reference']);
 // Photos produits (étape 4) : /prestashop/product-cover/:id et /prestashop/image/:id/:imageId.
 const CAMPAIGNS_PAGE_READ_PREFIXES = ['/prestashop/product-cover/', '/prestashop/image/'];
 
@@ -1885,11 +1900,13 @@ app.use('/api', (req, res, next) => {
   if (req.path === '/campaigns' || req.path.startsWith('/campaigns/')) return next();
   if (req.method === 'GET'
     && (CAMPAIGNS_PAGE_READS.has(req.path) || CAMPAIGNS_PAGE_READ_PREFIXES.some((p) => req.path.startsWith(p)))
-    && campaignsSessionUser(req)) return next();
+    // Données Sage brutes (prix d'achat) : jamais pour l'équipe de vente.
+    && campaignsSessionUser(req, { catalog: req.path.startsWith('/sage/') })) return next();
 
   const token = getAuthTokenFromReq(req);
   const session = verifyAuthToken(token);
-  if (!session || !isAllowedUser(session.username)) {
+  // La liste allowedUsers ne concerne que les comptes Windows : un compte House Insight est autorisé par son existence.
+  if (!session || (session.mode !== 'local' && !isAllowedUser(session.username))) {
     return res.status(401).json({
       ok: false,
       code: 'AUTH_REQUIRED',
@@ -1898,6 +1915,30 @@ app.use('/api', (req, res, next) => {
   }
   req.hiAuth = session;
   return next();
+});
+
+// Base Sage de session choisie par un administrateur (cookie hi_sage_db) : voir modules/sage-db-scope.js.
+// Renseigné quand le routeur Campagnes (droits) est monté plus bas.
+let sageAdminUser = () => null;
+const globalSageDatabase = () => resolveConnectionStringDatabase(getActiveSageConnectionString()) || DEFAULT_SAGE_DATABASE;
+const requestedSessionSageDatabase = (req) => {
+  if (isSageConnectorEnabled()) return '';
+  const database = resolveAllowedDatabase(parseCookieMap(req.headers?.cookie || '')[SAGE_DB_COOKIE], SAGE_ADMIN_DATABASES);
+  if (!database || database.toLowerCase() === globalSageDatabase().toLowerCase()) return '';
+  return database;
+};
+app.use('/api', (req, res, next) => {
+  if (req.method === 'OPTIONS') return next();
+  const database = requestedSessionSageDatabase(req);
+  if (!database || !sageAdminUser(req)) return next();
+  if (isWriteBlockedInScope(req.method, req.path)) {
+    return res.status(409).json({
+      ok: false,
+      code: 'SAGE_DB_READ_ONLY',
+      message: `Base Sage ${database} ouverte en consultation : action refusée. Revenez sur ${globalSageDatabase()} pour la faire.`,
+    });
+  }
+  return runInSageDbScope(database, next);
 });
 
 const toIsoDateSafe = (value) => {
@@ -1911,7 +1952,8 @@ const toAccessConfigView = (req, session = null) => {
   const clientIsLoopback = isLoopbackIp(clientIp);
   const clientIsPrivateLan = isPrivateLanIp(clientIp);
   const requireAuth = authRequiredForClient(req);
-  const passwordRequired = !clientIsPrivateLan || !accessControlRuntime.lanUsernameOnly;
+  // Comptes House Insight : mot de passe toujours exigé, y compris sur le réseau local.
+  const passwordRequired = true;
   const vpnConnected = accessControlRuntime.requireVpnForWeb
     ? (isManagedVpnRunning() || probeExternalVpnRunning(false))
     : isManagedVpnRunning();
@@ -1940,6 +1982,10 @@ const toAccessConfigView = (req, session = null) => {
           expiresAt: sessionExpiresAt,
         }
       : { authenticated: false, username: '', mode: '', expiresAt: null },
+    // Profil appliqué à l'interface (menus) : celui du compte connecté, administrateur sur le poste serveur.
+    profile: campaignsAccounts
+      ? (session ? campaignsAccounts.profileFor(session.username) : (clientIsLoopback ? campaignsAccounts.profileFor('serveur', { serverLocal: true }) : null))
+      : null,
   };
 };
 const authCookieForToken = (token = '', maxAgeSec = 0) => {
@@ -1996,40 +2042,34 @@ app.post('/api/system/auth/login', (req, res) => {
       });
     }
     const usernameInput = String(req.body?.username || '').trim();
-    const username = normalizeUserName(usernameInput || '');
-    const canonicalUsername = resolveCanonicalUserName(usernameInput || username);
     const password = String(req.body?.password || '');
-    if (!username) {
-      return res.status(400).json({ ok: false, message: 'Identifiant Windows requis.' });
+    if (!usernameInput || !password) {
+      return res.status(400).json({ ok: false, message: 'Identifiant et mot de passe requis.' });
     }
-    if (!isAllowedUser(usernameInput || username)) {
-      return res.status(403).json({ ok: false, message: 'Utilisateur non autorisé sur cette interface.' });
+    if (!campaignsAccounts) {
+      return res.status(503).json({ ok: false, message: 'Comptes House Insight indisponibles : réessayez dans un instant.' });
     }
 
     const clientIp = getClientIp(req);
-    const clientIsPrivateLan = isPrivateLanIp(clientIp);
-    const passwordRequired = !clientIsPrivateLan || !accessControlRuntime.lanUsernameOnly;
-    let valid = false;
-    let mode = 'lan';
-
-    if (passwordRequired) {
-      valid = validateWindowsCredentials(usernameInput || username, password);
-      mode = 'password';
-    } else if (String(password || '').trim()) {
-      valid = validateWindowsCredentials(usernameInput || username, password);
+    // Comptes House Insight uniquement (identifiant + mot de passe gérés dans Profils).
+    // Seule exception : un administrateur CAMPAIGNS_ADMINS sans mot de passe House Insight peut encore
+    // entrer avec Windows, pour ne jamais se retrouver bloqué hors de l'interface.
+    let username = '';
+    let mode = 'local';
+    const result = campaignsAccounts.authenticate(usernameInput, password);
+    if (result.ok) {
+      username = result.username;
+    } else if (result.code === 'NOT_LOCAL_ACCOUNT' && campaignsAccounts.isEnvAdmin(usernameInput)
+      && validateWindowsCredentials(usernameInput, password)) {
+      username = resolveCanonicalUserName(usernameInput) || normalizeUserName(usernameInput);
       mode = 'password';
     } else {
-      valid = windowsUserExists(usernameInput || username);
-      mode = 'lan-username';
-    }
-    if (!valid) {
-      return res.status(401).json({
+      return res.status(result.status === 404 ? 401 : (result.status || 401)).json({
         ok: false,
-        message: passwordRequired
-          ? 'Identifiants Windows invalides.'
-          : 'Utilisateur Windows introuvable.',
+        message: result.code === 'NOT_LOCAL_ACCOUNT' ? 'Identifiant ou mot de passe incorrect.' : result.error,
       });
     }
+    const canonicalUsername = username;
 
     const sessionHours = normalizeSessionHours(accessControlRuntime.sessionHours);
     const token = createAuthToken({
@@ -2241,6 +2281,7 @@ const campaignsRouter = createCampaignsRouter({
   // Seul le serveur lui-même (http://localhost:4000 ouvert sur la .64) est administrateur sans connexion.
   // Les IP de confiance (TRUSTED_SERVICE_IPS) ne le sont pas : ce sont des postes utilisateurs.
   isServerLocal: (req) => isLoopbackIp(getClientIp(req)),
+  sageDbKey: () => scopedSageDatabase(),
   runReportingQuery: (query, params) => runReportingQuery(query, params),
   isReportingEnabled: () => SAGE_REPORTING_ENABLED,
   salesLinesTable: TABLE_SALES_LINES,
@@ -2261,11 +2302,22 @@ const campaignsRouter = createCampaignsRouter({
   },
 });
 app.use('/api/campaigns', campaignsRouter);
-campaignsSessionUser = (req) => campaignsRouter.sessionUser(req);
+campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
+campaignsAccounts = campaignsRouter;
+sageAdminUser = (req) => campaignsRouter.adminUser(req);
 app.use('/api/supplier-images', createSupplierImagesRouter({
   offlineCacheDir: OFFLINE_CACHE_DIR,
   defaultRoot: process.env.SUPPLIER_IMAGES_ROOT || '',
   port: PORT,
+}));
+app.use('/api/arrivals-selection', createArrivalsSelectionRouter({
+  internalApiBase: `http://127.0.0.1:${PORT}`,
+  runReportingQuery: (query, params) => runReportingQuery(query, params),
+  runQuery: (query, params) => runQuery(query, params),
+  isReportingEnabled: () => SAGE_REPORTING_ENABLED,
+  tables: { lines: TABLE_SALES_LINES, suppliers: TABLE_SUPPLIERS, products: TABLE_PRODUCTS, families: TABLE_FAMILIES, artSuppliers: TABLE_ART_SUPPLIERS, stock: TABLE_STOCK },
+  // Réceptions = BL achat + factures achat (pas les bons de commande encore ouverts).
+  receiptDocTypes: [...new Set([...SAGE_PURCHASE_DELIVERY_DOC_TYPES, ...SAGE_PURCHASE_INVOICE_DOC_TYPES])],
 }));
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -2407,7 +2459,17 @@ const reportingDbConfig = {
   },
 };
 
+// HOUSE_REPORTING ne contient que HOUSE. Quand l'administrateur consulte une autre base (ex. EXP_REDSTORE),
+// les lectures « reporting » portent directement sur cette base (mêmes tables Sage, requêtes en lecture seule),
+// et la synchro vers HOUSE_REPORTING est refusée.
+const assertNoScopedSageDatabase = (what) => {
+  const scopedDb = scopedSageDatabase();
+  if (scopedDb) throw new Error(`${what} indisponible sur la base ${scopedDb} (il ne couvre que ${globalSageDatabase()}).`);
+};
+
 async function getReportingPool() {
+  const scopedDb = scopedSageDatabase();
+  if (scopedDb) return getScopedSagePool(scopedDb, { reporting: true });
   if (!SAGE_REPORTING_ENABLED) {
     throw new Error('Reporting SQL non configuré (SAGE_REPORTING_CONNECTION_STRING manquant).');
   }
@@ -2448,6 +2510,7 @@ const reportingSyncDbConfig = {
 };
 
 async function getReportingSyncPool() {
+  assertNoScopedSageDatabase('Synchro reporting');
   if (!REPORTING_SYNC_ENABLED) {
     throw new Error('Reporting sync SQL non configuré (SAGE_REPORTING_SYNC_CONNECTION_STRING manquant).');
   }
@@ -2527,31 +2590,52 @@ async function runReportingSyncQueryTyped(query, typedParams = {}) {
 const REPORTING_SYNC_BATCH_SIZE = Number(process.env.REPORTING_SYNC_BATCH_SIZE || 5000);
 const REPORTING_SYNC_INTERVAL_MS = Number(process.env.REPORTING_SYNC_INTERVAL_MS || 60_000);
 
-// Tables suivies par cbMarq (marqueur Sage monotone, standard pour la détection de delta) ;
-// H_PROMO_ARTICLE (table maison, pas de cbMarq) est suivie par SnapshotDate.
+// Tables Sage suivies par cbModification (date posée par les triggers Sage à chaque insertion ET
+// modification). cbMarq est une colonne IDENTITY : elle ne bouge jamais quand une ligne est modifiée
+// (transformation BC -> BL -> facture, clôture ticket -> facture, changement de prix…), si bien qu'un
+// delta sur cbMarq ne captait que les créations (constaté le 15/10/2026 : 53 lignes d'achat restées en
+// bon de commande dans le reporting, 56 prix de vente différents). P_REGLEMENT n'a pas de cbModification
+// et reste sur cbMarq ; H_PROMO_ARTICLE (table maison) est suivie par SnapshotDate.
+// Les suppressions dans Sage sont rattrapées par la réconciliation de nuit (reconcileReportingEntity).
 const REPORTING_SYNC_ENTITIES = [
-  { name: 'F_DOCLIGNE', keyColumns: ['DL_No'], deltaColumn: 'cbMarq' },
-  { name: 'F_DOCENTETE', keyColumns: ['DO_Piece', 'DO_Type', 'DO_Domaine'], deltaColumn: 'cbMarq' },
-  { name: 'F_ARTICLE', keyColumns: ['AR_Ref'], deltaColumn: 'cbMarq' },
-  { name: 'F_TARIF', keyColumns: ['TF_No'], deltaColumn: 'cbMarq' },
-  { name: 'F_TARIFSELECT', keyColumns: ['TF_No', 'TS_Ref'], deltaColumn: 'cbMarq' },
-  { name: 'F_COMPTET', keyColumns: ['CT_Num'], deltaColumn: 'cbMarq' },
-  { name: 'F_CREGLEMENT', keyColumns: ['RG_No'], deltaColumn: 'cbMarq' },
+  { name: 'F_DOCLIGNE', keyColumns: ['DL_No'], deltaColumn: 'cbModification' },
+  { name: 'F_DOCENTETE', keyColumns: ['DO_Piece', 'DO_Type', 'DO_Domaine'], deltaColumn: 'cbModification' },
+  { name: 'F_ARTICLE', keyColumns: ['AR_Ref'], deltaColumn: 'cbModification' },
+  { name: 'F_TARIF', keyColumns: ['TF_No'], deltaColumn: 'cbModification' },
+  { name: 'F_TARIFSELECT', keyColumns: ['TF_No', 'TS_Ref'], deltaColumn: 'cbModification' },
+  { name: 'F_COMPTET', keyColumns: ['CT_Num'], deltaColumn: 'cbModification' },
+  { name: 'F_CREGLEMENT', keyColumns: ['RG_No'], deltaColumn: 'cbModification' },
   { name: 'P_REGLEMENT', keyColumns: ['cbIndice'], deltaColumn: 'cbMarq' },
-  { name: 'F_ARTFOURNISS', keyColumns: ['AR_Ref', 'CT_Num'], deltaColumn: 'cbMarq' },
-  { name: 'F_FAMILLE', keyColumns: ['FA_CodeFamille'], deltaColumn: 'cbMarq' },
+  { name: 'F_ARTFOURNISS', keyColumns: ['AR_Ref', 'CT_Num'], deltaColumn: 'cbModification' },
+  { name: 'F_FAMILLE', keyColumns: ['FA_CodeFamille'], deltaColumn: 'cbModification' },
   { name: 'H_PROMO_ARTICLE', keyColumns: ['HPA_Id'], deltaColumn: 'SnapshotDate', deltaIsDate: true },
   // Heure réelle du ticket de caisse (TA_Date/TA_Heure) : cbCreation sur F_DOCLIGNE/F_DOCENTETE ne reflète
   // que le moment où le ticket est transformé en facture (traitement groupé), pas l'heure de vente réelle.
-  { name: 'F_TICKETARCHIVE', keyColumns: ['TA_Piece'], deltaColumn: 'cbMarq' },
+  { name: 'F_TICKETARCHIVE', keyColumns: ['TA_Piece'], deltaColumn: 'cbModification' },
 ];
+const REPORTING_SAGE_ENTITIES = REPORTING_SYNC_ENTITIES.filter((e) => !e.deltaIsDate);
+// Relecture des dernières minutes à chaque passage : une transaction peut valider après qu'une autre,
+// plus récente, a déjà fait avancer le curseur.
+const REPORTING_SYNC_OVERLAP_MS = Number(process.env.REPORTING_SYNC_OVERLAP_MS || 2 * 60 * 1000);
+// Un curseur cbModification est une date en ms (> 2001) ; en dessous, c'est un ancien curseur cbMarq.
+const REPORTING_MOD_CURSOR_MIN_MS = Date.UTC(2001, 0, 1);
+const REPORTING_NIGHTLY_HOUR = Number(process.env.REPORTING_NIGHTLY_HOUR ?? 2);
+// Le pilote renvoie les datetime SQL sans fuseau (heure murale lue comme UTC) : on reformate de même.
+const toSqlDateText = (ms) => new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
+const sqlKeyLiteral = (value) => (
+  typeof value === 'number' && Number.isFinite(value) ? String(value) : `N'${String(value ?? '').replace(/'/g, "''")}'`
+);
+const reportingKeyOf = (row, keyColumns) => keyColumns.map((k) => String(row[k] ?? '')).join('\u0001');
+const reportingKeyWhere = (rows, keyColumns) => rows
+  .map((row) => `(${keyColumns.map((k) => `${quoteSqlIdent(k)} = ${sqlKeyLiteral(row[k])}`).join(' AND ')})`)
+  .join(' OR ');
 
 async function getSyncState(entityName) {
   const rows = await runReportingSyncQuery(
-    'SELECT LastKey, LastSuccess FROM dbo.SyncState WHERE EntityName = @name',
+    'SELECT LastKey, LastSuccess, RowsLastRun FROM dbo.SyncState WHERE EntityName = @name',
     { name: entityName }
   );
-  return rows?.[0] || { LastKey: 0, LastSuccess: null };
+  return rows?.[0] || { LastKey: 0, LastSuccess: null, RowsLastRun: 0 };
 }
 
 async function setSyncState(entityName, { lastKey, rowsCount, error } = {}) {
@@ -2578,29 +2662,42 @@ async function setSyncState(entityName, { lastKey, rowsCount, error } = {}) {
 async function upsertReportingRows(tableName, keyColumns, rows) {
   if (!rows.length) return;
   const columnDataTypes = await getReportingColumnDataTypes(tableName);
-  for (const row of rows) {
-    const columns = Object.keys(row);
+  // Une même clé ne doit apparaître qu'une fois par MERGE (sinon erreur SQL) : on garde la dernière version.
+  const byKey = new Map();
+  for (const row of rows) byKey.set(keyColumns.map((k) => String(row[k] ?? '')).join('\u0001'), row);
+  // MERGE par paquets de lignes (une requête pour REPORTING_UPSERT_BATCH lignes au lieu d'une par ligne :
+  // le rattrapage du 15/10/2026 portait sur ~80 000 entêtes, à ~5 lignes/s en ligne à ligne).
+  const groups = new Map(); // signature de colonnes -> lignes (SELECT * : en pratique une seule)
+  for (const row of byKey.values()) {
+    const signature = Object.keys(row).join(',');
+    if (!groups.has(signature)) groups.set(signature, []);
+    groups.get(signature).push(row);
+  }
+  for (const groupRows of groups.values()) {
+    const columns = Object.keys(groupRows[0]);
     const nonKeyColumns = columns.filter((c) => !keyColumns.includes(c));
     const onClause = keyColumns
       .map((k) => `target.${quoteSqlIdent(k)} = src.${quoteSqlIdent(k)}`)
       .join(' AND ');
-    const selectSrc = columns
-      .map((c) => `${sqlLiteral(columnDataTypes.get(c), row[c])} AS ${quoteSqlIdent(c)}`)
-      .join(', ');
     const updateSet = nonKeyColumns.map((c) => `${quoteSqlIdent(c)} = src.${quoteSqlIdent(c)}`).join(', ')
       || `${quoteSqlIdent(keyColumns[0])} = src.${quoteSqlIdent(keyColumns[0])}`;
     const insertCols = columns.map((c) => quoteSqlIdent(c)).join(', ');
     const insertVals = columns.map((c) => `src.${quoteSqlIdent(c)}`).join(', ');
-    const mergeSql = `
-      MERGE INTO dbo.${quoteSqlIdent(tableName)} AS target
-      USING (SELECT ${selectSrc}) AS src
-      ON ${onClause}
-      WHEN MATCHED THEN UPDATE SET ${updateSet}
-      WHEN NOT MATCHED THEN INSERT (${insertCols}) VALUES (${insertVals});
-    `;
-    await runReportingSyncQuery(mergeSql);
+    for (const batch of chunk(groupRows, REPORTING_UPSERT_BATCH)) {
+      const source = batch
+        .map((row) => `SELECT ${columns.map((c) => `${sqlLiteral(columnDataTypes.get(c), row[c])} AS ${quoteSqlIdent(c)}`).join(', ')}`)
+        .join('\n UNION ALL ');
+      await runReportingSyncQuery(`
+        MERGE INTO dbo.${quoteSqlIdent(tableName)} AS target
+        USING (${source}) AS src
+        ON ${onClause}
+        WHEN MATCHED THEN UPDATE SET ${updateSet}
+        WHEN NOT MATCHED THEN INSERT (${insertCols}) VALUES (${insertVals});
+      `);
+    }
   }
 }
+const REPORTING_UPSERT_BATCH = Math.max(1, Number(process.env.REPORTING_UPSERT_BATCH || 100));
 
 let reportingSyncInProgress = false;
 async function syncReportingDeltasOnce() {
@@ -2613,7 +2710,42 @@ async function syncReportingDeltasOnce() {
         let sourceRows;
         let newLastKey;
 
-        if (entity.deltaIsDate) {
+        if (entity.deltaColumn === 'cbModification') {
+          const lastMs = Number(state.LastKey || 0);
+          if (lastMs < REPORTING_MOD_CURSOR_MIN_MS) {
+            // Passage de cbMarq à cbModification : rattrapage complet par comparaison avec Sage.
+            const result = await reconcileReportingEntity(entity, { deletions: false });
+            await setSyncState(entity.name, { lastKey: result.maxModMs, rowsCount: result.upserted, error: null });
+            console.log(`[reporting-sync] ${entity.name}: rattrapage initial, ${result.upserted} ligne(s) mise(s) à jour`);
+            continue;
+          }
+          // Curseur à jour (dernier lot incomplet) et dernière modification récente : on relit une marge,
+          // pour les transactions validées en retard. Sinon (rattrapage, ou table sans modification
+          // récente), on repart strictement après le curseur, sans relire les mêmes lignes à chaque passage.
+          // Heure murale lue comme UTC, même convention que les dates renvoyées par le pilote.
+          const nowWallMs = Date.now() - new Date().getTimezoneOffset() * 60_000;
+          const caughtUp = Number(state.RowsLastRun || 0) < REPORTING_SYNC_BATCH_SIZE
+            && nowWallMs - lastMs < REPORTING_SYNC_OVERLAP_MS * 2;
+          const fromMs = caughtUp ? lastMs - REPORTING_SYNC_OVERLAP_MS : lastMs;
+          sourceRows = await runQuery(
+            `SELECT TOP (${REPORTING_SYNC_BATCH_SIZE}) * FROM dbo.${quoteSqlIdent(entity.name)}
+             WHERE cbModification ${caughtUp ? '>=' : '>'} CONVERT(datetime, @fromText, 121)
+             ORDER BY cbModification`,
+            { fromText: toSqlDateText(fromMs) }
+          );
+          const maxMs = sourceRows.reduce((max, r) => Math.max(max, new Date(r.cbModification).getTime() || 0), lastMs);
+          if (sourceRows.length >= REPORTING_SYNC_BATCH_SIZE) {
+            // Lot plein : on complète avec toutes les lignes de la dernière date (modification en masse),
+            // pour que le prochain passage puisse repartir strictement après elle.
+            const sameDate = await runQuery(
+              `SELECT * FROM dbo.${quoteSqlIdent(entity.name)} WHERE cbModification = CONVERT(datetime, @maxText, 121)`,
+              { maxText: toSqlDateText(maxMs) }
+            );
+            const seen = new Set(sourceRows.map((r) => reportingKeyOf(r, entity.keyColumns)));
+            sourceRows.push(...sameDate.filter((r) => !seen.has(reportingKeyOf(r, entity.keyColumns))));
+          }
+          newLastKey = maxMs;
+        } else if (entity.deltaIsDate) {
           const lastDate = state.LastKey ? new Date(Number(state.LastKey)) : new Date(0);
           // msnodesqlv8 gère mal un paramètre Date natif non typé ("Type de donnée SQL
           // non valide") : on passe une chaîne ISO et on convertit côté SQL à la place.
@@ -2656,12 +2788,78 @@ async function syncReportingDeltasOnce() {
         await setSyncState(entity.name, { error: message }).catch(() => {});
       }
     }
+    if (shouldRunNightlyReconcile()) await runNightlyReconcile();
     // reconcileRecentDocTypes() désactivé du cycle automatique : testé le 08/09/2026, un run a pris
     // plus de 4 minutes et fait passer le dashboard à 11s de latence (contre ~150-400ms normalement) —
     // trop coûteux pour tourner toutes les 60s sans plus d'investigation. La fonction reste disponible
     // pour un lancement manuel/ponctuel encadré, mais ne doit pas être rappelée ici sans revoir son coût.
   } finally {
     reportingSyncInProgress = false;
+  }
+}
+
+// Comparaison complète Sage / reporting d'une table, par clé et date de modification : met à jour les
+// lignes absentes ou modifiées et, si demandé, retire du reporting les lignes supprimées dans Sage.
+// Sert au rattrapage initial (passage à cbModification) et à la réconciliation de nuit.
+async function reconcileReportingEntity(entity, { deletions = true } = {}) {
+  const table = `dbo.${quoteSqlIdent(entity.name)}`;
+  const keys = entity.keyColumns.map((k) => quoteSqlIdent(k)).join(', ');
+  const hasMod = entity.deltaColumn === 'cbModification';
+  const versionSql = hasMod ? ', CONVERT(varchar(23), cbModification, 121) AS __v' : '';
+  const [prodRows, replRows] = await Promise.all([
+    runQuery(`SELECT ${keys}${versionSql} FROM ${table}`),
+    runReportingQuery(`SELECT ${keys}${versionSql} FROM ${table}`),
+  ]);
+  const prodByKey = new Map((prodRows || []).map((r) => [reportingKeyOf(r, entity.keyColumns), r]));
+  const replByKey = new Map((replRows || []).map((r) => [reportingKeyOf(r, entity.keyColumns), r]));
+
+  // Sans date de modification (P_REGLEMENT, quelques lignes), on recopie toute la table.
+  const toUpsert = [];
+  for (const [key, row] of prodByKey) {
+    const repl = replByKey.get(key);
+    if (!hasMod || !repl || repl.__v !== row.__v) toUpsert.push(row);
+  }
+  let upserted = 0;
+  for (const batch of chunk(toUpsert, 200)) {
+    const fullRows = await runQuery(`SELECT * FROM ${table} WHERE ${reportingKeyWhere(batch, entity.keyColumns)}`);
+    await upsertReportingRows(entity.name, entity.keyColumns, fullRows || []);
+    upserted += (fullRows || []).length;
+  }
+
+  let removed = 0;
+  if (deletions) {
+    const gone = [...replByKey.entries()].filter(([key]) => !prodByKey.has(key)).map(([, row]) => row);
+    for (const batch of chunk(gone, 200)) {
+      await runReportingSyncQuery(`DELETE FROM ${table} WHERE ${reportingKeyWhere(batch, entity.keyColumns)}`);
+      removed += batch.length;
+    }
+  }
+
+  const maxModMs = hasMod
+    ? (prodRows || []).reduce((max, r) => Math.max(max, Date.parse(`${String(r.__v || '').replace(' ', 'T')}Z`) || 0), 0)
+    : 0;
+  return { upserted, removed, maxModMs };
+}
+
+// Réconciliation de nuit (vers REPORTING_NIGHTLY_HOUR, heure du serveur) : rattrape les suppressions
+// Sage et toute ligne qui aurait échappé au delta.
+let lastNightlyReconcileDay = '';
+const reportingDayKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+function shouldRunNightlyReconcile() {
+  const now = new Date();
+  return now.getHours() === REPORTING_NIGHTLY_HOUR && lastNightlyReconcileDay !== reportingDayKey(now);
+}
+async function runNightlyReconcile() {
+  lastNightlyReconcileDay = reportingDayKey(new Date());
+  for (const entity of REPORTING_SAGE_ENTITIES) {
+    try {
+      const { upserted, removed } = await reconcileReportingEntity(entity, { deletions: true });
+      if (upserted || removed) {
+        console.log(`[reporting-sync] nuit ${entity.name}: ${upserted} ligne(s) mise(s) à jour, ${removed} retirée(s)`);
+      }
+    } catch (error) {
+      console.error(`[reporting-sync] nuit ${entity.name}:`, String(error?.message || error));
+    }
   }
 }
 
@@ -2908,10 +3106,35 @@ async function listAvailableSageDatabases() {
   }
 }
 
+// Pools des bases de session administrateur (une par base, gardées ouvertes comme le pool principal).
+const scopedSagePools = new Map();
+// reporting : connexion en anglais comme HOUSE_REPORTING (compte SQL), pour que ses requêtes, qui passent des
+// dates 'AAAA-MM-JJ' en texte, soient lues pareil (la connexion Windows à Sage est en français, format jma).
+const buildScopedDbConfig = (database, { reporting = false } = {}) => ({
+  ...dbConfig,
+  connectionString: `${replaceConnectionStringDatabase(DEFAULT_SAGE_CONNECTION_STRING, database)}${reporting ? 'Language=us_english;' : ''}`,
+});
+async function getScopedSagePool(database, { reporting = false } = {}) {
+  const key = `${database.toLowerCase()}|${reporting ? 'reporting' : 'sage'}`;
+  const existing = scopedSagePools.get(key);
+  if (existing) {
+    const p = await existing;
+    if (p?.connected) return p;
+    scopedSagePools.delete(key);
+  }
+  const sqlDriver = await getSqlDriver();
+  const pending = new sqlDriver.ConnectionPool(buildScopedDbConfig(database, { reporting })).connect();
+  scopedSagePools.set(key, pending);
+  pending.catch(() => scopedSagePools.delete(key));
+  return pending;
+}
+
 async function getPool() {
   if (isSageConnectorEnabled()) {
     throw new Error('Local SQL access disabled: using remote Sage connector.');
   }
+  const scopedDb = scopedSageDatabase();
+  if (scopedDb) return getScopedSagePool(scopedDb);
   if (pool?.connected) return pool;
   const sqlDriver = await getSqlDriver();
   // new ConnectionPool(...).connect() (et non le raccourci sqlDriver.connect(...), qui
@@ -2988,9 +3211,29 @@ const readSageFamilyLabel = (row = {}) => {
 };
 let sageFamilyLabelsCache = { at: 0, map: new Map() };
 let sageDepotLabelsCache = { at: 0, map: new Map(), labelColumn: '' };
+// Libellés familles / dépôts d'une base de session administrateur : jamais mélangés avec ceux de la base globale.
+const sageScopedLabelCaches = new Map();
+const scopedLabelCaches = () => {
+  const key = scopedSageDatabase().toLowerCase();
+  if (!sageScopedLabelCaches.has(key)) {
+    sageScopedLabelCaches.set(key, { family: { at: 0, map: new Map() }, depot: { at: 0, map: new Map(), labelColumn: '' } });
+  }
+  return sageScopedLabelCaches.get(key);
+};
+const familyLabelsCache = () => (scopedSageDatabase() ? scopedLabelCaches().family : sageFamilyLabelsCache);
+const setFamilyLabelsCache = (value) => {
+  if (scopedSageDatabase()) scopedLabelCaches().family = value;
+  else sageFamilyLabelsCache = value;
+};
+const depotLabelsCache = () => (scopedSageDatabase() ? scopedLabelCaches().depot : sageDepotLabelsCache);
+const setDepotLabelsCache = (value) => {
+  if (scopedSageDatabase()) scopedLabelCaches().depot = value;
+  else sageDepotLabelsCache = value;
+};
 async function runOptionalLocalQuery(query, params = {}) {
   const sqlDriver = await getSqlDriver();
-  const localPool = new sqlDriver.ConnectionPool(dbConfig);
+  const scopedDb = scopedSageDatabase();
+  const localPool = new sqlDriver.ConnectionPool(scopedDb ? buildScopedDbConfig(scopedDb) : dbConfig);
   await localPool.connect();
   try {
     const req = localPool.request();
@@ -3005,8 +3248,8 @@ async function runOptionalLocalQuery(query, params = {}) {
 }
 async function loadSageFamilyLabelMap() {
   const now = Date.now();
-  if (sageFamilyLabelsCache.map.size > 0 && (now - sageFamilyLabelsCache.at) < SAGE_FAMILY_LABEL_CACHE_TTL_MS) {
-    return sageFamilyLabelsCache.map;
+  if (familyLabelsCache().map.size > 0 && (now - familyLabelsCache().at) < SAGE_FAMILY_LABEL_CACHE_TTL_MS) {
+    return familyLabelsCache().map;
   }
   try {
     const rows = await runOptionalLocalQuery(`
@@ -3023,23 +3266,23 @@ async function loadSageFamilyLabelMap() {
       if (!code || !label) return;
       out.set(code, label);
     });
-    sageFamilyLabelsCache = { at: now, map: out };
+    setFamilyLabelsCache({ at: now, map: out });
     return out;
   } catch {
-    return sageFamilyLabelsCache.map || new Map();
+    return familyLabelsCache().map || new Map();
   }
 }
 async function loadSageDepotLabelMap() {
   const now = Date.now();
-  if (sageDepotLabelsCache.map.size > 0 && (now - sageDepotLabelsCache.at) < SAGE_DEPOT_LABEL_CACHE_TTL_MS) {
-    return sageDepotLabelsCache.map;
+  if (depotLabelsCache().map.size > 0 && (now - depotLabelsCache().at) < SAGE_DEPOT_LABEL_CACHE_TTL_MS) {
+    return depotLabelsCache().map;
   }
-  if (sageDepotLabelsCache.map.size === 0 && sageDepotLabelsCache.at > 0 && (now - sageDepotLabelsCache.at) < SAGE_DEPOT_LABEL_CACHE_TTL_MS) {
-    return sageDepotLabelsCache.map;
+  if (depotLabelsCache().map.size === 0 && depotLabelsCache().at > 0 && (now - depotLabelsCache().at) < SAGE_DEPOT_LABEL_CACHE_TTL_MS) {
+    return depotLabelsCache().map;
   }
   try {
     const tableNameParam = String(TABLE_DEPOTS || '').trim();
-    if (!tableNameParam) return sageDepotLabelsCache.map || new Map();
+    if (!tableNameParam) return depotLabelsCache().map || new Map();
     const tableRefSql = quoteSqlMultipartIdent(tableNameParam);
     const columnsRows = await runOptionalLocalQuery(`
       SELECT c.name AS name
@@ -3052,15 +3295,15 @@ async function loadSageDepotLabelMap() {
     const byLower = new Map(columns.map((name) => [name.toLowerCase(), name]));
     const codeColumn = byLower.get(String(SAGE_DEPOT_CODE_COLUMN || '').trim().toLowerCase()) || '';
     if (!codeColumn) {
-      sageDepotLabelsCache = { at: now, map: new Map(), labelColumn: '' };
-      return sageDepotLabelsCache.map;
+      setDepotLabelsCache({ at: now, map: new Map(), labelColumn: '' });
+      return depotLabelsCache().map;
     }
     const labelColumn = SAGE_DEPOT_LABEL_COLUMN_CANDIDATES
       .map((name) => byLower.get(String(name || '').trim().toLowerCase()) || '')
       .find(Boolean) || '';
     if (!labelColumn) {
-      sageDepotLabelsCache = { at: now, map: new Map(), labelColumn: '' };
-      return sageDepotLabelsCache.map;
+      setDepotLabelsCache({ at: now, map: new Map(), labelColumn: '' });
+      return depotLabelsCache().map;
     }
     const rows = await runOptionalLocalQuery(`
       SELECT
@@ -3077,11 +3320,11 @@ async function loadSageDepotLabelMap() {
       if (!code || !label || code === label) return;
       out.set(code, label);
     });
-    sageDepotLabelsCache = { at: now, map: out, labelColumn };
-    return sageDepotLabelsCache.map;
+    setDepotLabelsCache({ at: now, map: out, labelColumn });
+    return depotLabelsCache().map;
   } catch {
-    sageDepotLabelsCache = { at: now, map: sageDepotLabelsCache.map || new Map(), labelColumn: '' };
-    return sageDepotLabelsCache.map || new Map();
+    setDepotLabelsCache({ at: now, map: depotLabelsCache().map || new Map(), labelColumn: '' });
+    return depotLabelsCache().map || new Map();
   }
 }
 async function enrichSageStockWithDepotLabels(rows = []) {
@@ -3226,7 +3469,9 @@ function withTimeout(promise, timeoutMs, label = 'operation') {
   });
 }
 
-async function cachedFetch({ key, ttlMs = CACHE_TTL_MS, skipCache = false, fetcher }) {
+async function cachedFetch({ key: baseKey, ttlMs = CACHE_TTL_MS, skipCache = false, fetcher }) {
+  const scopedDb = scopedSageDatabase();
+  const key = scopedDb ? `sage-db:${scopedDb.toLowerCase()}|${baseKey}` : baseKey;
   const current = nowMs();
   if (!skipCache) {
     const hit = responseCache.get(key);
@@ -4846,6 +5091,8 @@ offlineDb.exec(`
 `);
 
 function saveOfflinePayload(cacheKey, value) {
+  // Cache hors ligne partagé = données de la base globale : rien n'y entre depuis une base de session.
+  if (scopedSageDatabase()) return;
   try {
     const stmt = offlineDb.prepare(`
       INSERT INTO offline_cache (cache_key, payload_json, updated_at)
@@ -4861,6 +5108,7 @@ function saveOfflinePayload(cacheKey, value) {
 }
 
 function deleteOfflinePayload(cacheKey) {
+  if (scopedSageDatabase()) return;
   try {
     const stmt = offlineDb.prepare('DELETE FROM offline_cache WHERE cache_key = ?');
     stmt.run(cacheKey);
@@ -4870,6 +5118,8 @@ function deleteOfflinePayload(cacheKey) {
 }
 
 function readOfflinePayload(cacheKey, maxAgeMs = OFFLINE_MAX_AGE_MS) {
+  // Pas de repli silencieux sur les données hors ligne de la base globale.
+  if (scopedSageDatabase()) return null;
   try {
     const stmt = offlineDb.prepare('SELECT payload_json, updated_at FROM offline_cache WHERE cache_key = ?');
     const row = stmt.get(cacheKey);
@@ -5039,10 +5289,15 @@ async function uploadPrestaProductImage(productId, file) {
   let response = await tryMultipart();
   let raw = await response.text();
   if (!response.ok) {
+    // The house-store.com WAF answers raw-body uploads with an Apache 403 page,
+    // so the multipart error is the meaningful one when both attempts fail.
+    const multipartStatus = response.status;
+    const multipartRaw = raw;
     response = await tryRaw();
     raw = await response.text();
     if (!response.ok) {
-      throw new Error(`PrestaShop ${response.status}: ${raw.slice(0, 300)}`);
+      const details = extractPrestaErrorExcerpt(multipartRaw, 300);
+      throw new Error(`PrestaShop ${multipartStatus}${details ? `: ${details}` : ''}`);
     }
   }
 
@@ -7306,6 +7561,32 @@ async function resolvePrestaAttributeGroupId(groupName, langIds = [], options = 
   }
 }
 
+// Retrouve le groupe d'attributs PrestaShop qui contient déjà toutes les valeurs données
+// (ex. BEIGE, NOIR dans « Coloris ») quand le groupe demandé ne les a pas. 0 si aucun.
+async function findPrestaAttributeGroupHoldingValues(valueLabels = [], preferredGroupId = 0) {
+  const targets = [...new Set(valueLabels.map(v => normalizeText(v)).filter(Boolean))];
+  if (!targets.length) return 0;
+  const data = await psGet('product_option_values', {
+    output_format: 'JSON',
+    display: '[id,id_attribute_group,name]',
+    limit: '0,10000',
+  });
+  const rows = toArray(data?.prestashop?.product_option_values?.product_option_value || data?.product_option_values || []);
+  const valuesByGroup = new Map();
+  rows.forEach(r => {
+    const gid = Number(r?.id_attribute_group || 0);
+    if (!gid) return;
+    if (!valuesByGroup.has(gid)) valuesByGroup.set(gid, new Set());
+    valuesByGroup.get(gid).add(normalizeText(readLocalizedValue(r?.name)));
+  });
+  const holdsAll = (gid) => targets.every(t => valuesByGroup.get(gid)?.has(t));
+  if (preferredGroupId && holdsAll(Number(preferredGroupId))) return Number(preferredGroupId);
+  for (const gid of valuesByGroup.keys()) {
+    if (holdsAll(gid)) return gid;
+  }
+  return 0;
+}
+
 async function resolvePrestaAttributeValueId(groupId, valueLabel, langIds = [], options = {}) {
   const { createIfMissing = true } = options || {};
   const gid = Number(groupId || 0);
@@ -7535,8 +7816,77 @@ app.get('/api/system/backend/status', (_req, res) => {
     platform: process.platform,
     sageMode: isSageConnectorEnabled() ? 'remote-connector' : 'local-sql',
     sageConnectorUrl: isSageConnectorEnabled() ? SAGE_CONNECTOR_URL : null,
-    sageDatabase: currentDatabase || null,
+    sageDatabase: scopedSageDatabase() || currentDatabase || null,
     sageDevSelectorEnabled: SAGE_DEV_SELECTOR_ENABLED,
+  });
+});
+
+// Base Sage de la session administrateur (consultation) : seul un administrateur la voit et la change.
+const sessionSageDbView = (req) => {
+  const admin = sageAdminUser(req);
+  const defaultDatabase = globalSageDatabase();
+  const active = admin ? (requestedSessionSageDatabase(req) || defaultDatabase) : defaultDatabase;
+  return {
+    ok: true,
+    isAdmin: !!admin,
+    defaultDatabase,
+    activeDatabase: active,
+    scoped: active.toLowerCase() !== defaultDatabase.toLowerCase(),
+    readOnly: active.toLowerCase() !== defaultDatabase.toLowerCase(),
+    databases: admin && !isSageConnectorEnabled() ? [defaultDatabase, ...SAGE_ADMIN_DATABASES] : [],
+  };
+};
+
+app.get('/api/system/sage-db/session', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(sessionSageDbView(req));
+});
+
+app.post('/api/system/sage-db/session', async (req, res) => {
+  const admin = sageAdminUser(req);
+  if (!admin) {
+    return res.status(403).json({ ok: false, message: 'Choix de la base Sage réservé à l’administrateur.' });
+  }
+  if (isSageConnectorEnabled()) {
+    return res.status(409).json({ ok: false, message: 'Choix de base indisponible : Sage passe par le connecteur distant.' });
+  }
+  const defaultDatabase = globalSageDatabase();
+  const requested = String(req.body?.database || '').trim();
+  if (requested.toLowerCase() === defaultDatabase.toLowerCase()) {
+    res.setHeader('Set-Cookie', sageDbCookie(''));
+    console.log(`[sage-db] ${admin.username} revient sur ${defaultDatabase}`);
+    return res.json({
+      ok: true,
+      isAdmin: true,
+      defaultDatabase,
+      activeDatabase: defaultDatabase,
+      scoped: false,
+      readOnly: false,
+      databases: [defaultDatabase, ...SAGE_ADMIN_DATABASES],
+      message: `Base Sage active : ${defaultDatabase}.`,
+    });
+  }
+  const database = resolveAllowedDatabase(requested, SAGE_ADMIN_DATABASES);
+  if (!database) {
+    return res.status(400).json({ ok: false, message: `Base Sage non proposée : ${requested || '(vide)'}.` });
+  }
+  try {
+    // Vérifie la connexion (lecture seule) avant de poser le cookie : pas de bascule vers une base injoignable.
+    await runInSageDbScope(database, () => runOptionalLocalQuery('SELECT DB_NAME() AS dbName'));
+  } catch (error) {
+    return res.status(502).json({ ok: false, message: `Connexion à ${database} impossible : ${error?.message || error}` });
+  }
+  res.setHeader('Set-Cookie', sageDbCookie(database));
+  console.log(`[sage-db] ${admin.username} consulte ${database}`);
+  return res.json({
+    ok: true,
+    isAdmin: true,
+    defaultDatabase,
+    activeDatabase: database,
+    scoped: true,
+    readOnly: true,
+    databases: [defaultDatabase, ...SAGE_ADMIN_DATABASES],
+    message: `Base Sage active : ${database} (consultation).`,
   });
 });
 
@@ -11992,9 +12342,18 @@ app.get(['/campagne', '/campagne/', '/campagnes', '/campagnes/'], (_req, res) =>
   res.sendFile(path.join(CAMPAIGNS_PAGE_DIR, 'index.html'));
 });
 app.use('/campagnes', express.static(CAMPAIGNS_PAGE_DIR, { index: false, maxAge: 0 }));
+// Messagerie interne (page /chat et bulle /chat/widget.js incluse dans Campagnes et House Insight).
+app.use('/chat', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'chat'), { maxAge: 0 }));
+// Studio Canva : volet produits (le volet Canva est ouvert à côté par House Insight).
+app.use('/studio', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'studio'), { maxAge: 0 }));
 // Icônes servies en local (pas de dépendance à un CDN sur le réseau du magasin).
 app.use('/campagnes/vendor/fontawesome', express.static(
   path.join(__dirname, '..', 'node_modules', '@fortawesome', 'fontawesome-free'),
+  { index: false, maxAge: '7d' }
+));
+// Codes-barres des étiquettes magasin (onglet Étiquettes & PLV).
+app.use('/campagnes/vendor/jsbarcode', express.static(
+  path.join(__dirname, '..', 'node_modules', 'jsbarcode', 'dist'),
   { index: false, maxAge: '7d' }
 ));
 
@@ -12121,6 +12480,8 @@ app.get('/api/sage/payments-daily', async (req, res) => {
   }
 });
 
+// Sage enregistre « sans date » au 01/01/1753 : une promo sans date de début/fin est permanente, pas terminée.
+const promoSqlDate = (column) => `CASE WHEN TRY_CONVERT(datetime, ${column}) < '1900-01-01' THEN NULL ELSE TRY_CONVERT(datetime, ${column}) END`;
 app.get('/api/sage/promotions', async (req, res) => {
   try {
     const limit = Math.max(1, Math.min(Number(req.query.limit || 200), 2000));
@@ -12135,12 +12496,12 @@ app.get('/api/sage/promotions', async (req, res) => {
         const activeWhere = activeOnly
           ? `
             AND (
-              TRY_CONVERT(datetime, TF_Debut) IS NULL
-              OR TRY_CONVERT(datetime, TF_Debut) <= GETDATE()
+              ${promoSqlDate('TF_Debut')} IS NULL
+              OR ${promoSqlDate('TF_Debut')} <= GETDATE()
             )
             AND (
-              TRY_CONVERT(datetime, TF_Fin) IS NULL
-              OR TRY_CONVERT(datetime, TF_Fin) >= GETDATE()
+              ${promoSqlDate('TF_Fin')} IS NULL
+              OR ${promoSqlDate('TF_Fin')} >= GETDATE()
             )
           `
           : '';
@@ -12148,8 +12509,8 @@ app.get('/api/sage/promotions', async (req, res) => {
           SELECT TOP (${limit})
             TF_No AS promoId,
             MAX(LTRIM(RTRIM(CAST(TF_Intitule AS NVARCHAR(255))))) AS intitule,
-            MIN(TRY_CONVERT(datetime, TF_Debut)) AS dateDebut,
-            MAX(TRY_CONVERT(datetime, TF_Fin)) AS dateFin,
+            MIN(${promoSqlDate('TF_Debut')}) AS dateDebut,
+            MAX(${promoSqlDate('TF_Fin')}) AS dateFin,
             MAX(TRY_CONVERT(float, TF_Remise01REM_Valeur)) AS remise,
             COUNT(DISTINCT NULLIF(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64)))), '')) AS articles,
             MAX(TRY_CONVERT(datetime, SnapshotDate)) AS snapshotDate
@@ -12158,9 +12519,9 @@ app.get('/api/sage/promotions', async (req, res) => {
             ${activeWhere}
           GROUP BY TF_No
           ORDER BY
-            CASE WHEN MAX(TRY_CONVERT(datetime, TF_Fin)) IS NULL THEN 1 ELSE 0 END,
-            MAX(TRY_CONVERT(datetime, TF_Fin)) DESC,
-            MIN(TRY_CONVERT(datetime, TF_Debut)) DESC
+            CASE WHEN MAX(${promoSqlDate('TF_Fin')}) IS NULL THEN 1 ELSE 0 END,
+            MAX(${promoSqlDate('TF_Fin')}) DESC,
+            MIN(${promoSqlDate('TF_Debut')}) DESC
         `;
         let primaryRows = [];
         try {
@@ -12172,12 +12533,12 @@ app.get('/api/sage/promotions', async (req, res) => {
         const fallbackActiveWhere = activeOnly
           ? `
             AND (
-              TRY_CONVERT(datetime, TF_Debut) IS NULL
-              OR TRY_CONVERT(datetime, TF_Debut) <= GETDATE()
+              ${promoSqlDate('TF_Debut')} IS NULL
+              OR ${promoSqlDate('TF_Debut')} <= GETDATE()
             )
             AND (
-              TRY_CONVERT(datetime, TF_Fin) IS NULL
-              OR TRY_CONVERT(datetime, TF_Fin) >= GETDATE()
+              ${promoSqlDate('TF_Fin')} IS NULL
+              OR ${promoSqlDate('TF_Fin')} >= GETDATE()
             )
           `
           : '';
@@ -12187,15 +12548,15 @@ app.get('/api/sage/promotions', async (req, res) => {
           SELECT TOP (${limit})
             TF_No AS promoId,
             LTRIM(RTRIM(CAST(TF_Intitule AS NVARCHAR(255)))) AS intitule,
-            TRY_CONVERT(datetime, TF_Debut) AS dateDebut,
-            TRY_CONVERT(datetime, TF_Fin) AS dateFin,
+            ${promoSqlDate('TF_Debut')} AS dateDebut,
+            ${promoSqlDate('TF_Fin')} AS dateFin,
             TRY_CONVERT(float, TF_Remise01REM_Valeur) AS remise,
-            0 AS articles,
+            (SELECT COUNT(DISTINCT s.TS_Ref) FROM F_TARIFSELECT s WHERE s.TF_No = F_TARIF.TF_No) AS articles,
             TRY_CONVERT(datetime, cbModification) AS snapshotDate
           FROM F_TARIF
           WHERE ISNULL(LTRIM(RTRIM(CAST(TF_Intitule AS NVARCHAR(255)))), '') <> ''
             ${fallbackActiveWhere}
-          ORDER BY TRY_CONVERT(datetime, TF_Fin) DESC, TRY_CONVERT(datetime, TF_Debut) DESC
+          ORDER BY ${promoSqlDate('TF_Fin')} DESC, ${promoSqlDate('TF_Debut')} DESC
         `);
         } catch {
           fallbackRows = [];
@@ -12453,6 +12814,31 @@ const fetchActivePromotionConflictsByRefsTx = async (tx, refs = [], windowStartS
   });
   return [...byRef.values()];
 };
+// Références déjà en promotion Sage sur une période (catalogue campagnes : « Tout cocher » les exclut).
+// Date Sage vide (< 1900) = promotion sans borne, comme dans /api/sage/promotions.
+app.get('/api/sage/promotions/refs-in-window', async (req, res) => {
+  try {
+    const ymd = /^\d{4}-\d{2}-\d{2}$/;
+    const from = String(req.query.from || '');
+    const to = String(req.query.to || '');
+    if (!ymd.test(from) || !ymd.test(to)) return res.status(400).json({ ok: false, error: 'Paramètres from/to (AAAA-MM-JJ) requis.' });
+    const rows = await runReportingQuery(`
+      SELECT
+        UPPER(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64))))) AS ref,
+        MAX(TRY_CONVERT(int, t.TF_No)) AS promoId,
+        MAX(LTRIM(RTRIM(CAST(t.TF_Intitule AS NVARCHAR(255))))) AS intitule
+      FROM F_TARIFSELECT s
+      INNER JOIN F_TARIF t ON TRY_CONVERT(int, t.TF_No) = TRY_CONVERT(int, s.TF_No)
+      WHERE ISNULL(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64)))), '') <> ''
+        AND (${promoSqlDate('t.TF_Debut')} IS NULL OR ${promoSqlDate('t.TF_Debut')} <= CONVERT(datetime, '${to} 23:59:59', 120))
+        AND (${promoSqlDate('t.TF_Fin')} IS NULL OR ${promoSqlDate('t.TF_Fin')} >= CONVERT(datetime, '${from} 00:00:00', 120))
+      GROUP BY UPPER(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64)))))
+    `);
+    res.json({ ok: true, from, to, rows: (rows || []).map((r) => ({ ref: r.ref, promoId: Number(r.promoId) || null, intitule: r.intitule || '' })) });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: String(error?.message || error) });
+  }
+});
 const fetchPromotionOverlapsByRefsWindow = async (refs = [], windowStartSql = '', windowEndSql = '') => {
   const src = Array.isArray(refs) ? refs : [];
   if (!src.length || !windowStartSql || !windowEndSql) return [];
@@ -14476,6 +14862,144 @@ app.post('/api/sage/sales-doc-lines', async (req, res) => {
   }
 });
 
+// Documents Sage (ventes ou achats) contenant un article — alimente le panneau "fiche produit"
+// accessible depuis n'importe quel écran. Lu sur HOUSE_REPORTING comme les autres rapports.
+const SAGE_SALES_DOC_TYPE_LABELS = {
+  0: 'Devis',
+  1: 'Bon de commande',
+  2: 'Préparation livraison',
+  3: 'Bon de livraison',
+  4: 'Bon de retour',
+  5: "Bon d'avoir",
+  6: 'Ticket / facture en cours',
+  7: 'Facture',
+};
+app.get('/api/sage/product-documents', async (req, res) => {
+  try {
+    const refs = [...new Set(String(req.query.refs || req.query.ref || '')
+      .split(/[,;\s]+/)
+      .map(r => r.trim().toUpperCase())
+      .filter(Boolean))].slice(0, 60);
+    const kind = String(req.query.kind || 'sales').trim().toLowerCase() === 'purchases' ? 'purchases' : 'sales';
+    const months = Math.min(Math.max(1, Number(req.query.months || 24)), 120);
+    const limit = Math.min(Math.max(20, Number(req.query.limit || 600)), 3000);
+    if (!refs.length) return res.status(400).json({ ok: false, source: 'sage', message: 'Paramètre ref requis.' });
+    const skipCache = req.query.nocache === '1';
+    const cacheKey = makeCacheKey('sage/product-documents', `${kind}|${months}|${limit}|${toStableKey(refs)}`);
+    const payload = await cachedFetch({
+      key: cacheKey,
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache,
+      fetcher: async () => {
+        const fromDateObj = new Date();
+        fromDateObj.setMonth(fromDateObj.getMonth() - months);
+        const params = { fromDate: toIsoDateOnly(fromDateObj) || '1900-01-01' };
+        const placeholders = refs.map((ref, i) => {
+          params[`r${i}`] = ref;
+          return `@r${i}`;
+        });
+        const domainSql = kind === 'purchases'
+          ? 'l.DO_Domaine = 1'
+          : '(l.DO_Domaine = 0 OR (l.DO_Domaine = 3 AND l.DO_Type = 30))';
+        const rows = await runReportingQuery(`
+          SELECT TOP (${limit})
+            UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))) AS piece,
+            TRY_CONVERT(int, l.DO_Domaine) AS domain,
+            TRY_CONVERT(int, l.DO_Type) AS docType,
+            TRY_CONVERT(datetime, l.DO_Date) AS docDate,
+            NULLIF(LTRIM(RTRIM(CAST(l.DO_Ref AS NVARCHAR(255)))), '') AS docRef,
+            UPPER(LTRIM(RTRIM(CAST(l.CT_Num AS NVARCHAR(64))))) AS partyCode,
+            NULLIF(LTRIM(RTRIM(CAST(ct.CT_Intitule AS NVARCHAR(255)))), '') AS partyName,
+            UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) AS ref,
+            NULLIF(LTRIM(RTRIM(CAST(l.DL_Design AS NVARCHAR(255)))), '') AS designation,
+            TRY_CONVERT(float, l.DL_Qte) AS qty,
+            TRY_CONVERT(float, l.DL_PrixUnitaire) AS unitPriceHt,
+            TRY_CONVERT(float, l.DL_MontantHT) AS amountHt,
+            TRY_CONVERT(float, l.DL_MontantTTC) AS amountTtc${kind === 'purchases' ? `,
+            COALESCE(
+              NULLIF(LTRIM(RTRIM(CAST(l.AF_RefFourniss AS NVARCHAR(64)))), ''),
+              NULLIF(LTRIM(RTRIM(CAST(af.AF_RefFourniss AS NVARCHAR(64)))), '')
+            ) AS supplierRef` : ''}
+          FROM ${TABLE_SALES_LINES} l
+          LEFT JOIN ${TABLE_SUPPLIERS} ct ON ct.CT_Num = l.CT_Num
+          ${kind === 'purchases' ? `LEFT JOIN ${TABLE_ART_SUPPLIERS} af ON af.AR_Ref = l.AR_Ref AND af.CT_Num = l.CT_Num` : ''}
+          WHERE l.AR_Ref IN (${placeholders.join(',')})
+            AND ${domainSql}
+            AND l.DO_Date >= TRY_CONVERT(date, @fromDate, 23)
+            AND ISNULL(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64)))), '') <> ''
+          ORDER BY l.DO_Date DESC, l.DL_No DESC
+        `, params);
+        const toNum = (value) => {
+          const n = Number(value || 0);
+          return Number.isFinite(n) ? n : 0;
+        };
+        const lines = (rows || []).map((row) => {
+          const docType = toDocTypeInt(row?.docType);
+          const domain = toDocTypeInt(row?.domain);
+          const typeLabel = kind === 'purchases'
+            ? resolvePurchaseWorkflowTypeMeta(docType).label
+            : (domain === 3 ? 'Ticket caisse' : (SAGE_SALES_DOC_TYPE_LABELS[docType] || `Type ${docType}`));
+          return {
+            piece: kind === 'purchases' ? normalizePurchasePieceDisplay(row?.piece, docType) : String(row?.piece || ''),
+            docType,
+            typeLabel,
+            docDate: toIsoDateOnly(row?.docDate || null),
+            docRef: row?.docRef || '',
+            partyCode: row?.partyCode || '',
+            partyName: row?.partyName || row?.partyCode || '',
+            ref: row?.ref || '',
+            designation: row?.designation || '',
+            qty: toNum(row?.qty),
+            unitPriceHt: toNum(row?.unitPriceHt),
+            amountHt: toNum(row?.amountHt),
+            amountTtc: toNum(row?.amountTtc),
+            supplierRef: row?.supplierRef || '',
+          };
+        });
+        const partiesMap = new Map();
+        lines.forEach((line) => {
+          const key = line.partyCode || line.partyName || '—';
+          const cur = partiesMap.get(key) || {
+            code: line.partyCode,
+            name: line.partyName,
+            docs: new Set(),
+            qty: 0,
+            amountHt: 0,
+            lastDate: '',
+            lastUnitPriceHt: 0,
+            supplierRefs: new Set(),
+          };
+          cur.docs.add(line.piece);
+          cur.qty += line.qty;
+          cur.amountHt += line.amountHt;
+          if (line.supplierRef) cur.supplierRefs.add(line.supplierRef);
+          if (!cur.lastDate || line.docDate > cur.lastDate) {
+            cur.lastDate = line.docDate;
+            if (line.unitPriceHt) cur.lastUnitPriceHt = line.unitPriceHt;
+          }
+          partiesMap.set(key, cur);
+        });
+        const parties = [...partiesMap.values()]
+          .map(p => ({ ...p, docs: p.docs.size, supplierRefs: [...p.supplierRefs] }))
+          .sort((a, b) => b.amountHt - a.amountHt);
+        return {
+          kind,
+          refs,
+          months,
+          truncated: lines.length >= limit,
+          count: lines.length,
+          docs: new Set(lines.map(l => l.piece)).size,
+          lines,
+          parties,
+        };
+      },
+    });
+    return res.json({ ok: true, source: 'sage', ...payload });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
 app.get('/api/prestashop/health', async (_req, res) => {
   try {
     const data = await psGet('');
@@ -15425,7 +15949,9 @@ app.post('/api/prestashop/sync-product', async (req, res) => {
     const shopId = PS_SHOP_ID ? String(PS_SHOP_ID).trim() : '';
     const publish = product?.publish !== undefined ? !!product.publish : true;
     const publishActive = publish ? '1' : '0';
-    const publishVisibility = publish ? 'both' : 'none';
+    // Non publié = seulement désactivé : visibilité/commande/prix restent normaux, sinon activer
+    // la fiche dans le back-office PrestaShop la laisse invisible sur le site (visibility = none).
+    const publishVisibility = 'both';
 
     let resolvedFeaturePairs = [];
     if (features.length > 0) {
@@ -15478,6 +16004,21 @@ app.post('/api/prestashop/sync-product', async (req, res) => {
           continue;
         }
         variantGroupIdByKey.set(key, Number(gid));
+      }
+      // Le groupe choisi par défaut (ex. « Declinaison ») peut ne pas contenir les valeurs alors
+      // qu'un autre groupe les a toutes (BEIGE, NOIR dans « Coloris ») : on bascule sur celui-là.
+      if (strictAttributes) {
+        for (const [key, gid] of [...variantGroupIdByKey.entries()]) {
+          const valueLabels = variants
+            .flatMap(v => (Array.isArray(v.attributes) ? v.attributes : []))
+            .filter(a => normalizeText(String(a?.group || '').trim()) === key)
+            .map(a => String(a?.value || '').trim());
+          try {
+            const holder = await findPrestaAttributeGroupHoldingValues(valueLabels, gid);
+            const usedElsewhere = [...variantGroupIdByKey.entries()].some(([k, id]) => k !== key && id === holder);
+            if (holder && holder !== gid && !usedElsewhere) variantGroupIdByKey.set(key, holder);
+          } catch {}
+        }
       }
       if (strictAttributes && missingGroups.length > 0) {
         return res.status(400).json({
@@ -15582,8 +16123,8 @@ app.post('/api/prestashop/sync-product', async (req, res) => {
         state: xmlText('1'),
         product_type: xmlText(hasVariants ? 'combinations' : 'standard'),
         active: xmlText(publishActive),
-        available_for_order: xmlText(publish ? '1' : '0'),
-        show_price: xmlText(publish ? '1' : '0'),
+        available_for_order: xmlText('1'),
+        show_price: xmlText('1'),
         visibility: xmlText(publishVisibility),
         minimal_quantity: xmlText('1'),
         associations: {
@@ -16320,9 +16861,10 @@ app.post('/api/prestashop/update-publication', async (req, res) => {
 
     prod.id = xmlText(String(productId));
     prod.active = xmlText(publish ? '1' : '0');
-    prod.available_for_order = xmlText(publish ? '1' : '0');
-    prod.show_price = xmlText(publish ? '1' : '0');
-    prod.visibility = xmlText(publish ? 'both' : 'none');
+    // Dépublier = désactiver uniquement, pour qu'une réactivation dans le back-office suffise.
+    prod.available_for_order = xmlText('1');
+    prod.show_price = xmlText('1');
+    prod.visibility = xmlText('both');
     if (shopId) prod.id_shop_default = xmlText(shopId);
 
     const xmlBody = buildPrestaXml(xmlObj);

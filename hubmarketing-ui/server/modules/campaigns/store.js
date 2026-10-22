@@ -9,7 +9,7 @@ import process from 'node:process';
 
 export const CAMPAIGN_STATUSES = ['draft', 'validated', 'published', 'done'];
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_ITEMS = 500;
+const MAX_ITEMS = 5000;
 
 // Retire les caractères de contrôle (retours ligne compris) des champs texte.
 // eslint-disable-next-line no-control-regex

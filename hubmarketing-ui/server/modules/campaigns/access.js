@@ -50,15 +50,42 @@ export const PERMISSIONS = [
   { key: 'creation.ai', label: 'Étape 4 · création IA' },
   { key: 'publish', label: 'Étape 5 · diffusion et reporting' },
   { key: 'outlook.sync', label: 'Lancer la synchronisation Outlook' },
+  { key: 'labels.print', label: 'Magasin · étiquettes promo et PLV' },
   { key: 'admin', label: 'Administration (droits, tableau de bord)' },
 ];
 const PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
 
 export const DEFAULT_ROLES = {
   admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
-  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync'] },
+  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync', 'labels.print'] },
+  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print'] },
   lecture: { label: 'Lecture seule', permissions: ['view'] },
 };
+
+// Équipe de vente : campagnes aux remises validées uniquement, en consultation,
+// sans coût d'achat ni marge (retirés par le serveur, pas seulement masqués à l'écran).
+// Défini par les droits et non par le nom du rôle : tout rôle qui a les étiquettes sans aucun droit de
+// préparation (période, produits, remises, administration) est traité ainsi, y compris un rôle créé à la main.
+export const STORE_ROLE = 'vendeur';
+export const PREPARATION_PERMISSIONS = ['planning.edit', 'products.edit', 'discounts.edit', 'admin'];
+export const isStoreRole = (who) => !!who?.permissions?.has?.('labels.print')
+  && !PREPARATION_PERMISSIONS.some((p) => who.permissions.has(p));
+const HIDDEN_FROM_STORE = ['costHt', 'marginPct', 'discountedMarginPct'];
+export const storeVisible = (campaign) => campaign?.status !== 'draft';
+export function stripMargins(campaign) {
+  if (!campaign) return campaign;
+  const rest = { ...campaign };
+  delete rest.strategy; // budget marketing : hors périmètre magasin
+  return {
+    ...rest,
+    items: (campaign.items || []).map((i) => {
+      if (!i.snapshot) return i;
+      const snapshot = { ...i.snapshot };
+      HIDDEN_FROM_STORE.forEach((k) => delete snapshot[k]);
+      return { ...i, snapshot };
+    }),
+  };
+}
 
 const ACTIVITY_MAX = 2000;
 const str = (v, max = 80) => String(v ?? '').trim().slice(0, max);
@@ -76,9 +103,10 @@ export function sanitizeAccess(raw) {
       permissions: [...new Set((Array.isArray(r?.permissions) ? r.permissions : []).filter((p) => PERMISSION_KEYS.includes(p)))],
     };
   }
-  // Le rôle admin garde toujours toutes les permissions ; le rôle lecture existe toujours.
+  // Le rôle admin garde toujours toutes les permissions ; les rôles lecture et équipe de vente existent toujours.
   roles.admin = { label: roles.admin?.label || DEFAULT_ROLES.admin.label, permissions: [...PERMISSION_KEYS] };
   if (!roles.lecture) roles.lecture = { ...DEFAULT_ROLES.lecture };
+  if (!roles[STORE_ROLE]) roles[STORE_ROLE] = { ...DEFAULT_ROLES[STORE_ROLE] };
   const seen = new Set();
   const users = [];
   for (const u of Array.isArray(raw?.users) ? raw.users : []) {
@@ -89,6 +117,8 @@ export function sanitizeAccess(raw) {
     const auth = u?.auth === 'local' ? 'local' : 'windows';
     const user = { username, displayName: str(u?.displayName, 80), role, active: u?.active !== false, auth };
     if (auth === 'local' && typeof u?.passwordHash === 'string' && u.passwordHash.startsWith('scrypt$')) user.passwordHash = u.passwordHash;
+    // Menus de l'interface principale visibles pour ce compte (absent = menus par défaut du rôle, côté interface).
+    if (Array.isArray(u?.menus)) user.menus = [...new Set(u.menus.map((m) => str(m, 40).toLowerCase()).filter((m) => /^[a-z0-9_-]+$/.test(m)))].slice(0, 60);
     users.push(user);
   }
   return { roles, users };
@@ -103,7 +133,7 @@ export function resolveAccess(access, username, { serverLocal = false, envAdmins
   const user = (access.users || []).find((u) => u.username === name && u.active);
   const role = user && access.roles[user.role];
   if (!role) return null;
-  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, permissions: new Set(role.permissions) };
+  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, permissions: new Set(role.permissions) };
 }
 
 // Contrôle d'une modification des produits/remises selon les droits.
@@ -144,9 +174,16 @@ export function createAccessStore({ dataDir }) {
       return { ...sanitizeAccess(raw || { roles: DEFAULT_ROLES, users: [] }), updatedAt: raw?.updatedAt || null, updatedBy: raw?.updatedBy || '' };
     },
     // Les mots de passe ne transitent jamais par cette sauvegarde : on reprend les hachages existants.
+    // Les menus sont repris aussi quand l'écran qui enregistre ne les gère pas (page Campagnes).
     save(raw, by) {
-      const existing = new Map((this.get().users || []).map((u) => [u.username, u.passwordHash]));
-      const incoming = { ...raw, users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => ({ ...u, passwordHash: existing.get(normalizeUser(u?.username)) })) };
+      const existing = new Map((this.get().users || []).map((u) => [u.username, u]));
+      const incoming = {
+        ...raw,
+        users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => {
+          const prev = existing.get(normalizeUser(u?.username));
+          return { ...u, passwordHash: prev?.passwordHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus };
+        }),
+      };
       const clean = { ...sanitizeAccess(incoming), updatedAt: new Date().toISOString(), updatedBy: by };
       writeJson(accessFile, clean);
       return clean;
@@ -155,8 +192,9 @@ export function createAccessStore({ dataDir }) {
       const current = this.get();
       const user = current.users.find((u) => u.username === normalizeUser(username));
       if (!user) return { error: 'Utilisateur introuvable : enregistrez d’abord les droits.' };
-      if (user.auth !== 'local') return { error: 'Ce compte se connecte avec Windows : choisissez « Compte House Insight » d’abord.' };
       if (String(password || '').length < PASSWORD_MIN_LENGTH) return { error: `Le mot de passe doit contenir au moins ${PASSWORD_MIN_LENGTH} caractères.` };
+      // Connexion Windows retirée : définir un mot de passe fait du compte un compte House Insight.
+      user.auth = 'local';
       user.passwordHash = hashPassword(password);
       writeJson(accessFile, { ...current, updatedAt: new Date().toISOString(), updatedBy: by });
       return { ok: true };

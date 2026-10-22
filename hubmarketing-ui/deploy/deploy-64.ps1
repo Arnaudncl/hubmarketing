@@ -29,6 +29,10 @@ if (-not $SkipBuild) {
 }
 if (-not (Test-Path $installer)) { throw "Installeur introuvable : $installer" }
 
+# Le serveur peut servir l'interface depuis <partage>\web (WEB_DIST_DIR, deploiement rapide) :
+# on y copie le dist/ de cette version pour qu'il ne reste pas sur une interface plus ancienne.
+& (Join-Path $PSScriptRoot 'sync-web-64.ps1') -ShareRoot $ShareRoot -Version $version
+
 $incoming = Join-Path $ShareRoot 'incoming'
 $statusPath = Join-Path $ShareRoot 'status.json'
 if (-not (Test-Path $incoming)) {

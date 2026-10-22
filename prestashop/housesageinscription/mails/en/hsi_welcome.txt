@@ -1,0 +1,11 @@
+Welcome {firstname}!
+
+Thank you for signing up in store. Your {shop_name} online account has been created with {email}.
+
+To sign in and order online, choose your password:
+{url}
+
+This link expires after a while. After that, use "Forgot your password?" on the sign-in page.
+If you sign in with Google, there is nothing to do.
+
+{shop_name} - {shop_url}

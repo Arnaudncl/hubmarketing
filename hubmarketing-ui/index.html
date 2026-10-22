@@ -11,6 +11,6 @@
     <script type="module" src="/src/main.jsx"></script>
     <!-- Bulle de messagerie interne, servie par l'API à la racine (/chat/widget.js). Chargée par script :
          Vite réécrirait un src en "./chat/…", introuvable depuis /app/. -->
-    <script>(function () { var s = document.createElement('script'); s.src = '/chat/widget.js'; document.body.appendChild(s); })();</script>
+    <script>(function () { if (/[?&]standalone=bulle\b/.test(location.search)) return; var s = document.createElement('script'); s.src = '/chat/widget.js'; document.body.appendChild(s); })();</script>
   </body>
 </html>

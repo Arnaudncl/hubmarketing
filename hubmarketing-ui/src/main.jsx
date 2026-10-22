@@ -4,6 +4,7 @@ import './index.css'
 import '@fortawesome/fontawesome-free/css/all.min.css'
 import './styles/dashboard-visual-overrides.css'
 import App from './App.jsx'
+import BulleMascot from './components/BulleMascot.jsx'
 
 const UI_VERSION_KEY = 'hm.uiVersion'
 const getStandaloneModule = () => {
@@ -56,9 +57,22 @@ function VersionSwitchButton() {
 
 const root = createRoot(document.getElementById('root'))
 
-root.render(
-  <StrictMode>
-    <App />
-    <VersionSwitchButton />
-  </StrictMode>,
-)
+if (getStandaloneModule() === 'bulle') {
+  // Fenêtre "Bulle sur le bureau" (coquille Electron) : seulement la mascotte, sur fond transparent.
+  const style = document.createElement('style')
+  style.textContent = 'html, body, #root { background: transparent !important; overflow: hidden !important; margin: 0; }'
+  document.head.appendChild(style)
+  const apiBase = window.location.protocol === 'file:' ? 'http://127.0.0.1:4000/api' : '/api'
+  root.render(
+    <StrictMode>
+      <BulleMascot apiBase={apiBase} desktop />
+    </StrictMode>,
+  )
+} else {
+  root.render(
+    <StrictMode>
+      <App />
+      <VersionSwitchButton />
+    </StrictMode>,
+  )
+}

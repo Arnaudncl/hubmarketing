@@ -12,7 +12,7 @@ import { campaignToEvent, eventToCampaignFields, decideSync } from './outlook-sy
 import { buildPromotionIntitule, buildPromotionPlan, mergePromotionResults } from './promotions.js';
 import {
   DEFAULT_ROLES, sanitizeAccess, resolveAccess, checkItemsChange, normalizeUser,
-  hashPassword, verifyPassword, signSession, verifySession, publicAccess, createAccessStore,
+  hashPassword, verifyPassword, signSession, verifySession, publicAccess, createAccessStore, isStoreRole,
 } from './access.js';
 import { sanitizeStrategy } from './strategy.js';
 import { allocate, defaultPhases, strategyTotals, buildStrategyPrompt, parseAiStrategy, channelKeyOf } from '../../../public/campagnes/strategy.js';
@@ -38,6 +38,23 @@ test('comptes House Insight : mot de passe haché, jamais renvoyé, conservé à
     // Repasser en compte Windows efface le mot de passe local.
     store.save({ roles: DEFAULT_ROLES, users: [{ username: 'mimsy.l', role: 'gerant', auth: 'windows' }] }, 'test');
     assert.equal(store.get().users[0].passwordHash, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('profils : menus par compte conservés, mot de passe = compte House Insight', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'access-'));
+  try {
+    const store = createAccessStore({ dataDir: dir });
+    store.save({ roles: DEFAULT_ROLES, users: [{ username: 'g.menus', role: 'gerant', auth: 'windows', menus: ['home', 'Sales', 'bad id!'] }] }, 'test');
+    assert.deepEqual(store.get().users[0].menus, ['home', 'sales']);
+    // Enregistrement depuis la page Campagnes (sans menus) : les menus restent.
+    store.save({ roles: DEFAULT_ROLES, users: [{ username: 'g.menus', role: 'gerant', auth: 'windows' }] }, 'test');
+    assert.deepEqual(store.get().users[0].menus, ['home', 'sales']);
+    assert.ok(store.setPassword('g.menus', 'MotDePasse8').ok);
+    assert.equal(store.get().users[0].auth, 'local');
+    assert.deepEqual(resolveAccess(store.get(), 'g.menus').menus, ['home', 'sales']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -556,6 +573,315 @@ test('Studio Canva : lignes produits (prix enregistré ou prix Sage actuel) et a
     const created = await (await fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ name: 'Test', startDate: '2026-11-01', endDate: '2026-11-30' }) })).json();
     assert.equal((await fetch(`${base}/${created.campaign.id}/studio`, { headers: { Cookie: cookie } })).status, 403);
     assert.equal((await fetch(`${base}/${created.campaign.id}/studio/image/A1`, { headers: { Cookie: cookie } })).status, 403);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('équipe de vente : campagnes validées seulement, sans coût ni marge, étiquettes sans modification', async () => {
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vendeur-api-'));
+  const access = createAccessStore({ dataDir: dir });
+  access.save({ roles: DEFAULT_ROLES, users: [{ username: 'vendeur.a', role: 'vendeur', auth: 'local' }] }, 'test');
+  const pwd = `Vente-${Math.random().toString(36).slice(2)}-Pwd`;
+  access.setPassword('vendeur.a', pwd, 'test');
+  const campaigns = createCampaignStore({ dataDir: dir });
+  const snapshot = { priceTtc: 100000, discountedTtc: 70000, costHt: 40000, marginPct: 55, discountedMarginPct: 35, stock: 4, sales3m: 2, rotation: 0.5 };
+  const validated = campaigns.create({ name: 'Soldes', startDate: '2026-11-01', endDate: '2026-11-30', status: 'validated', notes: '', items: [{ ref: 'A1', name: 'Canapé', remisePct: 30, snapshot }] }, 'test');
+  campaigns.patchInternal(validated.id, { strategy: { budget: 500000 } });
+  const draft = campaigns.create({ name: 'Brouillon', startDate: '2026-12-01', endDate: '2026-12-31', status: 'draft', notes: '', items: [{ ref: 'B2', name: 'Lampe', remisePct: 10, snapshot }] }, 'test');
+  const app = express();
+  const router = createCampaignsRouter({
+    dataDir: dir, isServerLocal: () => false, resolveSession: () => null,
+    runReportingQuery: async () => [], isReportingEnabled: () => false,
+    salesLinesTable: 'x', salesDateColumn: 'x', salesFilterSql: '1=1', createPromotionsBatch: async () => ({ status: 200, json: {} }),
+    internalApiBase: 'http://127.0.0.1:9', // fiche Sage indisponible : prix enregistrés à la validation
+  });
+  app.use('/api/campaigns', router);
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  try {
+    const login = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'vendeur.a', password: pwd }) });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const call = (p, opts = {}) => fetch(base + p, { ...opts, headers: { 'Content-Type': 'application/json', Cookie: cookie } });
+    const me = await (await call('/me')).json();
+    assert.equal(me.role, 'vendeur');
+    assert.deepEqual(me.permissions.sort(), ['labels.print', 'view']);
+    const listText = await (await call('/')).text();
+    const list = JSON.parse(listText).campaigns;
+    assert.deepEqual(list.map((c) => c.name), ['Soldes']);
+    assert.equal(list[0].items[0].remisePct, 30); // les remises restent visibles
+    assert.equal(list[0].items[0].snapshot.discountedTtc, 70000);
+    for (const hidden of ['costHt', 'marginPct', 'discountedMarginPct', 'strategy']) assert.ok(!listText.includes(hidden), hidden);
+    assert.ok(!(await (await call(`/${validated.id}`)).text()).includes('costHt'));
+    assert.equal((await call(`/${draft.id}`)).status, 404);
+    assert.equal((await call(`/${draft.id}/labels`)).status, 404);
+    assert.equal((await call(`/${validated.id}`, { method: 'PUT', body: JSON.stringify({ status: 'done' }) })).status, 403);
+    assert.equal((await call(`/${validated.id}/items/add`, { method: 'POST', body: JSON.stringify({ items: [{ ref: 'Z' }] }) })).status, 403);
+    assert.equal((await call('/admin/access')).status, 403);
+    const labelsRes = await call(`/${validated.id}/labels`);
+    const labelsText = await labelsRes.text();
+    assert.equal(labelsRes.status, 200);
+    assert.ok(!labelsText.includes('costHt') && !labelsText.includes('arginPct'));
+    const { labels } = JSON.parse(labelsText);
+    assert.deepEqual(labels.map((l) => [l.ref, l.priceTtc, l.remisePct, l.discountedTtc]), [['A1', 100000, 30, 70000]]);
+    assert.equal((await call(`/${validated.id}/labels/printed`, { method: 'POST', body: JSON.stringify({ format: 'gondole', count: 3 }) })).status, 200);
+    assert.ok(access.activity(5).some((a) => a.action === 'Étiquettes préparées' && a.detail === '3 gondole 8×4 cm'));
+    // Contrôle global de l'API : pas de lecture des données Sage brutes (prix d'achat).
+    const req = { headers: { cookie } };
+    assert.equal(router.sessionUser(req), 'vendeur.a');
+    assert.equal(router.sessionUser(req, { catalog: true }), '');
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rôles : équipe de vente toujours présente, admin avec les étiquettes', () => {
+  const access = sanitizeAccess({ roles: { admin: {}, gerant: { label: 'Gérant', permissions: ['view', 'labels.print', 'discounts.edit'] } }, users: [{ username: 'v', role: 'vendeur' }] });
+  assert.deepEqual(access.roles.vendeur.permissions, ['view', 'labels.print']);
+  assert.equal(access.users[0].role, 'vendeur');
+  assert.ok(access.roles.admin.permissions.includes('labels.print'));
+  // Défini par les droits : un rôle créé à la main avec les seules étiquettes est traité comme l'équipe de vente.
+  const custom = sanitizeAccess({ roles: { 'equipe-de-vente': { label: 'Équipe de vente', permissions: ['view', 'labels.print'] }, gerant: DEFAULT_ROLES.gerant }, users: [{ username: 'x', role: 'equipe-de-vente' }, { username: 'g', role: 'gerant' }] });
+  assert.ok(isStoreRole(resolveAccess(custom, 'x')));
+  assert.ok(!isStoreRole(resolveAccess(custom, 'g'))); // gérant avec étiquettes : garde ses marges
+  assert.ok(!isStoreRole(resolveAccess(custom, '', { serverLocal: true })));
+});
+
+test('étiquettes : formats 7 × 20 et gondole 8 × 4, planche A4 ou une par page', async () => {
+  const { buildPrintDocument, expandCopies, isPromo, dimensions, LABEL_FORMATS } = await import('../../../public/campagnes/labels.js');
+  assert.deepEqual([LABEL_FORMATS.big.widthMm, LABEL_FORMATS.big.heightMm, LABEL_FORMATS.gondole.widthMm, LABEL_FORMATS.gondole.heightMm], [70, 200, 80, 40]);
+  const row = { ref: 'A1', name: 'Canapé <3 places>', family: 'Salon', priceTtc: 189900, remisePct: 20, discountedTtc: 151920, lengthCm: 210, depthCm: 95.5, heightCm: 0, qr: '' };
+  assert.ok(isPromo(row));
+  assert.ok(!isPromo({ ...row, remisePct: 0 }));
+  assert.equal(dimensions(row), 'L 210 × P 95,5 cm');
+  const rows = expandCopies([row, { ...row, ref: 'B2' }], (r) => (r.ref === 'A1' ? 4 : 0));
+  assert.equal(rows.length, 4);
+  const campaign = { name: 'Soldes', startDate: '2026-11-01', endDate: '2026-11-30' };
+  const big = buildPrintDocument({ formatId: 'big', mode: 'sheet', rows, campaign, barcode: () => '<svg></svg>' });
+  assert.equal((big.match(/<section class="page">/g) || []).length, 2); // 3 par planche A4
+  assert.ok(big.includes('size:A4 landscape'));
+  assert.ok(big.includes('189 900 F') && big.includes('151 920 F') && big.includes('-20 %') && big.includes('ÉCONOMISEZ 37 980 F'));
+  assert.ok(big.includes('Offre valable du 01/11/2026 au 30/11/2026'));
+  assert.ok(big.includes('Canapé &lt;3 places&gt;') && !big.includes('<3 places>'));
+  const gon = buildPrintDocument({ formatId: 'gondole', mode: 'sheet', rows: expandCopies([row], () => 15), campaign });
+  assert.equal((gon.match(/<section class="page">/g) || []).length, 2); // 14 par planche A4
+  const roll = buildPrintDocument({ formatId: 'gondole', mode: 'roll', rows: expandCopies([row], () => 3), campaign });
+  assert.ok(roll.includes('size:80mm 40mm'));
+  assert.equal((roll.match(/<section class="page">/g) || []).length, 3);
+});
+
+test('reporting : périodes (campagne, fin plafonnée, N-1) et assemblage CMUP pondéré', async () => {
+  const { reportPeriods, buildReportSql, chunkRefs, assembleReport } = await import('./report.js');
+  const campaign = {
+    id: 'c1', name: 'Soldes', startDate: '2026-10-01', endDate: '2026-10-31',
+    items: [{ ref: 'a1', name: 'Lampe', remisePct: 20 }, { ref: 'B2', name: 'Table', remisePct: 30 }],
+    promotions: [{ remisePct: 20, intitule: 'Soldes -20%', promoId: 12, created: true, refs: ['A1'] }],
+  };
+  const p = reportPeriods({ campaign, today: '2026-10-10' });
+  assert.deepEqual([p.from, p.to, p.days, p.prevFrom, p.prevTo], ['2026-10-01', '2026-10-10', 10, '2026-09-21', '2026-09-30']);
+  const n1 = reportPeriods({ campaign, compare: 'n1', today: '2026-12-01' });
+  assert.deepEqual([n1.to, n1.prevFrom, n1.prevTo], ['2026-10-31', '2025-10-01', '2025-10-31']);
+  assert.ok(reportPeriods({ campaign, from: '2026-10-05', to: '2026-10-01' }).error);
+  assert.ok(reportPeriods({ campaign, from: '2026-02-30', to: '2026-03-01' }).error);
+  assert.ok(reportPeriods({ campaign, from: '2024-01-01', to: '2026-01-01' }).error);
+  assert.equal(reportPeriods({ campaign, today: '2026-09-01' }).upcoming, true);
+
+  const sql = buildReportSql({ table: 'F_DOCLIGNE', dateColumn: 'DO_Date', filterSql: '1=1', refCount: 3 });
+  assert.match(sql, /IN \(@r0,@r1,@r2\)/);
+  assert.match(sql, /DL_CMUP/);
+  assert.deepEqual(chunkRefs([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+
+  const report = assembleReport({
+    campaign, periods: p,
+    rows: [
+      { ref: 'A1', depot: 2, period: 'cur', qty: 2, amountHt: 2000, amountTtc: 2220, cost: 1000, qtyCost: 2, docs: 2 },
+      { ref: 'A1', depot: 10, period: 'cur', qty: 2, amountHt: 2000, amountTtc: 2220, cost: 1200, qtyCost: 2, docs: 1 },
+      { ref: 'A1', depot: 10, period: 'prev', qty: 1, amountHt: 1250, amountTtc: 1388, cost: 0, qtyCost: 0, docs: 1 },
+      { ref: 'B2', depot: 10, period: 'cur', kind: 'cmd', qty: 1, amountHt: 900, amountTtc: 999, cost: 400, qtyCost: 1, docs: 1 },
+    ],
+  });
+  const [a1, b2] = report.items;
+  assert.equal(a1.ref, 'A1');
+  assert.deepEqual(a1.promotion, { intitule: 'Soldes -20%', promoId: 12, created: true });
+  assert.deepEqual([a1.cur.qty, a1.cur.amountHt, a1.cur.cost, a1.cur.cmup, a1.cur.docs], [4, 4000, 2200, 550, 3]);
+  assert.deepEqual(a1.cur.byDepot, { 2: 2, 10: 2 });
+  assert.equal(a1.prev.cmup, null); // aucune ligne avec coût Sage
+  assert.equal(a1.prev.costCoverage, 0);
+  assert.deepEqual([b2.cur.qty, b2.cur.qtyOrdered, b2.cur.amountOrderedHt, b2.cur.cmup], [1, 1, 900, 400]); // commande non facturée comptée
+  assert.equal(a1.cur.qtyOrdered, 0);
+  assert.match(sql, /DO_Type IN \(1, 2, 3\)/); // commandes clients
+  assert.match(sql, /DL_PieceBC = l\.DO_Piece/); // commande déjà transformée : ignorée
+  assert.match(sql, /DL_DateBC/); // datée du jour de la commande
+});
+
+test('API reporting : refusé à l’équipe de vente, chiffres pour le gérant', async () => {
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'campaigns-report-'));
+  const store = createAccessStore({ dataDir: dir });
+  store.save({ roles: DEFAULT_ROLES, users: [{ username: 'g.test', role: 'gerant', auth: 'local' }, { username: 'v.test', role: 'vendeur', auth: 'local' }] }, 'test');
+  const pwd = `Test-${Math.random().toString(36).slice(2)}-Pwd`;
+  store.setPassword('g.test', pwd, 'test');
+  store.setPassword('v.test', pwd, 'test');
+  const queries = [];
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({
+    dataDir: dir, isServerLocal: () => false, resolveSession: () => null,
+    runReportingQuery: async (q, params) => {
+      queries.push(params);
+      return [{ ref: 'A1', depot: 2, period: 'cur', qty: 3, amountHt: 3000, amountTtc: 3330, cost: 1500, qtyCost: 3, docs: 3 }];
+    },
+    isReportingEnabled: () => true,
+    salesLinesTable: 'F_DOCLIGNE', salesDateColumn: 'DO_Date', salesFilterSql: '1=1',
+  }));
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  const call = (p, { method = 'GET', body, cookie } = {}) => fetch(base + p, {
+    method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: body ? JSON.stringify(body) : undefined,
+  });
+  const login = async (username) => (await call('/auth/login', { method: 'POST', body: { username, password: pwd } })).headers.get('set-cookie').split(';')[0];
+  try {
+    const g = await login('g.test');
+    const c = (await (await call('/', { method: 'POST', cookie: g, body: { name: 'Test', startDate: '2026-01-05', endDate: '2026-01-11', status: 'validated', items: [{ ref: 'A1', remisePct: 20 }] } })).json()).campaign;
+    const r = await call(`/${c.id}/report?compare=n1`, { cookie: g });
+    assert.equal(r.status, 200);
+    const json = await r.json();
+    assert.equal(json.items[0].cur.cmup, 500);
+    assert.deepEqual([queries[0].from, queries[0].to, queries[0].prevFrom, queries[0].r0], ['2026-01-05', '2026-01-11', '2025-01-05', 'A1']);
+    assert.equal((await call(`/${c.id}/report?from=2026-01-10&to=2026-01-01`, { cookie: g })).status, 400);
+    const v = await login('v.test');
+    assert.equal((await call(`/${c.id}/report`, { cookie: v })).status, 403);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reporting (page) : lignes, CMUP de repli, ventes par magasin, totaux et colonnes', async () => {
+  const { buildReportRows, reportTotals, sanitizeColumnKeys, moveColumn, DEFAULT_REPORT_COLUMNS, reportColumn } = await import('../../../public/campagnes/report.js');
+  const report = { items: [
+    { ref: 'A1', remisePct: 20, promotion: { intitule: 'Soldes -20%' }, cur: { qty: 4, amountHt: 4000, amountTtc: 4440, cmup: 550, docs: 3, byDepot: { 2: 3, 6: 1 } }, prev: { qty: 2, amountHt: 2500 } },
+    { ref: 'B2', remisePct: 30, cur: { qty: 2, amountHt: 1000, amountTtc: 1110, cmup: null, docs: 2, byDepot: { 10: 2 } }, prev: { qty: 0, amountHt: 0 } },
+    { ref: 'C3', remisePct: 30, cur: { qty: 1, amountHt: 500, cmup: null, byDepot: {} }, prev: {} },
+  ] };
+  const products = new Map([
+    ['A1', { ref: 'A1', name: 'Lampe', family: 'Luminaire', priceTtc: 11100, costHt: 600, stock: 6 }],
+    ['B2', { ref: 'B2', name: 'Table', family: 'Mobilier', priceTtc: 5550, costHt: 200, stock: 0 }],
+  ]);
+  const rows = buildReportRows(report, products, { 2: 'normandie', 10: 'magenta' });
+  const [a, b, c] = rows;
+  assert.deepEqual([a.cmup, a.cmupSource, a.cost, a.margin, a.marginPct], [550, 'ventes', 2200, 1800, 45]);
+  assert.deepEqual([a.salesByDepot.normandie, a.salesOther, a.evolQty, a.evolAmount, a.sellThrough], [3, 1, 100, 60, 40]);
+  assert.equal(a.discountedTtc, 8880);
+  assert.deepEqual([b.cmup, b.cmupSource, b.margin, b.evolQty], [200, 'fiche', 600, null]); // repli sur le CMUP de la fiche
+  assert.deepEqual([c.cmup, c.margin, c.name], [null, null, 'C3']); // produit inconnu, coût inconnu
+  const t = reportTotals(rows);
+  assert.deepEqual([t.qty, t.amountHt, t.cost, t.margin, t.missingCost, t.sold], [7, 5500, 2600, 2400, 1, 3]);
+  assert.equal(t.marginPct, 48); // 2400 / 5000 (CA des produits au coût connu)
+  assert.equal(t.cmup, null); // un produit vendu sans coût : pas de CMUP global
+  assert.equal(reportColumn('sales_normandie').total(t), 3);
+  assert.deepEqual(sanitizeColumnKeys(['qty', 'inconnue', 'qty', 'cmup']), ['qty', 'cmup']);
+  assert.deepEqual(sanitizeColumnKeys('n’importe quoi'), DEFAULT_REPORT_COLUMNS);
+  assert.deepEqual(moveColumn(['a', 'b', 'c'], 'c', -1), ['a', 'c', 'b']);
+  assert.deepEqual(moveColumn(['a', 'b'], 'a', -1), ['a', 'b']);
+});
+
+test('reporting : formules (syntaxe, erreurs, boucles) et colonnes personnalisées', async () => {
+  const { compileFormula, evalFormula, formulaOrder } = await import('../../../public/campagnes/formula.js');
+  const { buildReportRows, reportTotals, buildCustomColumns, applyCustomColumns, customTotals } = await import('../../../public/campagnes/report.js');
+  const keys = { 'ca ht': 'amountHt', 'qte vendue': 'qty' };
+  const resolve = (n) => keys[n.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()] || null;
+  const f = compileFormula('([CA HT] / [Qté vendue]) - 10 % * 2,5', resolve);
+  assert.deepEqual(f.refs, ['amountHt', 'qty']);
+  assert.equal(evalFormula(f.ast, (k) => ({ amountHt: 1000, qty: 4 })[k]), 249.75);
+  assert.equal(evalFormula(f.ast, (k) => ({ amountHt: 1000, qty: 0 })[k]), null); // division par zéro : vide
+  assert.match(compileFormula('[CA HT] /', resolve).error, /incomplète/);
+  assert.match(compileFormula('[Inconnue] * 2', resolve).error, /inconnue/);
+  assert.match(compileFormula('alert(1)', resolve).error, /inattendu/); // aucun code exécuté
+  assert.deepEqual([...formulaOrder({ a: ['b'], b: ['a'], c: ['d'], d: [] }).cyclic].sort(), ['a', 'b']);
+  assert.deepEqual(formulaOrder({ a: ['b'], b: ['a'], c: ['d'], d: [] }).order, ['d', 'c']); // le reste reste calculable
+
+  const built = buildCustomColumns([
+    { id: 'pm', label: 'Prix moyen', kind: 'formula', formula: '[CA HT] / [Qté vendue]', format: 'money', total: 'formula' },
+    { id: 'obj', label: 'Objectif', kind: 'number', format: 'int', total: 'sum' },
+    { id: 'att', label: 'Atteinte', kind: 'formula', formula: '[Qté vendue] / [Objectif] * 100', format: 'pct', total: 'formula' },
+    { id: 'ecart', label: 'Écart', kind: 'formula', formula: '[Qté vendue] - [Qté comparaison]', format: 'int', total: 'sum' },
+    { id: 'note', label: 'Commentaire', kind: 'text' },
+    { id: 'x1', label: 'Boucle 1', kind: 'formula', formula: '[Boucle 2]' }, { id: 'x2', label: 'Boucle 2', kind: 'formula', formula: '[Boucle 1]' },
+  ]);
+  assert.match(built.byKey.get('c:x1').error, /boucle/);
+  const rows = applyCustomColumns(buildReportRows({ items: [
+    { ref: 'A', cur: { qty: 4, amountHt: 1000 }, prev: { qty: 1 } }, { ref: 'B', cur: { qty: 1, amountHt: 500 }, prev: { qty: 3 } },
+  ] }), built, { A: { obj: 8, note: 'vitrine' } });
+  assert.deepEqual(rows.map((r) => [r.custom.pm, r.custom.att, r.custom.ecart, r.custom.note ?? null]), [[250, 50, 3, 'vitrine'], [500, null, -2, null]]);
+  const t = reportTotals(rows);
+  assert.deepEqual(customTotals(rows, t, built), { pm: 300, obj: 8, att: 62.5, ecart: 1 }); // 1500 / 5, pas 250 + 500
+});
+
+test('API reporting : colonnes partagées, saisie par cellule, droits et export Excel', async () => {
+  const { default: express } = await import('express');
+  const { default: ExcelJS } = await import('exceljs');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'campaigns-custom-'));
+  const store = createAccessStore({ dataDir: dir });
+  store.save({ roles: DEFAULT_ROLES, users: [{ username: 'g.test', role: 'gerant', auth: 'local' }, { username: 'l.test', role: 'lecture', auth: 'local' }, { username: 'v.test', role: 'vendeur', auth: 'local' }] }, 'test');
+  const pwd = `Test-${Math.random().toString(36).slice(2)}-Pwd`;
+  ['g.test', 'l.test', 'v.test'].forEach((u) => store.setPassword(u, pwd, 'test'));
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({
+    dataDir: dir, isServerLocal: () => false, resolveSession: () => null, runReportingQuery: async () => [], isReportingEnabled: () => true,
+    salesLinesTable: 'F_DOCLIGNE', salesDateColumn: 'DO_Date', salesFilterSql: '1=1',
+  }));
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  const call = (p, { method = 'GET', body, cookie } = {}) => fetch(base + p, {
+    method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: body ? JSON.stringify(body) : undefined,
+  });
+  const login = async (username) => (await call('/auth/login', { method: 'POST', body: { username, password: pwd } })).headers.get('set-cookie').split(';')[0];
+  try {
+    const g = await login('g.test'); const l = await login('l.test'); const v = await login('v.test');
+    const c = (await (await call('/', { method: 'POST', cookie: g, body: { name: 'Été', startDate: '2026-01-05', endDate: '2026-01-11', status: 'validated', items: [{ ref: 'A1', remisePct: 20 }] } })).json()).campaign;
+    const put = await call('/report/columns', { method: 'PUT', cookie: g, body: { columns: [
+      { label: 'Objectif [qté]', kind: 'number', format: 'int' }, { label: 'Prix moyen', kind: 'formula', formula: '[CA HT] / [Qté vendue]', format: 'money' }, { label: 'Note', kind: 'text' }, { label: '' },
+    ] } });
+    assert.equal(put.status, 200);
+    const cols = (await put.json()).columns;
+    assert.deepEqual(cols.map((x) => [x.label, x.kind, x.total ?? null]), [['Objectif qté', 'number', 'sum'], ['Prix moyen', 'formula', 'formula'], ['Note', 'text', null]]);
+    const [obj, pm, note] = cols;
+    assert.equal((await call(`/${c.id}/report/values`, { method: 'PUT', cookie: g, body: { ref: 'a1', columnId: obj.id, value: '1 250,5' } })).status, 200);
+    assert.equal((await call(`/${c.id}/report/values`, { method: 'PUT', cookie: g, body: { ref: 'A1', columnId: note.id, value: 'Vitrine' } })).status, 200);
+    assert.equal((await call(`/${c.id}/report/values`, { method: 'PUT', cookie: g, body: { ref: 'A1', columnId: obj.id, value: 'abc' } })).status, 400);
+    assert.equal((await call(`/${c.id}/report/values`, { method: 'PUT', cookie: g, body: { ref: 'A1', columnId: pm.id, value: '3' } })).status, 400); // formule : pas de saisie
+    // Lecture seule : voit les colonnes et valeurs, ne peut rien modifier.
+    const seen = await (await call(`/${c.id}/report/custom`, { cookie: l })).json();
+    assert.deepEqual([seen.canEdit, seen.values.A1], [false, { [obj.id]: 1250.5, [note.id]: 'Vitrine' }]);
+    assert.equal((await call(`/${c.id}/report/values`, { method: 'PUT', cookie: l, body: { ref: 'A1', columnId: note.id, value: 'x' } })).status, 403);
+    assert.equal((await call('/report/columns', { method: 'PUT', cookie: l, body: { columns: [] } })).status, 403);
+    assert.equal((await call(`/${c.id}/report/custom`, { cookie: v })).status, 403);
+    assert.equal((await call(`/${c.id}/report.xlsx`, { method: 'POST', cookie: v, body: {} })).status, 403);
+    // Suppression d'une colonne de saisie : ses valeurs disparaissent.
+    await call('/report/columns', { method: 'PUT', cookie: g, body: { columns: [pm, note] } });
+    assert.deepEqual((await (await call(`/${c.id}/report/custom`, { cookie: g })).json()).values.A1, { [note.id]: 'Vitrine' });
+    // Export Excel : en-tête, formats (montant, %), totaux.
+    const x = await call(`/${c.id}/report.xlsx`, { method: 'POST', cookie: g, body: {
+      title: 'Été · résultats', subtitle: 'du 05/01 au 11/01',
+      columns: [{ label: 'Référence', type: 'text' }, { label: 'CA HT', type: 'money' }, { label: 'Taux de marge', type: 'pct' }, { label: 'Note', type: 'text' }],
+      rows: [['A1', 3000, 45.5, 'Vitrine'], ['B2', null, null, null]], totals: ['Total', 3000, 45.5, ''],
+    } });
+    assert.equal(x.status, 200);
+    assert.match(x.headers.get('content-type'), /spreadsheetml/);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await x.arrayBuffer()));
+    const ws = wb.getWorksheet('Reporting');
+    assert.equal(ws.getCell('A1').value, 'Été · résultats');
+    assert.deepEqual([ws.getCell('A4').value, ws.getCell('B5').value, ws.getCell('C5').value, ws.getCell('D5').value], ['Référence', 3000, 0.455, 'Vitrine']);
+    assert.equal(ws.getColumn(3).numFmt, '0.0%');
+    assert.equal(ws.getCell('A7').value, 'Total');
   } finally {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
