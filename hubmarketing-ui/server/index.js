@@ -15000,6 +15000,277 @@ app.get('/api/sage/product-documents', async (req, res) => {
   }
 });
 
+// Recherche globale (barre du haut) : clients et documents de vente / achat, lus sur HOUSE_REPORTING.
+// Les articles et fournisseurs sont cherchés côté interface dans le catalogue déjà chargé.
+const sageDocumentTypeLabel = (domain, docType) => {
+  if (domain === 1) return resolvePurchaseWorkflowTypeMeta(docType).label;
+  if (domain === 3) return 'Ticket caisse';
+  return SAGE_SALES_DOC_TYPE_LABELS[docType] || `Type ${docType}`;
+};
+const sqlLikeEscape = (value) => String(value || '').replace(/[[%_]/g, (c) => `[${c}]`);
+const numOrZero = (value) => {
+  const n = Number(value || 0);
+  return Number.isFinite(n) ? n : 0;
+};
+const mapSageDocumentHeader = (row) => {
+  const domain = toDocTypeInt(row?.domain);
+  const docType = toDocTypeInt(row?.docType);
+  const piece = String(row?.piece || '').trim().toUpperCase();
+  return {
+    piece,
+    pieceDisplay: domain === 1 ? normalizePurchasePieceDisplay(piece, docType) : piece,
+    domain,
+    docType,
+    typeLabel: sageDocumentTypeLabel(domain, docType),
+    kind: domain === 1 ? 'purchase' : 'sale',
+    docDate: toIsoDateOnly(row?.docDate || null),
+    docRef: String(row?.docRef || '').trim(),
+    partyCode: String(row?.partyCode || '').trim().toUpperCase(),
+    partyName: String(row?.partyName || '').trim() || String(row?.partyCode || '').trim(),
+    totalHt: numOrZero(row?.totalHt),
+    totalTtc: numOrZero(row?.totalTtc),
+  };
+};
+
+app.get('/api/sage/global-search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0, 60);
+    if (q.length < 2) return res.json({ ok: true, source: 'sage', clients: [], documents: [] });
+    const qUpper = q.toUpperCase();
+    // BC d'achat : selon l'ancienneté, Sage les stocke "FIBC…" ou "BC…" (l'app affiche toujours "FIBC…").
+    const pieceQ = /^FIBC/.test(qUpper) ? qUpper.slice(2) : (/^BC/.test(qUpper) ? `FI${qUpper}` : qUpper);
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/global-search', qUpper),
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache: req.query.nocache === '1',
+      fetcher: async () => {
+        const params = {
+          exact: qUpper,
+          prefix: `${sqlLikeEscape(qUpper)}%`,
+          like: `%${sqlLikeEscape(q)}%`,
+          pieceExact: pieceQ,
+          piecePrefix: `${sqlLikeEscape(pieceQ)}%`,
+        };
+        const clientRows = await runReportingQuery(`
+          SELECT TOP (6)
+            UPPER(LTRIM(RTRIM(CAST(CT_Num AS NVARCHAR(64))))) AS code,
+            NULLIF(LTRIM(RTRIM(CAST(CT_Intitule AS NVARCHAR(255)))), '') AS name,
+            NULLIF(LTRIM(RTRIM(CAST(CT_Ville AS NVARCHAR(128)))), '') AS city,
+            TRY_CONVERT(int, CT_Sommeil) AS dormant
+          FROM ${TABLE_SUPPLIERS}
+          WHERE CT_Type = 0
+            AND (CT_Num LIKE @prefix OR CT_Intitule LIKE @like OR CT_Telephone LIKE @like)
+          ORDER BY CASE WHEN CT_Num = @exact THEN 0 WHEN CT_Intitule LIKE @prefix THEN 1 ELSE 2 END, CT_Intitule
+        `, params);
+        // Documents : à partir de 3 caractères (n° de pièce ou référence du document).
+        const docRows = q.length < 3 ? [] : await runReportingQuery(`
+          SELECT TOP (8)
+            TRY_CONVERT(int, h.DO_Domaine) AS domain,
+            TRY_CONVERT(int, h.DO_Type) AS docType,
+            UPPER(LTRIM(RTRIM(CAST(h.DO_Piece AS NVARCHAR(64))))) AS piece,
+            TRY_CONVERT(datetime, h.DO_Date) AS docDate,
+            NULLIF(LTRIM(RTRIM(CAST(h.DO_Ref AS NVARCHAR(255)))), '') AS docRef,
+            UPPER(LTRIM(RTRIM(CAST(h.DO_Tiers AS NVARCHAR(64))))) AS partyCode,
+            NULLIF(LTRIM(RTRIM(CAST(ct.CT_Intitule AS NVARCHAR(255)))), '') AS partyName,
+            TRY_CONVERT(float, h.DO_TotalHT) AS totalHt,
+            TRY_CONVERT(float, h.DO_TotalTTC) AS totalTtc
+          FROM ${TABLE_DOC_HEADERS} h
+          LEFT JOIN ${TABLE_SUPPLIERS} ct ON ct.CT_Num = h.DO_Tiers
+          WHERE h.DO_Domaine IN (0, 1, 3)
+            AND (h.DO_Piece LIKE @prefix OR h.DO_Piece LIKE @piecePrefix OR h.DO_Ref LIKE @like)
+          ORDER BY CASE WHEN h.DO_Piece IN (@exact, @pieceExact) THEN 0 ELSE 1 END, h.DO_Date DESC
+        `, params);
+        // Ticket passé en facture (type 6 -> 7, même n° de pièce) : le reporting garde l'ancien en-tête
+        // jusqu'à la réconciliation de nuit. On ne garde que le type le plus avancé par pièce.
+        const docsByPiece = new Map();
+        (docRows || []).map(mapSageDocumentHeader).forEach((doc) => {
+          const key = `${doc.domain}|${doc.piece}`;
+          const prev = docsByPiece.get(key);
+          if (!prev || numOrZero(doc.docType) > numOrZero(prev.docType)) docsByPiece.set(key, doc);
+        });
+        return {
+          clients: (clientRows || []).map((r) => ({
+            code: r?.code || '',
+            name: r?.name || r?.code || '',
+            city: r?.city || '',
+            dormant: toDocTypeInt(r?.dormant) === 1,
+          })),
+          documents: [...docsByPiece.values()],
+        };
+      },
+    });
+    return res.json({ ok: true, source: 'sage', ...payload });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
+// Détail d'un document Sage (en-tête + lignes) pour la vue "document" ouverte depuis la recherche.
+app.get('/api/sage/document', async (req, res) => {
+  try {
+    const piece = String(req.query.piece || '').trim().toUpperCase();
+    const domain = toDocTypeInt(req.query.domain);
+    const docType = toDocTypeInt(req.query.type);
+    if (!piece || domain === null || docType === null) {
+      return res.status(400).json({ ok: false, source: 'sage', message: 'Paramètres piece, domain et type requis.' });
+    }
+    const params = { piece, domain, docType };
+    const [headerRows, lineRows] = await Promise.all([
+      runReportingQuery(`
+        SELECT TOP (1)
+          TRY_CONVERT(int, h.DO_Domaine) AS domain,
+          TRY_CONVERT(int, h.DO_Type) AS docType,
+          UPPER(LTRIM(RTRIM(CAST(h.DO_Piece AS NVARCHAR(64))))) AS piece,
+          TRY_CONVERT(datetime, h.DO_Date) AS docDate,
+          NULLIF(LTRIM(RTRIM(CAST(h.DO_Ref AS NVARCHAR(255)))), '') AS docRef,
+          UPPER(LTRIM(RTRIM(CAST(h.DO_Tiers AS NVARCHAR(64))))) AS partyCode,
+          NULLIF(LTRIM(RTRIM(CAST(ct.CT_Intitule AS NVARCHAR(255)))), '') AS partyName,
+          TRY_CONVERT(float, h.DO_TotalHT) AS totalHt,
+          TRY_CONVERT(float, h.DO_TotalTTC) AS totalTtc,
+          TRY_CONVERT(float, h.DO_NetAPayer) AS netToPay
+        FROM ${TABLE_DOC_HEADERS} h
+        LEFT JOIN ${TABLE_SUPPLIERS} ct ON ct.CT_Num = h.DO_Tiers
+        WHERE h.DO_Piece = @piece AND h.DO_Domaine = @domain AND h.DO_Type = @docType
+      `, params),
+      runReportingQuery(`
+        SELECT TOP (500)
+          UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) AS ref,
+          NULLIF(LTRIM(RTRIM(CAST(l.DL_Design AS NVARCHAR(255)))), '') AS designation,
+          NULLIF(LTRIM(RTRIM(CAST(l.AF_RefFourniss AS NVARCHAR(64)))), '') AS supplierRef,
+          TRY_CONVERT(float, l.DL_Qte) AS qty,
+          TRY_CONVERT(float, l.DL_PrixUnitaire) AS unitPriceHt,
+          TRY_CONVERT(float, l.DL_MontantHT) AS amountHt,
+          TRY_CONVERT(float, l.DL_MontantTTC) AS amountTtc,
+          TRY_CONVERT(datetime, l.DO_Date) AS docDate,
+          UPPER(LTRIM(RTRIM(CAST(l.CT_Num AS NVARCHAR(64))))) AS partyCode
+        FROM ${TABLE_SALES_LINES} l
+        WHERE l.DO_Piece = @piece AND l.DO_Domaine = @domain AND l.DO_Type = @docType
+        ORDER BY l.DL_No
+      `, params),
+    ]);
+    const lines = (lineRows || []).map((r) => ({
+      ref: r?.ref || '',
+      designation: r?.designation || '',
+      supplierRef: r?.supplierRef || '',
+      qty: numOrZero(r?.qty),
+      unitPriceHt: numOrZero(r?.unitPriceHt),
+      amountHt: numOrZero(r?.amountHt),
+      amountTtc: numOrZero(r?.amountTtc),
+    }));
+    let header = headerRows?.[0] ? mapSageDocumentHeader(headerRows[0]) : null;
+    // Tickets de caisse décentralisés : pas toujours d'en-tête synchronisé, on le reconstitue depuis les lignes.
+    if (!header && lineRows?.length) {
+      header = mapSageDocumentHeader({
+        domain, docType, piece,
+        docDate: lineRows[0]?.docDate,
+        partyCode: lineRows[0]?.partyCode,
+        totalHt: lines.reduce((s, l) => s + l.amountHt, 0),
+        totalTtc: lines.reduce((s, l) => s + l.amountTtc, 0),
+      });
+    }
+    if (!header) return res.status(404).json({ ok: false, source: 'sage', message: 'Document introuvable.' });
+    if (headerRows?.[0]) header.netToPay = numOrZero(headerRows[0]?.netToPay);
+    return res.json({ ok: true, source: 'sage', document: header, lines });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
+// Fiche client : coordonnées, CA 12 mois et derniers documents de vente.
+app.get('/api/sage/client', async (req, res) => {
+  try {
+    const code = String(req.query.code || '').trim().toUpperCase();
+    if (!code) return res.status(400).json({ ok: false, source: 'sage', message: 'Paramètre code requis.' });
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/client', code),
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache: req.query.nocache === '1',
+      fetcher: async () => {
+        const fromDateObj = new Date();
+        fromDateObj.setMonth(fromDateObj.getMonth() - 12);
+        const params = { code, fromDate: toIsoDateOnly(fromDateObj) };
+        const [infoRows, kpiRows, docRows] = await Promise.all([
+          runReportingQuery(`
+            SELECT TOP (1)
+              UPPER(LTRIM(RTRIM(CAST(CT_Num AS NVARCHAR(64))))) AS code,
+              NULLIF(LTRIM(RTRIM(CAST(CT_Intitule AS NVARCHAR(255)))), '') AS name,
+              NULLIF(LTRIM(RTRIM(CAST(CT_Adresse AS NVARCHAR(255)))), '') AS address,
+              NULLIF(LTRIM(RTRIM(CAST(CT_Complement AS NVARCHAR(255)))), '') AS address2,
+              NULLIF(LTRIM(RTRIM(CAST(CT_CodePostal AS NVARCHAR(32)))), '') AS zip,
+              NULLIF(LTRIM(RTRIM(CAST(CT_Ville AS NVARCHAR(128)))), '') AS city,
+              NULLIF(LTRIM(RTRIM(CAST(CT_Telephone AS NVARCHAR(64)))), '') AS phone,
+              NULLIF(LTRIM(RTRIM(CAST(CT_EMail AS NVARCHAR(128)))), '') AS email,
+              TRY_CONVERT(int, CT_Sommeil) AS dormant
+            FROM ${TABLE_SUPPLIERS}
+            WHERE CT_Num = @code AND CT_Type = 0
+          `, params),
+          // Une seule table interrogée : le filtre ventes (colonnes non préfixées) s'applique tel quel.
+          runReportingQuery(`
+            SELECT
+              SUM(CASE WHEN DO_Date >= TRY_CONVERT(date, @fromDate, 23) THEN TRY_CONVERT(float, DL_MontantHT) ELSE 0 END) AS amountHt12m,
+              COUNT(DISTINCT CASE WHEN DO_Date >= TRY_CONVERT(date, @fromDate, 23) THEN DO_Piece END) AS docs12m,
+              SUM(TRY_CONVERT(float, DL_MontantHT)) AS amountHtAll,
+              COUNT(DISTINCT DO_Piece) AS docsAll,
+              MIN(DO_Date) AS firstDate,
+              MAX(DO_Date) AS lastDate
+            FROM ${TABLE_SALES_LINES}
+            WHERE CT_Num = @code AND ${SAGE_SALES_TODAY_BASE_FILTER}
+          `, params),
+          runReportingQuery(`
+            SELECT TOP (40)
+              TRY_CONVERT(int, h.DO_Domaine) AS domain,
+              TRY_CONVERT(int, h.DO_Type) AS docType,
+              UPPER(LTRIM(RTRIM(CAST(h.DO_Piece AS NVARCHAR(64))))) AS piece,
+              TRY_CONVERT(datetime, h.DO_Date) AS docDate,
+              NULLIF(LTRIM(RTRIM(CAST(h.DO_Ref AS NVARCHAR(255)))), '') AS docRef,
+              UPPER(LTRIM(RTRIM(CAST(h.DO_Tiers AS NVARCHAR(64))))) AS partyCode,
+              TRY_CONVERT(float, h.DO_TotalHT) AS totalHt,
+              TRY_CONVERT(float, h.DO_TotalTTC) AS totalTtc
+            FROM ${TABLE_DOC_HEADERS} h
+            WHERE h.DO_Tiers = @code AND h.DO_Domaine IN (0, 3)
+            ORDER BY h.DO_Date DESC, h.DO_Piece DESC
+          `, params),
+        ]);
+        const info = infoRows?.[0];
+        if (!info) return null;
+        const k = kpiRows?.[0] || {};
+        return {
+          client: {
+            code: info.code,
+            name: info.name || info.code,
+            address: info.address || '',
+            address2: info.address2 || '',
+            zip: info.zip || '',
+            city: info.city || '',
+            phone: info.phone || '',
+            email: info.email || '',
+            dormant: toDocTypeInt(info.dormant) === 1,
+          },
+          kpi: {
+            amountHt12m: numOrZero(k.amountHt12m),
+            docs12m: numOrZero(k.docs12m),
+            amountHtAll: numOrZero(k.amountHtAll),
+            docsAll: numOrZero(k.docsAll),
+            firstDate: toIsoDateOnly(k.firstDate || null),
+            lastDate: toIsoDateOnly(k.lastDate || null),
+          },
+          documents: [...(docRows || []).reduce((map, r) => {
+            // Même dédoublonnage que la recherche (ticket 6 -> facture 7 sur le même n° de pièce).
+            const doc = { ...mapSageDocumentHeader(r), partyName: info.name || info.code };
+            const key = `${doc.domain}|${doc.piece}`;
+            if (!map.has(key) || numOrZero(doc.docType) > numOrZero(map.get(key).docType)) map.set(key, doc);
+            return map;
+          }, new Map()).values()],
+        };
+      },
+    });
+    if (!payload) return res.status(404).json({ ok: false, source: 'sage', message: 'Client introuvable.' });
+    return res.json({ ok: true, source: 'sage', ...payload });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
 app.get('/api/prestashop/health', async (_req, res) => {
   try {
     const data = await psGet('');

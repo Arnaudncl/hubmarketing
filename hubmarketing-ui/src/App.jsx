@@ -15,6 +15,7 @@ import ArrivalsSelectionModule from "./components/ArrivalsSelectionModule.jsx";
 import CompactProductPanel from "./components/CompactProductPanel.jsx";
 import ProductSheetDrawer, { ProductRefHoverLauncher, DocumentsTab as ProductDocumentsTab } from "./components/ProductSheetDrawer.jsx";
 import { collectProductRefs } from "./components/productRefs.js";
+import SageRecordModal from "./components/SageRecordModal.jsx";
 
 const PACK_FORMATS = ["Post Carre (1:1)", "Story (9:16)", "Banniere Web"];
 const isRenderableImageSrc = (src) => {
@@ -43403,6 +43404,31 @@ export default function App() {
   const [salesDayCashModalSignal, setSalesDayCashModalSignal] = useState(0);
   const [sidebarProductSearch, setSidebarProductSearch] = useState("");
   const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
+  // Clients et documents Sage : cherchés côté serveur (le catalogue articles reste local).
+  const [remoteSearch, setRemoteSearch] = useState({ q: "", clients: [], documents: [] });
+  const [sageRecord, setSageRecord] = useState(null);
+  useEffect(() => {
+    const q = String(sidebarProductSearch || "").trim();
+    if (q.length < 2) {
+      setRemoteSearch({ q: "", clients: [], documents: [] });
+      return undefined;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`${API_BASE}/sage/global-search?q=${encodeURIComponent(q)}`, { signal: ctrl.signal })
+        .then((r) => r.json())
+        .then((j) => {
+          if (!j?.ok) return;
+          setRemoteSearch({
+            q,
+            clients: Array.isArray(j.clients) ? j.clients : [],
+            documents: Array.isArray(j.documents) ? j.documents : [],
+          });
+        })
+        .catch(() => {});
+    }, 250);
+    return () => { clearTimeout(timer); ctrl.abort(); };
+  }, [sidebarProductSearch]);
   const [headerSearchIndex, setHeaderSearchIndex] = useState(-1);
   const headerSearchInputRef = useRef(null);
   const headerSearchBoxRef = useRef(null);
@@ -43666,12 +43692,14 @@ export default function App() {
         p?.variantRefs,
         p?.category,
         p?.supplier,
+        p?.supplierRef,
       ].some(v => String(v || "").toLowerCase().includes(q)))
       .slice(0, 6)
       .map((p) => ({
         type: "product",
         key: `product-${toNum(p?.id || 0)}-${String(p?.ref || "")}`,
         product: p,
+        bySupplierRef: String(p?.supplierRef || "").toLowerCase().includes(q),
       }));
 
     const supplierKeysFromProducts = new Set(
@@ -43702,8 +43730,27 @@ export default function App() {
         supplier: r,
       }));
 
-    return [...supplierResults, ...productResults].slice(0, 8);
-  }, [sidebarProductSearch, supplierSearchDataset, hasLiveData, syncState.lastSync]);
+    const remoteFresh = remoteSearch.q === rawQuery;
+    const documentResults = (remoteFresh ? remoteSearch.documents : []).slice(0, 4).map((doc) => ({
+      type: "document",
+      key: `document-${doc.domain}-${doc.docType}-${doc.piece}`,
+      document: doc,
+    }));
+    const clientResults = (remoteFresh ? remoteSearch.clients : []).slice(0, 3).map((client) => ({
+      type: "client",
+      key: `client-${client.code}`,
+      client,
+    }));
+    // Un n° de pièce exact passe en tête ; sinon articles et fournisseurs d'abord.
+    const exactDoc = documentResults.filter((r) => [r.document.piece, r.document.pieceDisplay].includes(rawQuery.toUpperCase()));
+    const otherDocs = documentResults.filter((r) => !exactDoc.includes(r));
+    return [
+      ...exactDoc,
+      ...[...supplierResults, ...productResults].slice(0, 8),
+      ...clientResults,
+      ...otherDocs,
+    ];
+  }, [sidebarProductSearch, supplierSearchDataset, hasLiveData, syncState.lastSync, remoteSearch]);
   const openCatalogFromSidebarSearch = useCallback((product) => {
     const pid = toNum(product?.id || 0);
     const q = String(product?.displayRef || product?.ref || product?.name || "").trim();
@@ -43730,6 +43777,17 @@ export default function App() {
   }, [sidebarProductSearch]);
   const openSidebarSearchResult = useCallback((result) => {
     if (!result || typeof result !== "object") return;
+    if (result.type === "client") {
+      setSageRecord({ kind: "client", code: result.client.code, label: result.client.name });
+      setSidebarProductSearch("");
+      return;
+    }
+    if (result.type === "document") {
+      const d = result.document;
+      setSageRecord({ kind: "document", piece: d.piece, domain: d.domain, docType: d.docType, pieceDisplay: d.pieceDisplay, typeLabel: d.typeLabel });
+      setSidebarProductSearch("");
+      return;
+    }
     if (result.type === "supplier") {
       const supplierKey = String(result?.supplier?.key || "").trim();
       if (supplierKey) {
@@ -43765,7 +43823,7 @@ export default function App() {
     if (!shell?.onBulleSearch) return undefined;
     const offSearch = shell.onBulleSearch(({ requestId, query }) => {
       const q = String(query || "").trim().toLowerCase();
-      const fields = (p) => [p?.displayRef, p?.ref, p?.name, p?.variantRefs, p?.supplier];
+      const fields = (p) => [p?.displayRef, p?.ref, p?.name, p?.variantRefs, p?.supplier, p?.supplierRef];
       const matches = q.length < 2 ? [] : (PRODUCTS || [])
         .filter((p) => fields(p).some((v) => String(v || "").toLowerCase().includes(q)))
         .sort((a, b) => {
@@ -46126,6 +46184,9 @@ export default function App() {
         .hi-gt-search-item.is-active{background:#eff4ff}
         .hi-gt-search-tag{font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;padding:2px 7px;border-radius:999px;background:#f1f5f9;color:#475569}
         .hi-gt-search-tag.is-supplier{background:#fef3c7;color:#92400e}
+        .hi-gt-search-tag.is-client{background:#e0e7ff;color:#3730a3}
+        .hi-gt-search-tag.is-sale{background:#d1fae5;color:#065f46}
+        .hi-gt-search-tag.is-purchase{background:#ffedd5;color:#9a3412}
         .hi-gt-search-label{font-size:12px;font-weight:600;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .hi-gt-search-meta{font-size:11px;color:#64748b;font-family:'DM Mono',monospace;white-space:nowrap}
         .hi-gt-search-all{display:block;font-size:11px;font-weight:700;color:#2563eb;border-top:1px solid #eef2f7;border-radius:0 0 10px 10px;margin-top:2px}
@@ -46270,7 +46331,7 @@ export default function App() {
                 }}
                 onFocus={() => setHeaderSearchOpen(true)}
                 onKeyDown={onHeaderSearchKeyDown}
-                placeholder="Rechercher article, réf, fournisseur…"
+                placeholder="Article, réf., réf. fournisseur, client, n° de pièce…"
                 aria-label="Recherche globale"
               />
               {sidebarProductSearch ? (
@@ -46298,6 +46359,22 @@ export default function App() {
                   const isSupplier = res.type === "supplier";
                   const p = res.product || {};
                   const s = res.supplier || {};
+                  let tag = isSupplier ? "Fournisseur" : "Article";
+                  let tagClass = isSupplier ? " is-supplier" : "";
+                  let label = mojibakeFix(isSupplier ? s.supplier : p.name) || "—";
+                  let meta = isSupplier
+                    ? `${Math.round(toNum(s.refs || 0)).toLocaleString("fr-FR")} réf.`
+                    : `${mojibakeFix(p.displayRef || p.ref || "")}${res.bySupplierRef ? ` · réf. fourn. ${mojibakeFix(p.supplierRef)}` : ""} · ${Math.round(toNum(p.stock || 0)).toLocaleString("fr-FR")} u.`;
+                  if (res.type === "client") {
+                    tag = "Client"; tagClass = " is-client";
+                    label = mojibakeFix(res.client.name) || res.client.code;
+                    meta = [res.client.code, res.client.city, res.client.dormant ? "en sommeil" : ""].filter(Boolean).join(" · ");
+                  } else if (res.type === "document") {
+                    const d = res.document;
+                    tag = d.kind === "purchase" ? "Achat" : "Vente"; tagClass = d.kind === "purchase" ? " is-purchase" : " is-sale";
+                    label = `${d.pieceDisplay || d.piece} · ${d.typeLabel}`;
+                    meta = [mojibakeFix(d.partyName), formatDateFr(d.docDate, ""), money(Math.round(toNum(d.totalHt)))].filter(Boolean).join(" · ");
+                  }
                   return (
                     <button
                       type="button"
@@ -46313,13 +46390,9 @@ export default function App() {
                         setHeaderSearchIndex(-1);
                       }}
                     >
-                      <span className={`hi-gt-search-tag${isSupplier ? " is-supplier" : ""}`}>{isSupplier ? "Fournisseur" : "Article"}</span>
-                      <span className="hi-gt-search-label">{mojibakeFix(isSupplier ? s.supplier : p.name) || "—"}</span>
-                      <span className="hi-gt-search-meta">
-                        {isSupplier
-                          ? `${Math.round(toNum(s.refs || 0)).toLocaleString("fr-FR")} réf.`
-                          : `${mojibakeFix(p.displayRef || p.ref || "")} · ${Math.round(toNum(p.stock || 0)).toLocaleString("fr-FR")} u.`}
-                      </span>
+                      <span className={`hi-gt-search-tag${tagClass}`}>{tag}</span>
+                      <span className="hi-gt-search-label">{label}</span>
+                      <span className="hi-gt-search-meta">{meta}</span>
                     </button>
                   );
                 })}
@@ -46458,6 +46531,16 @@ export default function App() {
         onClose={() => setSidebarScannerOpen(false)}
         onDetected={openCatalogFromSidebarCode}
       />
+      {sageRecord && (
+        <SageRecordModal
+          apiBase={API_BASE}
+          record={sageRecord}
+          money={money}
+          onClose={() => setSageRecord(null)}
+          onOpenProductByRef={(ref) => { setSageRecord(null); openCatalogFromSidebarCode(ref); }}
+          onOpenSupplier={(name) => { setSageRecord(null); window.dispatchEvent(new CustomEvent("hub:open-supplier", { detail: { name } })); }}
+        />
+      )}
       {showScanShortcut && (
         <button
           onClick={() => setSidebarScannerOpen(true)}
