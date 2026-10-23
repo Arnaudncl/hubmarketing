@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <title>Inventaire · House Store</title>
+  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/inventaire/styles.css">
+  <script src="/campagnes/vendor/jsbarcode/JsBarcode.all.min.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="logo">H</div>
+      <div class="grow">
+        <h1>House Store · Magasin</h1>
+        <p><span class="dot"></span><span id="who" class="ellipsis">Connexion…</span></p>
+      </div>
+      <button class="icon-btn" id="btnLabels" aria-label="Étiquettes à imprimer"><i class="fa-solid fa-tags"></i><span class="badge-dot" id="labelsBadge" hidden>0</span></button>
+      <button class="icon-btn" id="btnLogout" aria-label="Se déconnecter"><i class="fa-solid fa-right-from-bracket"></i></button>
+    </header>
+    <main class="content" id="view" aria-live="polite"></main>
+    <nav class="bottomnav" aria-label="Navigation">
+      <button data-tab="stock" class="on"><i class="fa-solid fa-boxes-stacked"></i>Stock</button>
+      <button data-tab="inventaires"><i class="fa-solid fa-clipboard-check"></i>Inventaire<span class="badge-dot" id="openBadge" hidden>0</span></button>
+      <button data-tab="etiquettes"><i class="fa-solid fa-tags"></i>Étiquettes</button>
+      <button data-tab="suivi"><i class="fa-solid fa-clock-rotate-left"></i>Suivi</button>
+    </nav>
+  </div>
+  <script type="module" src="/inventaire/vendeur.js"></script>
+</body>
+</html>

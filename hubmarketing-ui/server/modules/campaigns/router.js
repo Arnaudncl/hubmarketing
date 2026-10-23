@@ -134,22 +134,28 @@ export function createCampaignsRouter({
   });
 
   // ── Identification et droits ───────────────────────────────────────────────
-  router.use((req, res, next) => {
+  // -> { who } ou { status, code, error } ; partagé avec la page Inventaire (router.identify).
+  const identify = (req) => {
     const serverLocal = isServerLocal(req);
     const local = verifySession(readCookie(req, SESSION_COOKIE), sessionSecret);
     const session = local ? { username: local.u, mode: 'local' } : resolveSession(req);
     const validMode = session?.mode === 'local' || session?.mode === 'password';
     if (!serverLocal && (!session?.username || !validMode)) {
-      return res.status(401).json({
-        code: 'CAMPAIGNS_LOGIN_REQUIRED',
-        error: 'Connectez-vous avec votre identifiant et votre mot de passe Windows.',
-      });
+      return { status: 401, code: 'CAMPAIGNS_LOGIN_REQUIRED', error: 'Connectez-vous avec votre identifiant et votre mot de passe Windows.' };
     }
     const who = resolveAccess(accessStore.get(), session?.username, { serverLocal, envAdmins });
     // Un compte House Insight ne s'ouvre qu'avec son mot de passe House Insight, un compte Windows qu'avec Windows.
     if (who && !serverLocal && who.auth && (who.auth === 'local') !== (session.mode === 'local')) {
-      return res.status(401).json({ code: 'CAMPAIGNS_LOGIN_REQUIRED', error: 'Connectez-vous avec le mot de passe de ce compte.' });
+      return { status: 401, code: 'CAMPAIGNS_LOGIN_REQUIRED', error: 'Connectez-vous avec le mot de passe de ce compte.' };
     }
+    return { who, username: session?.username || '' };
+  };
+  router.identify = identify;
+  router.log = (entry) => accessStore.log(entry);
+  router.use((req, res, next) => {
+    const { who, username, status, code, error } = identify(req);
+    if (status) return res.status(status).json({ code, error });
+    const session = { username };
     if (!who || !who.permissions.has('view')) {
       return res.status(403).json({
         code: 'CAMPAIGNS_FORBIDDEN',

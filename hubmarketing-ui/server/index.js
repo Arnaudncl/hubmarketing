@@ -23,6 +23,7 @@ import { createTemplateGeneratorRouter } from './modules/template-generator/rout
 import { createSupplierImagesRouter } from './modules/supplier-images/router.js';
 import { createArrivalsSelectionRouter } from './modules/arrivals-selection/router.js';
 import { createCampaignsRouter } from './modules/campaigns/router.js';
+import { createInventoryRouter } from './modules/inventory/router.js';
 import {
   SAGE_DB_COOKIE,
   runInSageDbScope,
@@ -1896,8 +1897,9 @@ app.use('/api', (req, res, next) => {
   if (!authRequiredForClient(req) || authPublicPaths.has(req.path)) {
     return next();
   }
-  // /api/campaigns applique son propre contrôle (connexion avec mot de passe + droits par rôle).
+  // /api/campaigns et /api/inventaire appliquent leur propre contrôle (connexion avec mot de passe + droits par rôle).
   if (req.path === '/campaigns' || req.path.startsWith('/campaigns/')) return next();
+  if (req.path === '/inventaire' || req.path.startsWith('/inventaire/')) return next();
   if (req.method === 'GET'
     && (CAMPAIGNS_PAGE_READS.has(req.path) || CAMPAIGNS_PAGE_READ_PREFIXES.some((p) => req.path.startsWith(p)))
     // Données Sage brutes (prix d'achat) : jamais pour l'équipe de vente.
@@ -2303,6 +2305,42 @@ const campaignsRouter = createCampaignsRouter({
 });
 app.use('/api/campaigns', campaignsRouter);
 campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
+
+// Inventaires magasin (pages /inventaire et /inventaire/direction) : mêmes comptes et droits que Campagnes.
+// L'ajustement du stock passe par SageStockApi (Objets Métiers) : SAGE_STOCK_API_URL dans server.env.
+const SAGE_STOCK_API_URL = String(process.env.SAGE_STOCK_API_URL || 'http://127.0.0.1:5300').trim().replace(/\/+$/, '');
+const sageStockApi = SAGE_STOCK_API_URL ? {
+  status: async () => {
+    const response = await fetchWithTimeout(`${SAGE_STOCK_API_URL}/api/sage/config/database`, { headers: { Accept: 'application/json' } }, 5000);
+    if (!response.ok) return { ok: false, url: SAGE_STOCK_API_URL, error: `HTTP ${response.status}` };
+    const json = await response.json().catch(() => ({}));
+    return { ok: true, url: SAGE_STOCK_API_URL, database: String(json?.activeDatabaseName || json?.ActiveDatabaseName || '') };
+  },
+  push: async ({ depot, ref, realQty, user }) => {
+    const response = await fetchWithTimeout(`${SAGE_STOCK_API_URL}/api/sage/inventory/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ depotCode: depot, articleRef: ref, realQty, userId: user, deviceId: 'house-insight-inventaire' }),
+    }, 120000);
+    if (response.ok) return { ok: true };
+    return { ok: false, error: (await response.text().catch(() => '')).replace(/^"|"$/g, '') || `HTTP ${response.status}` };
+  },
+} : null;
+app.use('/api/inventaire', createInventoryRouter({
+  dataDir: OFFLINE_CACHE_DIR,
+  identify: (req) => campaignsRouter.identify(req),
+  log: (entry) => campaignsRouter.log(entry),
+  runQuery: (query, params) => runQuery(query, params),
+  runReportingQuery: (query, params) => runReportingQuery(query, params),
+  isReportingEnabled: () => SAGE_REPORTING_ENABLED,
+  salesLinesTable: TABLE_SALES_LINES,
+  salesFilterSql: SAGE_SALES_TODAY_BASE_FILTER,
+  stockTable: TABLE_STOCK,
+  depotNames: String(process.env.INVENTORY_DEPOTS || 'NORMANDIE,MAGENTA,EXPO MA').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
+  readDatabase: () => globalSageDatabase(),
+  scopedDatabase: () => scopedSageDatabase(),
+  sageApi: sageStockApi,
+}));
 campaignsAccounts = campaignsRouter;
 sageAdminUser = (req) => campaignsRouter.adminUser(req);
 app.use('/api/supplier-images', createSupplierImagesRouter({
@@ -12342,6 +12380,11 @@ app.get(['/campagne', '/campagne/', '/campagnes', '/campagnes/'], (_req, res) =>
   res.sendFile(path.join(CAMPAIGNS_PAGE_DIR, 'index.html'));
 });
 app.use('/campagnes', express.static(CAMPAIGNS_PAGE_DIR, { index: false, maxAge: 0 }));
+// Inventaires magasin : /inventaire (vendeurs, mobile) et /inventaire/direction (contrôle et validation Sage).
+const INVENTORY_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'inventaire');
+app.get(['/inventaire', '/inventaire/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'index.html')));
+app.get(['/inventaire/direction', '/inventaire/direction/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'direction.html')));
+app.use('/inventaire', express.static(INVENTORY_PAGE_DIR, { index: false, maxAge: 0 }));
 // Messagerie interne (page /chat et bulle /chat/widget.js incluse dans Campagnes et House Insight).
 app.use('/chat', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'chat'), { maxAge: 0 }));
 // Studio Canva : volet produits (le volet Canva est ouvert à côté par House Insight).

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inventaires · Direction · House Store</title>
+  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/inventaire/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">H</div>
+    <div class="grow">
+      <h1>House Store · Inventaires — Direction</h1>
+      <p><span class="dot"></span><span id="who" class="ellipsis">Connexion…</span></p>
+    </div>
+    <span id="sagePill" class="sage-pill" title="Service d'ajustement du stock Sage"><i class="fa-solid fa-database"></i> Sage…</span>
+    <a class="icon-btn" href="/inventaire" title="Page vendeurs" aria-label="Page vendeurs"><i class="fa-solid fa-mobile-screen"></i></a>
+    <button class="icon-btn" id="btnLogout" aria-label="Se déconnecter"><i class="fa-solid fa-right-from-bracket"></i></button>
+  </header>
+  <main class="bo">
+    <div class="bo-grid">
+      <aside class="sidebar">
+        <button class="btn primary block" id="btnNew" style="margin-bottom:12px"><i class="fa-solid fa-plus"></i> Demander un inventaire</button>
+        <div class="seg" id="statusFilter" role="group" aria-label="Filtre par statut" style="margin-bottom:10px;display:flex">
+          <button data-f="todo" class="on">À traiter</button><button data-f="open">En cours</button><button data-f="done">Clos</button>
+        </div>
+        <div id="list"></div>
+      </aside>
+      <section id="main" aria-live="polite"></section>
+    </div>
+  </main>
+  <script type="module" src="/inventaire/direction.js"></script>
+</body>
+</html>

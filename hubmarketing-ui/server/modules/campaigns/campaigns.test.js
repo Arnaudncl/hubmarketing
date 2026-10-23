@@ -609,7 +609,7 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
     const call = (p, opts = {}) => fetch(base + p, { ...opts, headers: { 'Content-Type': 'application/json', Cookie: cookie } });
     const me = await (await call('/me')).json();
     assert.equal(me.role, 'vendeur');
-    assert.deepEqual(me.permissions.sort(), ['labels.print', 'view']);
+    assert.deepEqual(me.permissions.sort(), ['hflow', 'inventory.count', 'labels.print', 'view']);
     const listText = await (await call('/')).text();
     const list = JSON.parse(listText).campaigns;
     assert.deepEqual(list.map((c) => c.name), ['Soldes']);
@@ -642,7 +642,7 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
 
 test('rôles : équipe de vente toujours présente, admin avec les étiquettes', () => {
   const access = sanitizeAccess({ roles: { admin: {}, gerant: { label: 'Gérant', permissions: ['view', 'labels.print', 'discounts.edit'] } }, users: [{ username: 'v', role: 'vendeur' }] });
-  assert.deepEqual(access.roles.vendeur.permissions, ['view', 'labels.print']);
+  assert.deepEqual(access.roles.vendeur.permissions, ['view', 'labels.print', 'inventory.count', 'hflow']);
   assert.equal(access.users[0].role, 'vendeur');
   assert.ok(access.roles.admin.permissions.includes('labels.print'));
   // Défini par les droits : un rôle créé à la main avec les seules étiquettes est traité comme l'équipe de vente.

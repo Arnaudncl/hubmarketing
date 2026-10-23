@@ -51,14 +51,21 @@ export const PERMISSIONS = [
   { key: 'publish', label: 'Étape 5 · diffusion et reporting' },
   { key: 'outlook.sync', label: 'Lancer la synchronisation Outlook' },
   { key: 'labels.print', label: 'Magasin · étiquettes promo et PLV' },
+  { key: 'inventory.count', label: 'Inventaire · compter et envoyer à la direction (page /inventaire)' },
+  { key: 'inventory.request', label: 'Inventaire · demander un inventaire, consulter les comptages' },
+  { key: 'inventory.validate', label: 'Inventaire · valider les écarts et ajuster le stock Sage' },
+  { key: 'hflow', label: 'Portail · lien vers H-Flow (préparation et remise des commandes, connexion H-Flow à part)' },
   { key: 'admin', label: 'Administration (droits, tableau de bord)' },
 ];
 const PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
+// Droits existant avant l'ajout de l'inventaire : un fichier de droits enregistré sans liste
+// « knownPermissions » ne connaissait que ceux-là (voir sanitizeAccess).
+const LEGACY_PERMISSION_KEYS = ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'promotions.apply', 'creation.ai', 'publish', 'outlook.sync', 'labels.print', 'admin'];
 
 export const DEFAULT_ROLES = {
   admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
-  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync', 'labels.print'] },
-  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print'] },
+  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'hflow'] },
+  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'inventory.count', 'hflow'] },
   lecture: { label: 'Lecture seule', permissions: ['view'] },
 };
 
@@ -103,6 +110,14 @@ export function sanitizeAccess(raw) {
       permissions: [...new Set((Array.isArray(r?.permissions) ? r.permissions : []).filter((p) => PERMISSION_KEYS.includes(p)))],
     };
   }
+  // Droit apparu après le dernier enregistrement : les rôles par défaut (gérant, équipe de vente) le reçoivent
+  // une fois. Ensuite la liste est mémorisée et un droit décoché par l'administrateur le reste.
+  const known = new Set(Array.isArray(raw?.knownPermissions) ? raw.knownPermissions : LEGACY_PERMISSION_KEYS);
+  for (const [id, def] of Object.entries(DEFAULT_ROLES)) {
+    if (!roles[id] || id === 'admin') continue;
+    const added = def.permissions.filter((p) => !known.has(p) && !roles[id].permissions.includes(p));
+    roles[id].permissions.push(...added);
+  }
   // Le rôle admin garde toujours toutes les permissions ; les rôles lecture et équipe de vente existent toujours.
   roles.admin = { label: roles.admin?.label || DEFAULT_ROLES.admin.label, permissions: [...PERMISSION_KEYS] };
   if (!roles.lecture) roles.lecture = { ...DEFAULT_ROLES.lecture };
@@ -121,7 +136,7 @@ export function sanitizeAccess(raw) {
     if (Array.isArray(u?.menus)) user.menus = [...new Set(u.menus.map((m) => str(m, 40).toLowerCase()).filter((m) => /^[a-z0-9_-]+$/.test(m)))].slice(0, 60);
     users.push(user);
   }
-  return { roles, users };
+  return { roles, users, knownPermissions: [...PERMISSION_KEYS] };
 }
 
 export function resolveAccess(access, username, { serverLocal = false, envAdmins = [] } = {}) {
