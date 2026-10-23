@@ -1,7 +1,7 @@
 // Portail http://house/ : une tuile par outil, filtrée par les droits du compte House Insight
 // (mêmes rôles que Campagnes et Inventaire, voir campaigns/access.js).
 import crypto from 'node:crypto';
-import { isStoreRole } from '../campaigns/access.js';
+import { canAccessApp } from '../campaigns/applications.js';
 
 const has = (who, perm) => !!who?.permissions?.has?.(perm);
 
@@ -9,34 +9,34 @@ export const PORTAL_APPS = [
   {
     id: 'campagnes', label: 'Campagnes', icon: 'fa-bullhorn', color: '#ea580c',
     description: 'Calendrier des promotions, remises, visuels et étiquettes promo.',
-    href: '/campagne', allowed: (who) => has(who, 'view'),
+    href: '/campagne', allowed: (who) => canAccessApp(who, 'campaigns'),
   },
   {
-    id: 'inventaire', label: 'Inventaire magasin', icon: 'fa-clipboard-check', color: '#00a859',
-    description: 'Consulter le stock, compter un rayon, imprimer des étiquettes.',
-    href: '/inventaire', allowed: (who) => has(who, 'inventory.count'),
+    id: 'inventaire', label: 'Magasin', icon: 'fa-clipboard-check', color: '#00a859',
+    description: 'Stock, devis, commandes Sage, inventaires et étiquettes.',
+    href: '/inventaire', allowed: (who) => canAccessApp(who, 'store'),
   },
   {
-    id: 'inventaire-direction', label: 'Inventaire direction', icon: 'fa-scale-balanced', color: '#2563eb',
-    description: 'Demander un inventaire, contrôler les écarts, ajuster le stock Sage.',
-    href: '/inventaire/direction', allowed: (who) => has(who, 'inventory.request') || has(who, 'inventory.validate'),
+    id: 'inventaire-direction', label: 'Inventaire', icon: 'fa-scale-balanced', color: '#2563eb',
+    description: 'Compter, demander ou valider les inventaires selon vos droits.',
+    href: '/inventaire/direction', allowed: (who) => canAccessApp(who, 'inventory'),
   },
   {
     id: 'house-insight', label: 'House Insight', icon: 'fa-chart-pie', color: '#7c3aed',
     description: 'Ventes, stock, clients, catalogue et outils marketing.',
     // Application complète (prix d'achat, marges) : pas pour l'équipe de vente.
-    href: '/app/', allowed: (who) => !!who && !isStoreRole(who),
+    href: '/app/', allowed: (who) => canAccessApp(who, 'insight'),
   },
   {
     id: 'hflow', label: 'H-Flow', icon: 'fa-truck-ramp-box', color: '#0f766e',
     description: 'Préparation et remise des commandes clients au quai.',
     // Passe par un ticket de connexion (voir createTicketStore) : H-Flow est sur une autre adresse.
-    href: '/api/portal/open/hflow', allowed: (who) => has(who, 'hflow'),
+    href: '/api/portal/open/hflow', allowed: (who) => canAccessApp(who, 'hflow'),
   },
 ];
 
 export const appsFor = (who) => PORTAL_APPS.filter((a) => a.allowed(who))
-  .map(({ allowed, ...a }) => a);
+  .map(({ allowed, ...a }) => a.id === 'inventaire-direction' && !has(who, 'inventory.request') && !has(who, 'inventory.validate') ? { ...a, href: '/inventaire?tab=inventaires' } : a);
 
 // Tickets de connexion H-Flow : usage unique, courte durée, gardés en mémoire.
 // H-Flow les échange auprès de House Insight depuis la même machine (127.0.0.1).

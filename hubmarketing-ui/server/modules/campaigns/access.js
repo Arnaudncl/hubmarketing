@@ -4,6 +4,7 @@
 // - CAMPAIGNS_ADMINS (server.env) : comptes toujours administrateurs (évite de se retrouver bloqué).
 // - Le serveur lui-même (loopback / IP de service) est administrateur.
 import fs from 'node:fs';
+import { applicationFlags, effectiveApplications, legacyApplications, HFlowRoles } from './applications.js';
 import path from 'node:path';
 import process from 'node:process';
 import crypto from 'node:crypto';
@@ -54,7 +55,8 @@ export const PERMISSIONS = [
   { key: 'inventory.count', label: 'Inventaire · compter et envoyer à la direction (page /inventaire)' },
   { key: 'inventory.request', label: 'Inventaire · demander un inventaire, consulter les comptages' },
   { key: 'inventory.validate', label: 'Inventaire · valider les écarts et ajuster le stock Sage' },
-  { key: 'hflow', label: 'Portail · lien vers H-Flow (préparation et remise des commandes, connexion H-Flow à part)' },
+  { key: 'sales.create', label: 'Magasin · créer et transmettre devis et bons de commande Sage' },
+  { key: 'hflow', label: 'Ancien droit H-Flow (les accès sont désormais gérés dans Applications)' },
   { key: 'admin', label: 'Administration (droits, tableau de bord)' },
 ];
 const PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
@@ -64,8 +66,8 @@ const LEGACY_PERMISSION_KEYS = ['view', 'planning.edit', 'products.edit', 'disco
 
 export const DEFAULT_ROLES = {
   admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
-  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'hflow'] },
-  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'inventory.count', 'hflow'] },
+  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'hflow', 'sales.create'] },
+  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'inventory.count', 'hflow', 'sales.create'] },
   lecture: { label: 'Lecture seule', permissions: ['view'] },
 };
 
@@ -107,6 +109,8 @@ export function sanitizeAccess(raw) {
     if (!key) continue;
     roles[key] = {
       label: str(r?.label, 60) || key,
+      applications: applicationFlags(r?.applications),
+      hflowRole: HFlowRoles.includes(r?.hflowRole) ? r.hflowRole : 'vendeur',
       permissions: [...new Set((Array.isArray(r?.permissions) ? r.permissions : []).filter((p) => PERMISSION_KEYS.includes(p)))],
     };
   }
@@ -122,6 +126,10 @@ export function sanitizeAccess(raw) {
   roles.admin = { label: roles.admin?.label || DEFAULT_ROLES.admin.label, permissions: [...PERMISSION_KEYS] };
   if (!roles.lecture) roles.lecture = { ...DEFAULT_ROLES.lecture };
   if (!roles[STORE_ROLE]) roles[STORE_ROLE] = { ...DEFAULT_ROLES[STORE_ROLE] };
+  for (const [id, role] of Object.entries(roles)) {
+    role.applications = id === 'admin' ? effectiveApplications({ isAdmin: true }) : { ...legacyApplications(role), ...applicationFlags(role.applications) };
+    role.hflowRole = id === 'admin' ? 'admin' : (role.hflowRole || 'vendeur');
+  }
   const seen = new Set();
   const users = [];
   for (const u of Array.isArray(raw?.users) ? raw.users : []) {
@@ -130,7 +138,7 @@ export function sanitizeAccess(raw) {
     seen.add(username);
     const role = roles[str(u?.role, 30)] ? str(u.role, 30) : 'lecture';
     const auth = u?.auth === 'local' ? 'local' : 'windows';
-    const user = { username, displayName: str(u?.displayName, 80), role, active: u?.active !== false, auth };
+    const user = { username, displayName: str(u?.displayName, 80), role, active: u?.active !== false, auth, applicationOverrides: applicationFlags(u?.applicationOverrides) };
     if (auth === 'local' && typeof u?.passwordHash === 'string' && u.passwordHash.startsWith('scrypt$')) user.passwordHash = u.passwordHash;
     // Menus de l'interface principale visibles pour ce compte (absent = menus par défaut du rôle, côté interface).
     if (Array.isArray(u?.menus)) user.menus = [...new Set(u.menus.map((m) => str(m, 40).toLowerCase()).filter((m) => /^[a-z0-9_-]+$/.test(m)))].slice(0, 60);
@@ -148,7 +156,8 @@ export function resolveAccess(access, username, { serverLocal = false, envAdmins
   const user = (access.users || []).find((u) => u.username === name && u.active);
   const role = user && access.roles[user.role];
   if (!role) return null;
-  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, permissions: new Set(role.permissions) };
+  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, permissions: new Set(role.permissions),
+    applications: { ...role.applications, ...user.applicationOverrides }, hflowRole: role.hflowRole || 'vendeur' };
 }
 
 // Contrôle d'une modification des produits/remises selon les droits.
@@ -191,12 +200,19 @@ export function createAccessStore({ dataDir }) {
     // Les mots de passe ne transitent jamais par cette sauvegarde : on reprend les hachages existants.
     // Les menus sont repris aussi quand l'écran qui enregistre ne les gère pas (page Campagnes).
     save(raw, by) {
-      const existing = new Map((this.get().users || []).map((u) => [u.username, u]));
+      const previous = this.get();
+      const existing = new Map((previous.users || []).map((u) => [u.username, u]));
       const incoming = {
         ...raw,
+        knownPermissions: Array.isArray(raw?.knownPermissions) ? raw.knownPermissions : previous.knownPermissions,
+        roles: Object.fromEntries(Object.entries(raw?.roles || {}).map(([id, role]) => [id, { ...role,
+          applications: role?.applications ?? previous.roles[id]?.applications,
+          hflowRole: role?.hflowRole ?? previous.roles[id]?.hflowRole,
+        }])),
         users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => {
           const prev = existing.get(normalizeUser(u?.username));
-          return { ...u, passwordHash: prev?.passwordHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus };
+          return { ...u, passwordHash: prev?.passwordHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus,
+            applicationOverrides: u?.applicationOverrides && typeof u.applicationOverrides === 'object' ? u.applicationOverrides : prev?.applicationOverrides };
         }),
       };
       const clean = { ...sanitizeAccess(incoming), updatedAt: new Date().toISOString(), updatedBy: by };

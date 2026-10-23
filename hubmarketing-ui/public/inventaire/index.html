@@ -1,35 +1,42 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" class="h-full bg-slate-50">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f172a">
-  <title>Inventaire · House Store</title>
-  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
+  <title>Magasin · House Store</title>
+  <link rel="stylesheet" href="/inventaire/vendor/reference.css">
   <link rel="stylesheet" href="/inventaire/styles.css">
+  <link rel="stylesheet" href="/inventaire/reference-skin.css">
   <script src="/portail/appbar.js" defer></script>
   <script src="/campagnes/vendor/jsbarcode/JsBarcode.all.min.js" defer></script>
 </head>
 <body>
-  <div class="shell">
+  <div id="app" class="shell">
     <header class="topbar">
-      <span data-portal-switcher></span>
-      <div class="logo">H</div>
+      <div class="brand-mark"><span data-portal-switcher></span><span class="brand-letter" aria-hidden="true">H</span></div>
       <div class="grow">
-        <h1>House Store · Magasin</h1>
+        <h1>House Store - Magasin</h1>
         <p><span class="dot"></span><span id="who" class="ellipsis">Connexion…</span></p>
       </div>
-      <button class="icon-btn" id="btnLabels" aria-label="Étiquettes à imprimer"><i class="fa-solid fa-tags"></i><span class="badge-dot" id="labelsBadge" hidden>0</span></button>
-      <button class="icon-btn" id="btnLogout" aria-label="Se déconnecter"><i class="fa-solid fa-right-from-bracket"></i></button>
+      <div class="header-actions">
+        <button class="icon-btn notification-btn" id="btnInventory" aria-label="Demandes d’inventaire" title="Demandes d’inventaire"><i class="fa-solid fa-bell"></i><span class="badge-dot" id="inventoryAlertBadge" hidden>0</span></button>
+        <button class="icon-btn" id="btnSeller" aria-label="Choisir le vendeur Sage" title="Vendeur Sage" hidden><i class="fa-solid fa-user-check"></i></button>
+        <button class="icon-btn cart-btn" id="btnSale" aria-label="Panier de vente" title="Panier de vente" hidden><i class="fa-solid fa-bag-shopping"></i><span class="badge-dot" id="saleBadge" hidden>0</span></button>
+        <button class="icon-btn logout-btn" id="btnLogout" hidden aria-label="Se déconnecter" title="Se déconnecter"><i class="fa-solid fa-right-from-bracket"></i></button>
+      </div>
+      <button id="btnLabels" hidden aria-label="Étiquettes"><span id="labelsBadge" hidden>0</span></button>
     </header>
     <main class="content" id="view" aria-live="polite"></main>
-    <nav class="bottomnav" aria-label="Navigation">
-      <button data-tab="stock" class="on"><i class="fa-solid fa-boxes-stacked"></i>Stock</button>
-      <button data-tab="inventaires"><i class="fa-solid fa-clipboard-check"></i>Inventaire<span class="badge-dot" id="openBadge" hidden>0</span></button>
-      <button data-tab="etiquettes"><i class="fa-solid fa-tags"></i>Étiquettes</button>
-      <button data-tab="suivi"><i class="fa-solid fa-clock-rotate-left"></i>Suivi</button>
+    <nav class="bottomnav" aria-label="Navigation Magasin">
+      <button data-tab="stock" class="on"><i class="fa-solid fa-boxes-stacked"></i><span>Stock</span></button>
+      <button data-tab="vente" id="navSale" hidden><i class="fa-solid fa-bag-shopping"></i><span>Vente</span></button>
+      <button data-tab="inventaires"><i class="fa-solid fa-clipboard-check"></i><span>Inventaire</span><span class="badge-dot" id="openBadge" hidden>0</span></button>
+      <button data-tab="suivi"><i class="fa-solid fa-file-circle-check"></i><span>Suivi Docs</span></button>
+      <a href="/inventaire/direction" id="navDirection" hidden><i class="fa-solid fa-shield-halved"></i><span>Direction</span></a>
     </nav>
   </div>
+  <script type="module" src="/inventaire/reference-ui.js"></script>
   <script type="module" src="/inventaire/vendeur.js"></script>
 </body>
 </html>

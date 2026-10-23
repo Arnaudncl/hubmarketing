@@ -23,7 +23,9 @@ import { createTemplateGeneratorRouter } from './modules/template-generator/rout
 import { createSupplierImagesRouter } from './modules/supplier-images/router.js';
 import { createArrivalsSelectionRouter } from './modules/arrivals-selection/router.js';
 import { createCampaignsRouter } from './modules/campaigns/router.js';
+import { canAccessApp, effectiveApplications } from './modules/campaigns/applications.js';
 import { appsFor, createTicketStore } from './modules/portal/apps.js';
+import { createSageSalesClient } from './modules/sales/client.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
 import {
   SAGE_DB_COOKIE,
@@ -1895,7 +1897,7 @@ app.use('/api', (req, res, next) => {
     });
   }
 
-  if (!authRequiredForClient(req) || authPublicPaths.has(req.path)) {
+  if (authPublicPaths.has(req.path)) {
     return next();
   }
   // /api/campaigns et /api/inventaire appliquent leur propre contrôle (connexion avec mot de passe + droits par rôle).
@@ -1909,6 +1911,7 @@ app.use('/api', (req, res, next) => {
 
   const token = getAuthTokenFromReq(req);
   const session = verifyAuthToken(token);
+  if (!session && !authRequiredForClient(req)) return next();
   // La liste allowedUsers ne concerne que les comptes Windows : un compte House Insight est autorisé par son existence.
   if (!session || (session.mode !== 'local' && !isAllowedUser(session.username))) {
     return res.status(401).json({
@@ -1917,6 +1920,8 @@ app.use('/api', (req, res, next) => {
       message: 'Connexion requise.',
     });
   }
+  const profile = campaignsAccounts?.profileFor(session.username);
+  if (!canAccessApp(profile, 'insight')) return res.status(403).json({ok:false,code:'APP_FORBIDDEN',message:'Accès House Insight non autorisé pour ce compte.'});
   req.hiAuth = session;
   return next();
 });
@@ -2073,6 +2078,8 @@ app.post('/api/system/auth/login', (req, res) => {
         message: result.code === 'NOT_LOCAL_ACCOUNT' ? 'Identifiant ou mot de passe incorrect.' : result.error,
       });
     }
+    const loginProfile = campaignsAccounts.profileFor(username);
+    if (!canAccessApp(loginProfile, 'insight')) return res.status(403).json({ok:false,message:'Votre rôle ne donne pas accès à House Insight. Utilisez le portail pour vos applications.'});
     const canonicalUsername = username;
 
     const sessionHours = normalizeSessionHours(accessControlRuntime.sessionHours);
@@ -2342,6 +2349,7 @@ app.use('/api/inventaire', createInventoryRouter({
   readDatabase: () => globalSageDatabase(),
   scopedDatabase: () => scopedSageDatabase(),
   sageApi: sageStockApi,
+  sageSalesApi: createSageSalesClient({ baseUrl: String(process.env.SAGE_SALES_API_URL || SAGE_STOCK_API_URL) }),
 }));
 campaignsAccounts = campaignsRouter;
 sageAdminUser = (req) => campaignsRouter.adminUser(req);
@@ -2354,7 +2362,7 @@ const portalTickets = createTicketStore();
 app.get('/api/portal/me', (req, res) => {
   const { who, username, status, code, error } = campaignsRouter.identify(req);
   if (status) return res.status(status).json({ code, error });
-  if (!who) return res.status(403).json({ code: 'PORTAL_FORBIDDEN', error: `Le compte « ${username} » n’a aucun accès. Demandez-le à l’administrateur.` });
+  if (!who || !canAccessApp(who, 'portal')) return res.status(403).json({ code: 'PORTAL_FORBIDDEN', error: `Le compte « ${username} » n’a aucun accès. Demandez-le à l’administrateur.` });
   res.json({
     user: { username: who.username, displayName: who.displayName || '', roleLabel: who.roleLabel },
     apps: appsFor(who),
@@ -2363,17 +2371,26 @@ app.get('/api/portal/me', (req, res) => {
 app.get('/api/portal/open/hflow', (req, res) => {
   const { who, status } = campaignsRouter.identify(req);
   if (status || !who) return res.redirect(302, '/');
-  if (!who.permissions.has('hflow')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à H-Flow non autorisé pour ce compte.');
-  const ticket = portalTickets.issue({ username: who.username, displayName: who.displayName || '', isAdmin: who.permissions.has('admin') });
+  if (!canAccessApp(who, 'hflow')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à H-Flow non autorisé pour ce compte.');
+  const ticket = portalTickets.issue({ username: who.username, displayName: who.displayName || '', isAdmin: who.permissions.has('admin'), role: who.hflowRole || (who.permissions.has('admin') ? 'admin' : 'vendeur') });
   campaignsRouter.log({ user: who.displayName || who.username, action: 'Ouverture H-Flow depuis le portail' });
   res.redirect(302, `${PORTAL_HFLOW_URL}api/auth/hi-sso?t=${ticket}`);
+});
+// Droits H-Flow relus pour les sessions nominatives, même après modification de rôle.
+app.get('/api/portal/hflow-access/:username', (req,res) => {
+  if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({error:'Introuvable.'});
+  const profile = campaignsAccounts.profileFor(req.params.username);
+  const managed = !!profile || campaignsAccounts.hasAccount(req.params.username);
+  res.json({managed,allowed:!!profile && canAccessApp(profile,'hflow'),role:profile?.isAdmin ? 'admin' : (profile?.hflowRole || 'vendeur')});
 });
 // Échange du ticket : uniquement H-Flow sur ce poste (les requêtes relayées pour http://house portent l'IP réelle).
 app.get('/api/portal/hflow-ticket/:ticket', (req, res) => {
   if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
   const payload = portalTickets.consume(req.params.ticket);
   if (!payload) return res.status(404).json({ error: 'Ticket inconnu ou expiré.' });
-  res.json(payload);
+  const profile = campaignsAccounts.profileFor(payload.username);
+  if (!profile || !canAccessApp(profile,'hflow')) return res.status(403).json({error:'Accès H-Flow retiré.'});
+  res.json({...payload, role:profile.isAdmin ? 'admin' : (profile.hflowRole || 'vendeur')});
 });
 app.use('/api/supplier-images', createSupplierImagesRouter({
   offlineCacheDir: OFFLINE_CACHE_DIR,

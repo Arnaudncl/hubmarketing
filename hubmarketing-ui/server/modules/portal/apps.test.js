@@ -10,7 +10,7 @@ test('portail : tuiles selon le rôle', () => {
   assert.deepEqual(ids(as('admin')), ['campagnes', 'inventaire', 'inventaire-direction', 'house-insight', 'hflow']);
   assert.deepEqual(ids(as('gerant')), ['campagnes', 'inventaire', 'inventaire-direction', 'house-insight', 'hflow']);
   // Équipe de vente : pas d'application complète (prix d'achat), pas de direction.
-  assert.deepEqual(ids(as('vendeur')), ['campagnes', 'inventaire', 'hflow']);
+  assert.deepEqual(ids(as('vendeur')), ['campagnes', 'inventaire', 'inventaire-direction', 'hflow']);
   assert.deepEqual(ids(as('lecture')), ['campagnes', 'house-insight']);
   assert.deepEqual(ids(null), []);
   // Validation seule : la page direction suffit.

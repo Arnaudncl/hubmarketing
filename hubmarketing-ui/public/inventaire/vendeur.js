@@ -3,6 +3,9 @@
 //  - Inventaire : comptage des demandes de la direction (ou comptage libre), puis envoi à la direction.
 //    Aucune validation ici : seul le back office (/inventaire/direction) ajuste le stock Sage.
 //  - Étiquettes : panier d'articles imprimé aux formats magasin (gondole 8 × 4 ou 7 × 20, planche ou rouleau).
+import { createSalesTab } from './sales.js';
+import { icon } from './vendor/icons.js';
+import { animateView } from './reference-ui.js';
 import {
   api, esc, fmtF, fmtQty, frDate, frDateTime, toast, beep, ensureSession, logout, modal, confirmBox, openScanner, printLabels, $,
 } from './common.js';
@@ -16,6 +19,8 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const state = {
   me: null,
   tab: 'stock',
+  stockDepot: 'ALL',
+  stockFamily: 'ALL',
   search: { q: '', rows: [], loading: false, error: '' },
   list: { rows: [], loading: false, error: '' },
   current: null, // inventaire ouvert au comptage
@@ -25,6 +30,7 @@ const state = {
   labelOpt: { formatId: 'gondole', mode: 'sheet', ...load(LABELS_OPT_KEY, {}) },
 };
 const view = $('#view');
+let salesTab;
 const scopeLabel = (inv) => {
   const t = state.me?.scopeTypes?.[inv.scope?.type] || '';
   const vals = (inv.scope?.labels?.length ? inv.scope.labels : inv.scope?.values || []).slice(0, 3).join(', ');
@@ -38,9 +44,13 @@ const statusChip = (s, label) => {
 
 // ── Navigation ───────────────────────────────────────────────────────────────
 function setTab(tab) {
+  if (state.me?.applications?.store === false && ['stock','vente','etiquettes'].includes(tab)) return;
+  if (state.me?.applications?.inventory === false && tab === 'inventaires') return;
   state.tab = tab;
   document.querySelectorAll('.bottomnav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  render();
+  if (tab === 'vente') salesTab?.open();
+  else { salesTab?.close(); render(); }
+  animateView(view);
   if (tab === 'inventaires' || tab === 'suivi') refreshList();
 }
 document.querySelector('.bottomnav').addEventListener('click', (e) => {
@@ -49,9 +59,13 @@ document.querySelector('.bottomnav').addEventListener('click', (e) => {
 });
 $('#btnLogout').addEventListener('click', logout);
 $('#btnLabels').addEventListener('click', () => setTab('etiquettes'));
+$('#btnInventory').addEventListener('click', () => setTab('inventaires'));
+$('#btnSale').addEventListener('click', () => setTab('vente'));
+$('#btnSeller').addEventListener('click', () => { setTab('vente'); view.querySelector('[data-sale-field="sellerCode"]')?.focus(); });
 
 function render() {
   if (state.tab === 'stock') renderStock();
+  else if (state.tab === 'vente') salesTab?.render();
   else if (state.tab === 'inventaires') (state.current ? renderCount() : renderInventories());
   else if (state.tab === 'etiquettes') renderLabels();
   else renderHistory();
@@ -61,6 +75,9 @@ function updateBadges() {
   const open = state.list.rows.filter((r) => r.status === 'open').length;
   $('#openBadge').hidden = !open;
   $('#openBadge').textContent = open;
+  $('#inventoryAlertBadge').hidden = !open;
+  $('#inventoryAlertBadge').textContent = open;
+  $('#btnInventory').classList.toggle('has-alert', open > 0);
   const n = state.labels.reduce((s, l) => s + (Number(l.qty) || 0), 0);
   $('#labelsBadge').hidden = !n;
   $('#labelsBadge').textContent = n > 99 ? '99+' : n;
@@ -69,22 +86,17 @@ function updateBadges() {
 // ── Stock ────────────────────────────────────────────────────────────────────
 let searchTimer;
 function renderStock() {
-  view.innerHTML = `
-    <div class="stack">
-      <h2 class="title"><i class="fa-solid fa-boxes-stacked"></i> Stock magasin</h2>
-      <div class="row">
-        <div class="search"><i class="fa-solid fa-magnifying-glass"></i>
-          <input id="q" class="field" type="search" inputmode="search" enterkeyhint="search" placeholder="Réf., désignation, code-barres…" value="${esc(state.search.q)}" autocomplete="off" aria-label="Rechercher un article"></div>
-        <button class="btn primary square" data-act="scan-stock" aria-label="Scanner un code-barres"><i class="fa-solid fa-barcode"></i></button>
-      </div>
-      <div id="results"></div>
-    </div>`;
+  view.innerHTML = '<section class="stack"><div class="row between"><h2 class="title">' + icon('boxes',20) + 'Stock magasin</h2><div class="row"><button class="btn soft sm" data-act="logout" aria-label="Se déconnecter" title="Se déconnecter">' + icon('log-in',14) + '</button><button class="btn soft sm" data-act="open-labels">' + icon('file-text',14) + 'Étiquettes</button></div></div>' +
+    '<div class="row"><div class="search">' + icon('search',19) + '<input id="q" class="field" type="search" inputmode="search" enterkeyhint="search" placeholder="Réf, désignation, code barre…" value="' + esc(state.search.q) + '" autocomplete="off" aria-label="Rechercher un article"></div><button class="btn primary square" data-act="scan-stock" aria-label="Scanner un code-barres">' + icon('qr-code',24) + '</button></div>' +
+    '<div id="stockFamilies" class="stock-filters"></div><div class="stock-tools"><label class="row" for="stockDepot">' + icon('warehouse',16) + '<span>Dépôt actif :</span><select id="stockDepot"><option value="ALL">Tous les dépôts</option>' +
+    state.me.depots.map(d => '<option value="' + esc(d) + '"' + (state.stockDepot === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('') + '</select></label><span id="product-count" style="white-space:nowrap">0 article</span></div><div id="results" class="stock-results"></div></section>';
   const input = $('#q');
   input.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(input.value), 300); });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(input.value); } });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(input.value); } });
   renderResults();
   if (!state.search.q && !matchMedia('(pointer:coarse)').matches) input.focus();
 }
+
 async function runSearch(q) {
   state.search.q = q.trim();
   if (state.search.q.length < 2) { state.search.rows = []; renderResults(); return; }
@@ -108,28 +120,30 @@ function renderResults() {
   const box = $('#results');
   if (!box) return;
   const s = state.search;
+  const families = [...new Set(s.rows.map(a => a.family).filter(Boolean))];
+  if (state.stockFamily !== 'ALL' && !families.includes(state.stockFamily)) state.stockFamily = 'ALL';
+  const filters = $('#stockFamilies');
+  if (filters) filters.innerHTML = [['ALL','Tous'], ...families.map(f => [f,f])].map(([value,label]) =>
+    '<button data-act="stock-family" data-v="' + esc(value) + '" class="' + (state.stockFamily === value ? 'on' : '') + '">' + esc(label) + '</button>').join('');
   if (s.loading) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-spinner fa-spin"></i>Recherche dans Sage…</div>'; return; }
-  if (s.error) { box.innerHTML = `<div class="empty"><i class="fa-solid fa-triangle-exclamation"></i>${esc(s.error)}</div>`; return; }
-  if (!s.q) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-barcode"></i>Tapez une référence, un nom, ou scannez l’étiquette d’un article.</div>'; return; }
-  if (!s.rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-box-open"></i>Aucun article trouvé.</div>'; return; }
-  box.innerHTML = `<p class="muted small" style="margin:0 0 8px">${s.rows.length} article(s)</p>${s.rows.map((a) => `
-    <article class="item">
-      <div class="row between" style="align-items:flex-start">
-        <div class="grow">
-          <div class="row wrap"><span class="tag">${esc(a.ref)}</span>${a.family ? `<span class="chip green">${esc(a.family)}</span>` : ''}</div>
-          <h3>${esc(a.name)}</h3>
-        </div>
-        <div class="price">${priceHtml(a)}<span class="muted small" style="display:block;font-weight:500">TTC</span></div>
-      </div>
-      <div class="stocks">${Object.entries(a.stocks).map(([d, q]) => `<div><span>${esc(d)}</span><b class="${q > 0 ? '' : 'zero'}">${fmtQty(q)}</b></div>`).join('')}</div>
-      <div class="row" style="margin-top:10px;justify-content:flex-end">
-        <button class="btn soft sm" data-act="add-label" data-ref="${esc(a.ref)}"><i class="fa-solid fa-tag"></i> Étiquette</button>
-      </div>
-    </article>`).join('')}`;
+  if (s.error) { box.innerHTML = '<div class="empty">' + icon('alert-triangle',26) + '<p>' + esc(s.error) + '</p></div>'; return; }
+  const rows = s.rows.filter(a => state.stockFamily === 'ALL' || a.family === state.stockFamily);
+  const count = $('#product-count'); if (count) count.textContent = rows.length + ' article(s)';
+  if (!s.q) { box.innerHTML = '<div class="empty">' + icon('scan',32) + '<p style="margin-top:10px">Recherchez une référence, un nom ou scannez une étiquette House Store.</p></div>'; return; }
+  if (!rows.length) { box.innerHTML = '<div class="empty">' + icon('boxes',32) + '<p style="margin-top:10px">Aucun article trouvé.</p></div>'; return; }
+  box.innerHTML = rows.map(a => {
+    const selectedDepot = state.stockDepot !== 'ALL' ? state.stockDepot : (state.me.depots.find(d => Number(a.stocks[d]) > 0) || state.me.depots[0]);
+    return '<article class="item"><div class="row between" style="align-items:flex-start"><div class="grow"><div class="row wrap" style="gap:5px"><span class="tag">' + esc(a.ref) + '</span>' + (a.family ? '<span class="chip green">' + esc(a.family) + '</span>' : '') + '</div><h3>' + esc(a.name) + '</h3></div><div class="price">' + priceHtml(a) + '<span class="muted small" style="display:block;font-weight:400;font-size:10px">' + (a.priceIsTtc ? 'TTC' : 'HT') + '</span></div></div>' +
+      '<div class="stocks">' + Object.entries(a.stocks).map(([depot,qty]) => '<div><span>' + esc(depot) + '</span><b class="' + (qty > 0 ? '' : 'zero') + '">' + fmtQty(qty) + '</b></div>').join('') + '</div><div class="stock-actions">' +
+      '<select id="sale-depot-' + esc(a.ref) + '" aria-label="Dépôt pour ' + esc(a.ref) + '">' + state.me.depots.map(d => '<option value="' + esc(d) + '"' + (d === selectedDepot ? ' selected' : '') + '>' + esc(d) + ' (' + fmtQty(a.stocks[d]) + ')</option>').join('') + '</select>' +
+      (state.me.permissions.includes('sales.create') ? '<button class="btn primary sm" data-act="add-sale" data-ref="' + esc(a.ref) + '">' + icon('shopping-bag',15) + 'Ajouter</button>' : '') +
+      '<button class="btn soft sm" data-act="add-label" data-ref="' + esc(a.ref) + '" aria-label="Créer une étiquette">' + icon('file-text',15) + '</button></div></article>';
+  }).join('');
 }
 
 // ── Inventaires à compter ────────────────────────────────────────────────────
 async function refreshList() {
+  if (state.me?.applications?.inventory === false) return;
   state.list.loading = true;
   try {
     const { rows } = await api('/');
@@ -388,11 +402,12 @@ async function addLabelFromCode(code) {
 // ── Suivi ────────────────────────────────────────────────────────────────────
 function renderHistory() {
   const rows = state.list.rows;
-  view.innerHTML = `<div class="stack">
-    <h2 class="title"><i class="fa-solid fa-clock-rotate-left"></i> Suivi des inventaires</h2>
-    ${rows.length ? rows.map((inv) => `<div>${inventoryCard(inv)}${inv.submittedAt ? `<p class="muted small" style="margin:4px 4px 0">Envoyé par ${esc(inv.submittedBy)} le ${frDateTime(inv.submittedAt)}${inv.validatedAt ? ` · validé par ${esc(inv.validatedBy)} le ${frDateTime(inv.validatedAt)}` : ''}</p>` : ''}</div>`).join('')
-      : `<div class="empty"><i class="fa-regular fa-folder-open"></i>${state.list.loading ? 'Chargement…' : 'Aucun inventaire.'}</div>`}
-  </div>`;
+  view.innerHTML = '<section class="stack"><h2 class="title">' + icon('file-check-2',20) + 'Suivi Docs</h2>' +
+    (salesTab ? '<h3 class="lbl">Devis et bons de commande</h3><div id="saleHistory" class="stack"><p class="muted small">Chargement…</p></div>' : '') +
+    (state.me?.applications?.inventory === false ? '' : '<h3 class="lbl">Inventaires</h3>' + (rows.length ? rows.map(inv => '<div>' + inventoryCard(inv) + (inv.submittedAt ? '<p class="muted small" style="margin:4px 4px 0">Envoyé par ' + esc(inv.submittedBy) + ' le ' + frDateTime(inv.submittedAt) + (inv.validatedAt ? ' · validé par ' + esc(inv.validatedBy) + ' le ' + frDateTime(inv.validatedAt) : '') + '</p>' : '') + '</div>').join('')
+      : '<div class="empty">' + icon('clipboard-check',28) + '<p>' + (state.list.loading ? 'Chargement…' : 'Aucun inventaire.') + '</p></div>')) + '</section>';
+  const history = $('#saleHistory');
+  if (history) salesTab.historyHtml().then(html => { if (history.isConnected) history.innerHTML = html; }).catch(e => { if (history.isConnected) history.textContent = e.message; });
 }
 
 // ── Événements ───────────────────────────────────────────────────────────────
@@ -402,6 +417,11 @@ view.addEventListener('click', (e) => {
   const { act, ref } = b.dataset;
   const i = Number(b.dataset.i);
   if (act === 'scan-stock') openScanner({ onCode: (code) => { state.search.q = code; renderStock(); return runSearch(code); } });
+  else if (act === 'add-sale') { const a = state.search.rows.find(x => x.ref === ref); if (a && salesTab) { salesTab.addFromStock(a, document.getElementById('sale-depot-' + ref)?.value); toast('Article ajouté au panier de vente.'); } }
+  else if (act === 'logout') logout();
+  else if (act === 'open-labels') setTab('etiquettes');
+  else if (act === 'stock-family') { state.stockFamily = b.dataset.v; renderResults(); }
+  else if (act === 'sale-open') salesTab?.openDocument(b.dataset.id).then(() => setTab('vente')).catch(e => toast(e.message, 'err'));
   else if (act === 'add-label') addLabel(ref);
   else if (act === 'open-inv') openInventory(b.dataset.id);
   else if (act === 'free') startFree();
@@ -428,7 +448,8 @@ view.addEventListener('click', (e) => {
 });
 view.addEventListener('change', (e) => {
   const t = e.target;
-  if (t.dataset.act === 'set') {
+  if (t.id === 'stockDepot') { state.stockDepot = t.value; renderResults(); }
+  else if (t.dataset.act === 'set') {
     const v = t.value.trim();
     if (v === '') return;
     countCode(t.dataset.ref, { set: Number(v) });
@@ -452,14 +473,27 @@ document.addEventListener('keydown', (e) => {
 // ── Démarrage ────────────────────────────────────────────────────────────────
 (async () => {
   try {
-    state.me = await ensureSession({ title: 'Inventaire magasin', subtitle: 'Connectez-vous avec votre compte House Insight pour consulter le stock et compter.' });
+    state.me = await ensureSession({ title: 'Magasin', subtitle: 'Connectez-vous avec votre compte House Insight pour le stock, les ventes et les inventaires.' });
   } catch (e) {
     view.innerHTML = `<div class="empty"><i class="fa-solid fa-triangle-exclamation"></i>${esc(e.message)}</div>`;
     return;
   }
+  const hasStore = state.me.applications?.store !== false;
+  const hasInventory = state.me.applications?.inventory !== false;
+  document.querySelector('[data-tab="stock"]').hidden = !hasStore;
+  document.querySelector('[data-tab="inventaires"]').hidden = !hasInventory;
+  $('#btnInventory').hidden = !hasInventory;
+  if (hasStore && state.me.permissions.includes('sales.create')) {
+    salesTab = createSalesTab({ view, me: state.me });
+    $('#navSale').hidden = false;
+    $('#btnSale').hidden = false;
+    $('#btnSeller').hidden = false;
+  }
   $('#who').textContent = `${state.me.displayName || state.me.username} · ${state.me.roleLabel || ''}`;
-  if (!state.me.permissions.includes('inventory.count')) document.querySelector('[data-tab="inventaires"]').hidden = true;
-  render();
+  $('#navDirection').hidden = !hasInventory || !state.me.permissions.some(p => ['inventory.request','inventory.validate','admin'].includes(p));
+  const requested = new URLSearchParams(location.search).get('tab');
+  if (!hasStore || (requested === 'inventaires' && hasInventory)) state.tab = 'inventaires';
+  setTab(state.tab);
   refreshList();
   setInterval(() => { if (!document.hidden && !state.current) refreshList(); }, 60000);
 })();

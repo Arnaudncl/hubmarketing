@@ -1,3 +1,4 @@
+import AccessRolesEditor from './AccessRolesEditor.jsx';
 import React, { useState, useRef, useEffect, useCallback, useMemo, lazy } from "react";
 import AssistantReportTable from "./AssistantReportTable.jsx";
 import JSZip from "jszip";
@@ -40593,6 +40594,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
   const [state, setState] = useState({ loading: true, saving: false, ready: false, loginRequired: false, error: "", message: "" });
   const [adminLogin, setAdminLogin] = useState({ username: "", password: "", loading: false, error: "" });
   const [roles, setRoles] = useState({});
+  const [accessMetadata, setAccessMetadata] = useState({applications:[],permissions:[]});
   const [users, setUsers] = useState([]);
   const [savedNames, setSavedNames] = useState(new Set());
   const [minLength, setMinLength] = useState(8);
@@ -40604,6 +40606,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
     const list = Array.isArray(j?.users) ? j.users : [];
     setRoles(j?.roles && typeof j.roles === "object" ? j.roles : {});
     setUsers(list);
+    setAccessMetadata({applications:j?.applications || [],permissions:j?.permissions || []});
     setSavedNames(new Set(list.map(u => u.username)));
     setMinLength(Number(j?.passwordMinLength) || 8);
     setDirty(false);
@@ -40641,7 +40644,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
   };
 
   const current = users.find(u => u.username === selected) || null;
-  const roleIsAdmin = (roleId) => String(roleId) === "admin";
+  const roleIsAdmin = (roleId) => String(roleId) === "admin" || roles[roleId]?.permissions?.includes("admin");
   const patch = (fields) => {
     setUsers(prev => prev.map(u => (u.username === selected ? { ...u, ...fields } : u)));
     setDirty(true);
@@ -40651,7 +40654,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
     let n = users.length + 1;
     while (users.some(u => u.username === `nouveau.compte${n}`)) n += 1;
     const username = `nouveau.compte${n}`;
-    setUsers(prev => [...prev, { username, displayName: "", role: "gerant", active: true, auth: "local", menus: DEFAULT_MENUS_BY_ROLE.gerant }]);
+    setUsers(prev => [...prev, { username, displayName: "", role: roles.vendeur ? "vendeur" : "lecture", active: true, auth: "local" }]);
     setSelected(username);
     setPassword("");
     setDirty(true);
@@ -40710,10 +40713,11 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
   const currentMenus = new Set(menusForAccount(current));
   return (
     <div style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:12,padding:12}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,marginBottom:10}}>
+      <style>{".house-accounts-layout{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:12px}@media(max-width:680px){.house-accounts-layout{grid-template-columns:minmax(0,1fr)}}"}</style>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,marginBottom:10,flexWrap:"wrap"}}>
         <div>
           <div style={{fontFamily:"'Montserrat','Open Sans',sans-serif",fontWeight:700,fontSize:15,color:T.ink}}>Comptes et profils</div>
-          <div style={{fontSize:11,color:T.ivoryMuted,marginTop:2}}>Chaque compte a son identifiant, son mot de passe, son rôle (droits Campagnes) et ses menus.</div>
+          <div style={{fontSize:11,color:T.ivoryMuted,marginTop:2}}>Attribuez un rôle à chaque compte et personnalisez ses accès si nécessaire.</div>
         </div>
         <div style={{display:"flex",gap:6}}>
           <button onClick={addAccount} disabled={!state.ready || state.saving} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#ecf3ff",color:T.blue,fontSize:11,fontWeight:700,cursor:"pointer"}}>+ Compte</button>
@@ -40745,7 +40749,9 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
           <button type="button" onClick={load} style={accountInputStyle}>Recharger les comptes et les rôles</button>
         )
       ) : (
-        <div style={{display:"grid",gridTemplateColumns:"minmax(180px,240px) 1fr",gap:12}}>
+        <div>
+          <AccessRolesEditor roles={roles} users={users} applications={accessMetadata.applications} permissions={accessMetadata.permissions} colors={T} onChange={next=>{setRoles(next);setDirty(true);}} />
+          <div className="house-accounts-layout">
           <div style={{display:"grid",gap:6,alignContent:"start"}}>
             {!users.length && <div style={{fontSize:12,color:T.ivoryMuted}}>Aucun compte. Ajoutez-en un.</div>}
             {users.map(u => {
@@ -40805,7 +40811,19 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
               {!(current.auth === "local" && current.hasPassword) && !password && (
                 <div style={{fontSize:11,color:T.red}}>Ce compte ne peut pas se connecter tant qu'aucun mot de passe n'est défini.</div>
               )}
-              <div style={accountLabelStyle}>Menus visibles</div>
+              <div style={accountLabelStyle}>Accès aux applications</div>
+              <div style={{fontSize:11,color:T.ivoryMuted}}>Les actions autorisées restent définies dans le rôle. Les exceptions ci-dessous concernent ce compte uniquement.</div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:8}}>
+                {accessMetadata.applications.map(a=>{
+                  const override=current.applicationOverrides?.[a.key];
+                  const inherited=!!roles[current.role]?.applications?.[a.key];
+                  return <label key={a.key} style={{display:"grid",gap:4,fontSize:12}}><b>{a.label}</b><select aria-label={"Accès "+a.label} style={accountInputStyle} disabled={currentIsAdmin} value={currentIsAdmin ? "true" : typeof override==="boolean" ? String(override) : "inherit"} onChange={e=>{
+                    const next={...current.applicationOverrides};if(e.target.value==="inherit")delete next[a.key];else next[a.key]=e.target.value==="true";patch({applicationOverrides:next});
+                  }}><option value="inherit">Rôle : {inherited ? "autorisé" : "refusé"}</option><option value="true">Autoriser pour ce compte</option><option value="false">Refuser pour ce compte</option></select></label>;
+                })}
+              </div>
+              {!currentIsAdmin && Object.keys(current.applicationOverrides||{}).length>0 && <button type="button" onClick={()=>patch({applicationOverrides:{}})} style={{...accountInputStyle,justifySelf:"start"}}>Reprendre tous les accès du rôle</button>}
+              <div style={accountLabelStyle}>Menus House Insight visibles</div>
               <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:8}}>
                 {menuAccessOptions.map(opt => (
                   <label key={opt.id} style={{display:"flex",alignItems:"center",gap:7,padding:"8px 9px",border:`1px solid ${T.border}`,borderRadius:9,background:"#fff",fontSize:12,color:T.ink,cursor:currentIsAdmin ? "default" : "pointer",opacity:currentIsAdmin ? 0.78 : 1}}>
@@ -40818,6 +40836,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
               {!currentIsAdmin && !Array.isArray(current.menus) && <div style={{fontSize:11,color:T.ivoryMuted}}>Menus par défaut du rôle : cochez/décochez pour les personnaliser.</div>}
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

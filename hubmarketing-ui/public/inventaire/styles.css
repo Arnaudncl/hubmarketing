@@ -171,3 +171,12 @@ table.tbl { border-collapse: separate; border-spacing: 0; width: 100%; font-size
 @media (max-width: 760px) { .docs { grid-template-columns: 1fr; } }
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 @media print { .topbar, .no-print { display: none !important; } }
+
+/* Vente dans Magasin */
+.bottomnav button { flex: 1; min-width: 0; padding: 6px 4px; }
+.sale-choice { display:grid; gap:4px; text-align:left; padding:12px; width:100%; border:1px solid var(--line); background:#fff; border-radius:12px; color:var(--ink); }
+.sale-choice span { font-size:12px; color:var(--muted); }
+.sale-choice:hover { border-color:var(--sage); background:var(--sage-50); }
+.sale-actions { display:grid; gap:10px; }
+.sale-fields .field { width:100%; }
+.sale-fields:disabled { opacity:.65; }

@@ -6,6 +6,8 @@
 //  - Stock et articles lus dans la base Sage (HOUSE) ; ventes et achats dans HOUSE_REPORTING.
 //  - Ajustement Sage : service SageStockApi (Objets Métiers), un mouvement d'entrée ou de sortie par article.
 import express from 'express';
+import { canAccessApp, effectiveApplications } from '../campaigns/applications.js';
+import { createSalesRouter } from '../sales/router.js';
 import {
   DEFAULT_DEPOTS, SCOPE_TYPES, STATUS, THRESHOLDS, normRef, cleanText, sanitizeScope, scopeWhereSql, buildScopeArticlesSql,
   lineFromArticle, applyCount, computeReview, planPush, statusAfterPush, sellerView, summary,
@@ -34,6 +36,7 @@ export function createInventoryRouter({
   depotNames = DEFAULT_DEPOTS,
   readDatabase = () => '', // base Sage lue par House Insight (HOUSE)
   scopedDatabase = () => '', // base de session de l'administrateur si ce n'est pas HOUSE ('' sinon)
+  sageSalesApi = null,
   sageApi = null, // { status(): { ok, database, error }, push({ depot, ref, realQty, user }): { ok, error } }
 }) {
   const router = express.Router();
@@ -54,13 +57,14 @@ export function createInventoryRouter({
     const { who, status, code, error } = identify(req);
     if (status) return res.status(status).json({ code, error });
     const perms = who?.permissions;
-    if (!perms || !['inventory.count', 'inventory.request', 'inventory.validate'].some((p) => perms.has(p))) {
+    if (!perms || (!canAccessApp(who, 'store') && !canAccessApp(who, 'inventory'))) {
       return res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: 'Votre compte n’a pas accès aux inventaires. Demandez l’accès à l’administrateur.' });
     }
     req.invUser = who;
     next();
   });
-  const can = (req, perm) => req.invUser.permissions.has(perm);
+  const can = (req, perm) => req.invUser.permissions.has(perm) && (!perm.startsWith('inventory.') || canAccessApp(req.invUser, 'inventory'));
+  const needStore = (req,res,next) => canAccessApp(req.invUser,'store') ? next() : res.status(403).json({error:'Votre rôle ne donne pas accès à Magasin.'});
   const need = (perm, message) => (req, res, next) => (can(req, perm) ? next() : res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: message }));
   const userOf = (req) => req.invUser.displayName || req.invUser.username;
   const isManager = (req) => can(req, 'inventory.request') || can(req, 'inventory.validate');
@@ -165,13 +169,16 @@ export function createInventoryRouter({
     return rows?.[0] || null;
   };
 
+  router.use('/sales', needStore, need('sales.create', 'Votre compte ne peut pas créer de document Sage.'), createSalesRouter({ dataDir, runQuery, readDatabase, scopedDatabase, sageSalesApi, log }));
+
   // ── Session et référentiels ────────────────────────────────────────────────
   router.get('/me', async (req, res) => {
     try {
       const u = req.invUser;
       res.json({
         username: u.username, displayName: u.displayName || '', roleLabel: u.roleLabel,
-        permissions: [...u.permissions].filter((p) => p.startsWith('inventory.') || p === 'admin' || p === 'labels.print'),
+        applications: effectiveApplications(u),
+        permissions: [...u.permissions].filter((p) => can(req, p)).filter((p) => p.startsWith('inventory.') || p === 'sales.create' || p === 'admin' || p === 'labels.print'),
         depots: (await depots()).map((d) => d.name), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
       });
     } catch (e) { fail(res, e, 'Lecture des dépôts Sage impossible'); }
@@ -290,6 +297,8 @@ export function createInventoryRouter({
       res.json({ sales: (sales || []).map(map), purchases: (purchases || []).map(map) });
     } catch (e) { fail(res, e, 'Lecture des documents impossible'); }
   });
+
+  router.use((req,res,next) => canAccessApp(req.invUser,'inventory') ? next() : res.status(403).json({error:'Votre rôle ne donne pas accès aux inventaires.'}));
 
   // ── Demandes d'inventaire ──────────────────────────────────────────────────
   const scopeArticles = async ({ depotNo, scope, includeZero }) => {

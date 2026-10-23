@@ -1,0 +1,29 @@
+export const APPLICATIONS = [
+  { key: 'portal', label: 'Portail', description: 'Accueil et sélecteur des applications' },
+  { key: 'campaigns', label: 'Campagnes', description: 'Planification et promotions' },
+  { key: 'store', label: 'Magasin', description: 'Stock, vente Sage et étiquettes' },
+  { key: 'inventory', label: 'Inventaire', description: 'Comptage, demandes et validation selon les droits détaillés' },
+  { key: 'insight', label: 'House Insight', description: 'Application complète et menus autorisés' },
+  { key: 'hflow', label: 'H-Flow', description: 'Quai, préparation et remise des commandes' },
+];
+export const APPLICATION_KEYS = APPLICATIONS.map(a => a.key);
+export const HFlowRoles = ['vendeur', 'dock', 'admin'];
+export const applicationFlags = (raw) => Object.fromEntries(APPLICATION_KEYS
+  .filter(k => typeof raw?.[k] === 'boolean').map(k => [k, raw[k]]));
+export function legacyApplications(who) {
+  const permissions = who?.permissions instanceof Set ? who.permissions : new Set(who?.permissions || []);
+  const has = p => permissions.has(p);
+  const storeRole = has('labels.print') && !['planning.edit','products.edit','discounts.edit','admin'].some(has);
+  return {
+    portal: true, campaigns: has('view'),
+    store: ['inventory.count','labels.print','sales.create'].some(has),
+    inventory: ['inventory.count','inventory.request','inventory.validate'].some(has),
+    insight: !storeRole, hflow: has('hflow'),
+  };
+}
+export function effectiveApplications(who) {
+  if (!who) return Object.fromEntries(APPLICATION_KEYS.map(k => [k, false]));
+  if (who.isAdmin || who.permissions?.has?.('admin')) return Object.fromEntries(APPLICATION_KEYS.map(k => [k, true]));
+  return { ...legacyApplications(who), ...applicationFlags(who.applications) };
+}
+export const canAccessApp = (who, key) => !!effectiveApplications(who)[key];

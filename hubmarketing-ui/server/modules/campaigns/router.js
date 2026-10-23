@@ -7,6 +7,7 @@
 //  - /outlook/* : synchronisation avec le calendrier Outlook (voir outlook-sync.js)
 //  - /admin/* : gestion des droits et tableau de bord administrateur
 import express from 'express';
+import { APPLICATIONS, effectiveApplications, canAccessApp } from './applications.js';
 import process from 'node:process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -116,7 +117,7 @@ export function createCampaignsRouter({
     if (!who) return null;
     return {
       username: who.username, displayName: who.displayName || '', role: who.role, roleLabel: who.roleLabel,
-      isAdmin: who.permissions.has('admin'), menus: who.menus || null,
+      isAdmin: who.permissions.has('admin'), menus: who.menus || null, applications: effectiveApplications(who), hflowRole: who.hflowRole || (who.permissions.has('admin') ? 'admin' : 'vendeur'),
     };
   };
 
@@ -151,12 +152,13 @@ export function createCampaignsRouter({
     return { who, username: session?.username || '' };
   };
   router.identify = identify;
+  router.hasAccount = (name) => accessStore.get().users.some(u => u.username === normalizeUser(name)) || router.isEnvAdmin(name);
   router.log = (entry) => accessStore.log(entry);
   router.use((req, res, next) => {
     const { who, username, status, code, error } = identify(req);
     if (status) return res.status(status).json({ code, error });
     const session = { username };
-    if (!who || !who.permissions.has('view')) {
+    if (!who || (!['/me','/me/password'].includes(req.path) && !who.permissions.has('admin') && (!canAccessApp(who, 'campaigns') || !who.permissions.has('view')))) {
       return res.status(403).json({
         code: 'CAMPAIGNS_FORBIDDEN',
         error: `Le compte « ${session?.username || ''} » n’a pas accès aux campagnes. Demandez l’accès à l’administrateur.`,
@@ -403,7 +405,7 @@ export function createCampaignsRouter({
 
   // ── Administration ─────────────────────────────────────────────────────────
   router.get('/admin/access', need('admin'), (_req, res) => {
-    res.json({ ...publicAccess(accessStore.get()), permissions: PERMISSIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH });
+    res.json({ ...publicAccess(accessStore.get()), permissions: PERMISSIONS, applications: APPLICATIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH });
   });
   router.post('/admin/users/:username/password', need('admin'), (req, res) => {
     const result = accessStore.setPassword(req.params.username, req.body?.password, userFrom(req));
@@ -414,9 +416,14 @@ export function createCampaignsRouter({
   });
   router.put('/admin/access', need('admin'), (req, res) => {
     try {
+      const incomingRoles = req.body?.roles || {};
+      const incomingUsers = Array.isArray(req.body?.users) ? req.body.users : [];
+      if (incomingUsers.some(u => !incomingRoles[u.role] && !['admin','lecture','vendeur'].includes(u.role))) return res.status(400).json({error:'Un rôle utilisé par un compte ne peut pas être supprimé.'});
+      const self = incomingUsers.find(u => normalizeUser(u.username) === req.campaignUser.username);
+      if (req.campaignUser.auth === 'local' && (!self || self.active === false || !(self.role === 'admin' || incomingRoles[self.role]?.permissions?.includes('admin')))) return res.status(400).json({error:'Vous ne pouvez pas retirer votre propre accès administrateur.'});
       const saved = accessStore.save(req.body, userFrom(req));
       log(req, 'Droits modifiés', null, `${saved.users.length} utilisateur(s), ${Object.keys(saved.roles).length} rôle(s)`);
-      res.json({ ...publicAccess(saved), permissions: PERMISSIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH });
+      res.json({ ...publicAccess(saved), permissions: PERMISSIONS, applications: APPLICATIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH });
     } catch (e) { res.status(500).json({ error: `Enregistrement des droits impossible : ${e.message}` }); }
   });
   router.get('/admin/dashboard', need('admin'), (_req, res) => {
@@ -768,7 +775,7 @@ export function createCampaignsRouter({
     const s = verifySession(readCookie(req, SESSION_COOKIE), sessionSecret);
     if (!s) return '';
     const who = resolveAccess(accessStore.get(), s.u, { envAdmins });
-    if (!who?.permissions.has('view') || (catalog && isStoreRole(who))) return '';
+    if (!who?.permissions.has('view') || !canAccessApp(who, 'campaigns') || (catalog && isStoreRole(who))) return '';
     return who.username;
   };
   // Administrateur House Insight connecté avec un mot de passe (compte House Insight ou Windows), sinon null.
