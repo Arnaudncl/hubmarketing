@@ -91,6 +91,9 @@ function DocumentView({ data, money, onOpenParty, onOpenProductByRef }) {
   const lines = (data.lines || []).filter((l) => l.ref || l.designation || num(l.amountHt));
   const isPurchase = doc.kind === "purchase";
   const qty = lines.reduce((s, l) => s + num(l.qty), 0);
+  // Colonnes affichées seulement si le document en a (comme dans Sage : gamme, remise de ligne).
+  const hasGamme = lines.some((l) => l.gamme);
+  const hasDiscount = lines.some((l) => l.discount);
   return (
     <>
       <Kpis items={[
@@ -113,7 +116,7 @@ function DocumentView({ data, money, onOpenParty, onOpenProductByRef }) {
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr>
-                {["Réf.", ...(isPurchase ? ["Réf. fourn."] : []), "Désignation", "Qté", "PU HT", "Montant HT"].map((h) => <th key={h} style={th}>{h}</th>)}
+                {["Réf.", ...(isPurchase ? ["Réf. fourn."] : []), "Désignation", ...(hasGamme ? ["Gamme"] : []), "Qté", "PU HT", ...(hasDiscount ? ["Remise"] : []), "Montant HT"].map((h) => <th key={h} style={th}>{h}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -124,12 +127,14 @@ function DocumentView({ data, money, onOpenParty, onOpenProductByRef }) {
                   </td>
                   {isPurchase ? <td style={{ ...td, fontFamily: "'DM Mono',monospace", color: "#64748b" }}>{l.supplierRef || "—"}</td> : null}
                   <td style={{ ...td, fontWeight: 600, minWidth: 220 }}>{l.designation || "—"}</td>
+                  {hasGamme ? <td style={{ ...td, whiteSpace: "nowrap" }}>{l.gamme ? <span style={pill("#f1f5f9", "#334155", "#e2e8f0")}>{l.gamme}</span> : "—"}</td> : null}
                   <td style={{ ...td, fontVariantNumeric: "tabular-nums" }}>{fmtQty(l.qty)}</td>
                   <td style={{ ...td, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{l.unitPriceHt ? money(Math.round(l.unitPriceHt)) : "—"}</td>
+                  {hasDiscount ? <td style={{ ...td, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", color: l.discount ? "#b45309" : "#94a3b8" }}>{l.discount ? (/^\d+$/.test(l.discount) ? money(num(l.discount)) : l.discount) : "—"}</td> : null}
                   <td style={{ ...td, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", fontWeight: 700 }}>{money(Math.round(l.amountHt))}</td>
                 </tr>
               ))}
-              {!lines.length && <tr><td colSpan={6} style={{ ...td, color: "#94a3b8" }}>Aucune ligne.</td></tr>}
+              {!lines.length && <tr><td colSpan={8} style={{ ...td, color: "#94a3b8" }}>Aucune ligne.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -198,7 +203,8 @@ export default function SageRecordModal({ apiBase, record, money, onClose, onOpe
   const current = stack[stack.length - 1] || null;
   const { loading, error, data } = useSageRecord(apiBase, current);
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    // Échap ferme d'abord la fiche produit ouverte par-dessus (panneau .psd), pas ce document.
+    const onKey = (e) => { if (e.key === "Escape" && !document.querySelector(".psd")) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -236,7 +242,9 @@ export default function SageRecordModal({ apiBase, record, money, onClose, onOpe
   }
 
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 1200, background: "rgba(15,23,42,.42)", backdropFilter: "blur(6px)", display: "grid", placeItems: "center", padding: 16 }}>
+    // Sous la fiche produit (panneau 1300, fiche complète 1000) : un article ouvert depuis une ligne
+    // s'affiche par-dessus, et le document réapparaît quand on le ferme.
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 990, background: "rgba(15,23,42,.42)", backdropFilter: "blur(6px)", display: "grid", placeItems: "center", padding: 16 }}>
       <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" style={{ width: "min(1080px, 96vw)", maxHeight: "90vh", overflow: "auto", background: "#f8fafc", borderRadius: 20, boxShadow: "0 30px 80px rgba(15,23,42,.3)", padding: 16 }}>
         <div style={{ ...card, padding: "18px 20px" }}>
           {header}

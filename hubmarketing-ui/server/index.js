@@ -15105,6 +15105,28 @@ app.get('/api/sage/global-search', async (req, res) => {
   }
 });
 
+// Libellés de gamme (AG_No -> EG_Enumere, ex. 110 -> "BLANC"). F_ARTGAMME n'est pas synchronisée dans
+// HOUSE_REPORTING : lecture ponctuelle sur la base Sage (comme /api/sage/article-colors), mise en cache.
+// En cas d'échec, le document s'affiche sans gamme plutôt que de tomber en erreur.
+const sageGammeLabelCache = new Map();
+async function resolveSageGammeLabels(gammeNos = []) {
+  const wanted = [...new Set(gammeNos.map((n) => Math.trunc(numOrZero(n))).filter((n) => n > 0))];
+  const missing = wanted.filter((n) => !sageGammeLabelCache.has(n));
+  if (missing.length) {
+    try {
+      const rows = await runQuery(`
+        SELECT TRY_CONVERT(int, AG_No) AS no, LTRIM(RTRIM(CAST(EG_Enumere AS NVARCHAR(255)))) AS label
+        FROM ${quoteSqlIdent(TABLE_ARTGAMME)}
+        WHERE AG_No IN (${missing.join(',')})
+      `);
+      (rows || []).forEach((r) => sageGammeLabelCache.set(Math.trunc(numOrZero(r?.no)), String(r?.label || '').trim()));
+    } catch (error) {
+      console.warn('[sage/document] gammes indisponibles :', error.message);
+    }
+  }
+  return new Map(wanted.map((n) => [n, sageGammeLabelCache.get(n) || '']));
+}
+
 // Détail d'un document Sage (en-tête + lignes) pour la vue "document" ouverte depuis la recherche.
 app.get('/api/sage/document', async (req, res) => {
   try {
@@ -15142,21 +15164,35 @@ app.get('/api/sage/document', async (req, res) => {
           TRY_CONVERT(float, l.DL_MontantHT) AS amountHt,
           TRY_CONVERT(float, l.DL_MontantTTC) AS amountTtc,
           TRY_CONVERT(datetime, l.DO_Date) AS docDate,
-          UPPER(LTRIM(RTRIM(CAST(l.CT_Num AS NVARCHAR(64))))) AS partyCode
+          UPPER(LTRIM(RTRIM(CAST(l.CT_Num AS NVARCHAR(64))))) AS partyCode,
+          TRY_CONVERT(int, l.AG_No1) AS gamme1,
+          TRY_CONVERT(int, l.AG_No2) AS gamme2,
+          TRY_CONVERT(float, l.DL_Remise01REM_Valeur) AS discountValue,
+          TRY_CONVERT(int, l.DL_Remise01REM_Type) AS discountType
         FROM ${TABLE_SALES_LINES} l
         WHERE l.DO_Piece = @piece AND l.DO_Domaine = @domain AND l.DO_Type = @docType
         ORDER BY l.DL_No
       `, params),
     ]);
-    const lines = (lineRows || []).map((r) => ({
-      ref: r?.ref || '',
-      designation: r?.designation || '',
-      supplierRef: r?.supplierRef || '',
-      qty: numOrZero(r?.qty),
-      unitPriceHt: numOrZero(r?.unitPriceHt),
-      amountHt: numOrZero(r?.amountHt),
-      amountTtc: numOrZero(r?.amountTtc),
-    }));
+    const gammeLabels = await resolveSageGammeLabels(
+      (lineRows || []).flatMap((r) => [r?.gamme1, r?.gamme2]),
+    );
+    const lines = (lineRows || []).map((r) => {
+      const discountValue = numOrZero(r?.discountValue);
+      const discountType = toDocTypeInt(r?.discountType);
+      return {
+        ref: r?.ref || '',
+        designation: r?.designation || '',
+        supplierRef: r?.supplierRef || '',
+        gamme: [r?.gamme1, r?.gamme2].map((no) => gammeLabels.get(numOrZero(no)) || '').filter(Boolean).join(' / '),
+        // Sage : type 0 = montant, 1 = pourcentage, 2 = unité.
+        discount: discountValue ? (discountType === 1 ? `${discountValue}%` : discountType === 2 ? `${discountValue} u.` : `${Math.round(discountValue)}`) : '',
+        qty: numOrZero(r?.qty),
+        unitPriceHt: numOrZero(r?.unitPriceHt),
+        amountHt: numOrZero(r?.amountHt),
+        amountTtc: numOrZero(r?.amountTtc),
+      };
+    });
     let header = headerRows?.[0] ? mapSageDocumentHeader(headerRows[0]) : null;
     // Tickets de caisse décentralisés : pas toujours d'en-tête synchronisé, on le reconstitue depuis les lignes.
     if (!header && lineRows?.length) {

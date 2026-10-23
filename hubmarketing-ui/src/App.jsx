@@ -13,7 +13,7 @@ import TemplateGeneratorModule from "./components/TemplateGeneratorModule.jsx";
 import CatalogueBetaView from "./components/CatalogueBetaView.jsx";
 import ArrivalsSelectionModule from "./components/ArrivalsSelectionModule.jsx";
 import CompactProductPanel from "./components/CompactProductPanel.jsx";
-import ProductSheetDrawer, { ProductRefHoverLauncher, DocumentsTab as ProductDocumentsTab } from "./components/ProductSheetDrawer.jsx";
+import ProductSheetDrawer, { DocumentsTab as ProductDocumentsTab } from "./components/ProductSheetDrawer.jsx";
 import { collectProductRefs } from "./components/productRefs.js";
 import SageRecordModal from "./components/SageRecordModal.jsx";
 
@@ -43761,16 +43761,12 @@ export default function App() {
       ...otherDocs,
     ];
   }, [sidebarProductSearch, supplierSearchDataset, hasLiveData, syncState.lastSync, remoteSearch]);
+  // Recherche, Bulle, scanner, liens de référence : la fiche s'ouvre en panneau par-dessus l'écran en cours
+  // (sans basculer sur le Catalogue), pour revenir à la fenêtre précédente en la fermant.
   const openCatalogFromSidebarSearch = useCallback((product) => {
-    const pid = toNum(product?.id || 0);
-    const q = String(product?.displayRef || product?.ref || product?.name || "").trim();
-    setActive("products");
-    setCatalogJump(prev => ({
-      filter: "all",
-      query: q,
-      openProductId: pid,
-      signal: prev.signal + 1,
-    }));
+    if (!product) return;
+    setProductSheet(product);
+    setGlobalProductModal((current) => (current ? product : current));
     setSidebarProductSearch("");
   }, []);
   const submitSidebarSearchToCatalog = useCallback((rawQuery = "") => {
@@ -43955,7 +43951,12 @@ export default function App() {
     if (!code) return;
     setSidebarProductSearch(code);
     const q = code.toLowerCase();
-    const direct = (PRODUCTS || []).find(p => (
+    // Référence exacte (ou déclinaison exacte) d'abord : "000022" ne doit pas ouvrir "1000022".
+    const exact = (PRODUCTS || []).find(p => (
+      [p?.displayRef, p?.ref, ...String(p?.variantRefs || "").split(/\s+/)]
+        .some(v => String(v || "").toLowerCase() === q)
+    ));
+    const direct = exact || (PRODUCTS || []).find(p => (
       [p?.displayRef, p?.ref, p?.variantRefs]
         .map(v => String(v || "").toLowerCase())
         .some(v => v.includes(q))
@@ -44067,41 +44068,7 @@ export default function App() {
     setProductSheet(found);
     return true;
   }, [findProductByRef]);
-  // Index réf./désignation -> produit pour reconnaître un produit affiché n'importe où (bouton "fiche" au survol).
-  const productSheetIndex = useMemo(() => {
-    const byRef = new Map();
-    const byId = new Map();
-    const byName = new Map();
-    (Array.isArray(PRODUCTS) ? PRODUCTS : []).forEach((product) => {
-      if (product?.id) byId.set(String(product.id), product);
-      collectProductRefs(product).forEach((ref) => { if (!byRef.has(ref)) byRef.set(ref, product); });
-      const name = mojibakeFix(product?.name || "").trim().toUpperCase();
-      if (name.length >= 8) byName.set(name, byName.has(name) ? null : product);
-    });
-    return { byRef, byId, byName };
-  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps -- PRODUCTS est muté en place, version signale les rechargements
-  const resolveProductFromText = useCallback((rawText, { explicit = false } = {}) => {
-    const text = String(rawText || "").trim().toUpperCase();
-    if (!text) return null;
-    const { byRef, byId, byName } = productSheetIndex;
-    if (explicit && byId.has(text)) return byId.get(text);
-    const direct = byRef.get(text) || byName.get(text);
-    if (direct) return direct;
-    // "Réf. ABC123", "ABC123 · Désignation"... : on cherche une référence parmi quelques mots.
-    const tokens = text.split(/[\s·|,;()[\]/]+/).map((t) => t.replace(/[.:]+$/, "")).filter((t) => t.length >= 4);
-    if (tokens.length > 5) return null;
-    for (const token of tokens) {
-      const hit = byRef.get(token);
-      if (hit) return hit;
-    }
-    return null;
-  }, [productSheetIndex]);
   const closeProductSheet = useCallback(() => setProductSheet(null), []);
-  // Si la fiche complète est ouverte, elle suit le produit affiché dans le panneau.
-  const openProductSheet = useCallback((product) => {
-    setProductSheet(product);
-    setGlobalProductModal((current) => (current ? product : current));
-  }, []);
   const openPurchaseLineProduct = useCallback((line = null, resolvedProduct = null) => {
     if (resolvedProduct && openProductModalById(resolvedProduct?.id)) return true;
     const refs = [
@@ -46588,7 +46555,7 @@ export default function App() {
           record={sageRecord}
           money={money}
           onClose={() => setSageRecord(null)}
-          onOpenProductByRef={(ref) => { setSageRecord(null); openCatalogFromSidebarCode(ref); }}
+          onOpenProductByRef={openCatalogFromSidebarCode}
           onOpenSupplier={(name) => { setSageRecord(null); window.dispatchEvent(new CustomEvent("hub:open-supplier", { detail: { name } })); }}
         />
       )}
@@ -46960,7 +46927,6 @@ export default function App() {
           marginLabel={formatMarginPct(resolveProductMarginPct(productSheet), 1)}
         />
       )}
-      {!isWebMobile && <ProductRefHoverLauncher resolve={resolveProductFromText} onOpen={openProductSheet} />}
       {productContextMenu.open && productContextMenu.product && (
         <div onClick={closeProductContextMenu} style={{position:"fixed",inset:0,zIndex:2200}}>
           <div

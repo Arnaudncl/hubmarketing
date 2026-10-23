@@ -1,7 +1,7 @@
 {
   "name": "hubmarketing-ui",
   "private": true,
-  "version": "1.0.166",
+  "version": "1.0.167",
   "main": "desktop/main.cjs",
   "type": "module",
   "scripts": {
