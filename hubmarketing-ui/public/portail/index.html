@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <title>House Store · Outils</title>
+  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
+  <style>
+    /* Portail http://house/ : une tuile par outil autorisé. Pas de CDN (réseau du magasin). */
+    :root { --ink: #0f172a; --ink-2: #1e293b; --muted: #64748b; --line: #e2e8f0; --bg: #f1f5f9; --sage: #00a859; --sage-600: #008f4c; --house: #ea580c; --red: #e11d48; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body { font: 15px/1.45 Inter, "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: var(--ink); background: var(--bg); min-height: 100vh; -webkit-font-smoothing: antialiased; }
+    button, input { font: inherit; color: inherit; }
+    [hidden] { display: none !important; }
+    .top { background: var(--ink); color: #fff; padding: 14px 16px; padding-top: calc(14px + env(safe-area-inset-top)); }
+    .top-in { max-width: 1040px; margin: 0 auto; display: flex; align-items: center; gap: 12px; }
+    .logo { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(45deg, var(--sage), var(--house)); display: grid; place-items: center; font-weight: 800; font-size: 19px; flex: none; }
+    .top h1 { margin: 0; font-size: 16px; line-height: 1.2; }
+    .top p { margin: 0; font-size: 12px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .grow { flex: 1; min-width: 0; }
+    .icon-btn { background: transparent; border: 0; color: #cbd5e1; height: 40px; padding: 0 12px; border-radius: 10px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
+    .icon-btn:hover { background: var(--ink-2); color: #fff; }
+    .icon-btn:focus-visible, .tile:focus-visible, .btn:focus-visible { outline: 2px solid var(--sage); outline-offset: 2px; }
+    @media (max-width: 520px) { .icon-btn span { display: none; } }
+    main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 40px; }
+    .hello { margin: 0 0 4px; font-size: 22px; letter-spacing: -.01em; }
+    .sub { margin: 0 0 20px; color: var(--muted); }
+    .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+    @media (max-width: 600px) { .grid { grid-template-columns: 1fr; gap: 10px; } .hello { font-size: 19px; } }
+    .tile { display: flex; align-items: center; gap: 14px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 16px; color: inherit; text-decoration: none; box-shadow: 0 1px 2px rgba(15,23,42,.06); transition: transform .12s, box-shadow .12s, border-color .12s; min-height: 88px; }
+    .tile:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(15,23,42,.1); border-color: #cbd5e1; }
+    .tile:active { transform: scale(.99); }
+    .tile .ic { width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; color: #fff; font-size: 22px; flex: none; }
+    .tile h2 { margin: 0; font-size: 16px; }
+    .tile p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+    .tile .go { margin-left: auto; color: #94a3b8; flex: none; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
+    .login { max-width: 380px; margin: 8vh auto 0; text-align: center; }
+    .login .logo { margin: 0 auto 12px; width: 52px; height: 52px; font-size: 24px; color: #fff; }
+    .login h2 { margin: 0; font-size: 20px; }
+    .login form { text-align: left; margin-top: 16px; display: grid; gap: 12px; }
+    label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 6px; }
+    .field { width: 100%; background: #f8fafc; border: 1px solid var(--line); border-radius: 12px; padding: 12px; outline: none; font-size: 16px; }
+    .field:focus { border-color: var(--sage); background: #fff; box-shadow: 0 0 0 3px rgba(0,168,89,.15); }
+    .btn { border: 0; border-radius: 12px; padding: 12px 16px; font-weight: 600; background: var(--sage); color: #fff; cursor: pointer; display: inline-flex; justify-content: center; align-items: center; gap: 8px; }
+    .btn:hover { background: var(--sage-600); }
+    .btn:disabled { opacity: .5; cursor: wait; }
+    .error { color: var(--red); font-size: 13px; }
+    .error:empty { display: none; }
+    .muted { color: var(--muted); }
+    .skeleton { height: 88px; border-radius: 16px; background: linear-gradient(90deg, #e2e8f0, #f1f5f9, #e2e8f0); background-size: 200% 100%; animation: sk 1.2s infinite linear; }
+    @keyframes sk { to { background-position: -200% 0; } }
+    @media (prefers-reduced-motion: reduce) { .tile, .skeleton { transition: none; animation: none; } }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="top-in">
+      <div class="logo">H</div>
+      <div class="grow">
+        <h1>House Store · Outils</h1>
+        <p id="who">Connexion…</p>
+      </div>
+      <button class="icon-btn" id="btnLogout" type="button" hidden><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i><span>Se déconnecter</span></button>
+    </div>
+  </header>
+  <main id="view" aria-live="polite">
+    <div class="grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+  </main>
+  <script type="module">
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const view = document.getElementById('view');
+    const who = document.getElementById('who');
+    const btnLogout = document.getElementById('btnLogout');
+
+    btnLogout.addEventListener('click', async () => {
+      await fetch('/api/campaigns/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+      start();
+    });
+
+    const greeting = () => (new Date().getHours() < 18 ? 'Bonjour' : 'Bonsoir');
+
+    function renderApps({ user, apps }) {
+      const name = user.displayName || user.username;
+      who.textContent = `${name} · ${user.roleLabel}`;
+      btnLogout.hidden = false;
+      view.innerHTML = `<h2 class="hello">${greeting()} ${esc(name.split(' ')[0])}</h2>
+        <p class="sub">${apps.length ? 'Choisissez un outil.' : 'Aucun outil n’est encore autorisé pour votre compte : demandez l’accès à l’administrateur.'}</p>
+        <div class="grid">${apps.map((a) => `<a class="tile" href="${esc(a.href)}">
+          <span class="ic" style="background:${esc(a.color)}"><i class="fa-solid ${esc(a.icon)}" aria-hidden="true"></i></span>
+          <span><h2>${esc(a.label)}</h2><p>${esc(a.description)}</p></span>
+          <i class="fa-solid fa-chevron-right go" aria-hidden="true"></i></a>`).join('')}</div>`;
+    }
+
+    function renderLogin(message = '') {
+      who.textContent = 'Non connecté';
+      btnLogout.hidden = !message;
+      view.innerHTML = `<div class="card login">
+        <div class="logo">H</div>
+        <h2>Outils House Store</h2>
+        <p class="muted" style="margin:4px 0 0">Connectez-vous avec votre compte House Insight.</p>
+        <form novalidate>
+          <div class="error" role="alert">${esc(message)}</div>
+          <div><label for="lgUser">Identifiant</label><input id="lgUser" class="field" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="prenom.nom" required></div>
+          <div><label for="lgPass">Mot de passe</label><input id="lgPass" class="field" type="password" autocomplete="current-password" required></div>
+          <div class="error" id="lgErr" role="alert"></div>
+          <button class="btn" type="submit"><i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Se connecter</button>
+        </form></div>`;
+      const form = view.querySelector('form');
+      view.querySelector('#lgUser').focus();
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const btn = form.querySelector('button');
+        const err = view.querySelector('#lgErr');
+        err.textContent = '';
+        btn.disabled = true;
+        try {
+          const res = await fetch('/api/campaigns/auth/login', {
+            method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: view.querySelector('#lgUser').value, password: view.querySelector('#lgPass').value }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(json.error || 'Connexion refusée.');
+          await start();
+        } catch (e) {
+          err.textContent = e.message;
+          btn.disabled = false;
+        }
+      });
+    }
+
+    async function start() {
+      try {
+        const res = await fetch('/api/portal/me', { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+        const json = await res.json().catch(() => ({}));
+        if (res.status === 401) return renderLogin();
+        if (res.status === 403) return renderLogin(json.error);
+        if (!res.ok) throw new Error(json.error || `Erreur ${res.status}`);
+        renderApps(json);
+      } catch (e) {
+        who.textContent = 'Serveur indisponible';
+        view.innerHTML = `<div class="card"><p style="margin:0">House Insight ne répond pas (${esc(e.message)}). <a href="">Réessayer</a></p></div>`;
+      }
+    }
+    start();
+  </script>
+</body>
+</html>

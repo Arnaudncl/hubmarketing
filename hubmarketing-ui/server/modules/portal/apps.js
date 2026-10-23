@@ -1,0 +1,62 @@
+// Portail http://house/ : une tuile par outil, filtrée par les droits du compte House Insight
+// (mêmes rôles que Campagnes et Inventaire, voir campaigns/access.js).
+import crypto from 'node:crypto';
+import { isStoreRole } from '../campaigns/access.js';
+
+const has = (who, perm) => !!who?.permissions?.has?.(perm);
+
+export const PORTAL_APPS = [
+  {
+    id: 'campagnes', label: 'Campagnes', icon: 'fa-bullhorn', color: '#ea580c',
+    description: 'Calendrier des promotions, remises, visuels et étiquettes promo.',
+    href: '/campagne', allowed: (who) => has(who, 'view'),
+  },
+  {
+    id: 'inventaire', label: 'Inventaire magasin', icon: 'fa-clipboard-check', color: '#00a859',
+    description: 'Consulter le stock, compter un rayon, imprimer des étiquettes.',
+    href: '/inventaire', allowed: (who) => has(who, 'inventory.count'),
+  },
+  {
+    id: 'inventaire-direction', label: 'Inventaire direction', icon: 'fa-scale-balanced', color: '#2563eb',
+    description: 'Demander un inventaire, contrôler les écarts, ajuster le stock Sage.',
+    href: '/inventaire/direction', allowed: (who) => has(who, 'inventory.request') || has(who, 'inventory.validate'),
+  },
+  {
+    id: 'house-insight', label: 'House Insight', icon: 'fa-chart-pie', color: '#7c3aed',
+    description: 'Ventes, stock, clients, catalogue et outils marketing.',
+    // Application complète (prix d'achat, marges) : pas pour l'équipe de vente.
+    href: '/app/', allowed: (who) => !!who && !isStoreRole(who),
+  },
+  {
+    id: 'hflow', label: 'H-Flow', icon: 'fa-truck-ramp-box', color: '#0f766e',
+    description: 'Préparation et remise des commandes clients au quai.',
+    // Passe par un ticket de connexion (voir createTicketStore) : H-Flow est sur une autre adresse.
+    href: '/api/portal/open/hflow', allowed: (who) => has(who, 'hflow'),
+  },
+];
+
+export const appsFor = (who) => PORTAL_APPS.filter((a) => a.allowed(who))
+  .map(({ allowed, ...a }) => a);
+
+// Tickets de connexion H-Flow : usage unique, courte durée, gardés en mémoire.
+// H-Flow les échange auprès de House Insight depuis la même machine (127.0.0.1).
+export function createTicketStore({ ttlMs = 60_000, now = () => Date.now() } = {}) {
+  const tickets = new Map();
+  const purge = () => { for (const [t, v] of tickets) if (v.exp <= now()) tickets.delete(t); };
+  return {
+    issue(payload) {
+      purge();
+      const t = crypto.randomBytes(32).toString('base64url');
+      tickets.set(t, { ...payload, exp: now() + ttlMs });
+      return t;
+    },
+    consume(t) {
+      const key = String(t || '');
+      const v = tickets.get(key);
+      tickets.delete(key);
+      if (!v || v.exp <= now()) return null;
+      const { exp, ...payload } = v;
+      return payload;
+    },
+  };
+}

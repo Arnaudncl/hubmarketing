@@ -23,6 +23,7 @@ import { createTemplateGeneratorRouter } from './modules/template-generator/rout
 import { createSupplierImagesRouter } from './modules/supplier-images/router.js';
 import { createArrivalsSelectionRouter } from './modules/arrivals-selection/router.js';
 import { createCampaignsRouter } from './modules/campaigns/router.js';
+import { appsFor, createTicketStore } from './modules/portal/apps.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
 import {
   SAGE_DB_COOKIE,
@@ -1900,6 +1901,7 @@ app.use('/api', (req, res, next) => {
   // /api/campaigns et /api/inventaire appliquent leur propre contrôle (connexion avec mot de passe + droits par rôle).
   if (req.path === '/campaigns' || req.path.startsWith('/campaigns/')) return next();
   if (req.path === '/inventaire' || req.path.startsWith('/inventaire/')) return next();
+  if (req.path.startsWith('/portal/')) return next(); // portail http://house/ : même contrôle que Campagnes
   if (req.method === 'GET'
     && (CAMPAIGNS_PAGE_READS.has(req.path) || CAMPAIGNS_PAGE_READ_PREFIXES.some((p) => req.path.startsWith(p)))
     // Données Sage brutes (prix d'achat) : jamais pour l'équipe de vente.
@@ -2343,6 +2345,36 @@ app.use('/api/inventaire', createInventoryRouter({
 }));
 campaignsAccounts = campaignsRouter;
 sageAdminUser = (req) => campaignsRouter.adminUser(req);
+
+// Portail http://house/ : tuiles des outils autorisés pour le compte connecté (session Campagnes).
+// H-Flow (port 80, autre adresse donc autre cookie) est ouvert avec un ticket à usage unique qu'il
+// échange ici depuis la même machine. PORTAL_HFLOW_URL (server.env) : adresse de H-Flow pour les postes.
+const PORTAL_HFLOW_URL = String(process.env.PORTAL_HFLOW_URL || 'http://192.168.20.64/').trim().replace(/\/*$/, '/');
+const portalTickets = createTicketStore();
+app.get('/api/portal/me', (req, res) => {
+  const { who, username, status, code, error } = campaignsRouter.identify(req);
+  if (status) return res.status(status).json({ code, error });
+  if (!who) return res.status(403).json({ code: 'PORTAL_FORBIDDEN', error: `Le compte « ${username} » n’a aucun accès. Demandez-le à l’administrateur.` });
+  res.json({
+    user: { username: who.username, displayName: who.displayName || '', roleLabel: who.roleLabel },
+    apps: appsFor(who),
+  });
+});
+app.get('/api/portal/open/hflow', (req, res) => {
+  const { who, status } = campaignsRouter.identify(req);
+  if (status || !who) return res.redirect(302, '/');
+  if (!who.permissions.has('hflow')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à H-Flow non autorisé pour ce compte.');
+  const ticket = portalTickets.issue({ username: who.username, displayName: who.displayName || '', isAdmin: who.permissions.has('admin') });
+  campaignsRouter.log({ user: who.displayName || who.username, action: 'Ouverture H-Flow depuis le portail' });
+  res.redirect(302, `${PORTAL_HFLOW_URL}api/auth/hi-sso?t=${ticket}`);
+});
+// Échange du ticket : uniquement H-Flow sur ce poste (les requêtes relayées pour http://house portent l'IP réelle).
+app.get('/api/portal/hflow-ticket/:ticket', (req, res) => {
+  if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
+  const payload = portalTickets.consume(req.params.ticket);
+  if (!payload) return res.status(404).json({ error: 'Ticket inconnu ou expiré.' });
+  res.json(payload);
+});
 app.use('/api/supplier-images', createSupplierImagesRouter({
   offlineCacheDir: OFFLINE_CACHE_DIR,
   defaultRoot: process.env.SUPPLIER_IMAGES_ROOT || '',
@@ -2373,9 +2405,11 @@ const uploadAssistantXlsx = multer({
 });
 
 app.get('/', (req, res) => {
-  // Noms courts du planificateur (alias DNS -> PCARNAUD2) : http://house (relayé par H-Flow sur le
-  // port 80, adresse officielle http://house/campagne), house-campagne ou campagnes:4000.
-  if (/^(house|campagnes|house-campagne)(\.|$)/i.test(String(req.hostname || ''))) return res.redirect(302, '/campagne');
+  // http://house (alias DNS -> PCARNAUD2, relayé par H-Flow sur le port 80) : portail des outils.
+  // Les anciens noms du planificateur (house-campagne, campagnes:4000) mènent toujours à /campagne.
+  const host = String(req.hostname || '');
+  if (/^house(\.|$)/i.test(host)) return res.sendFile(path.join(PORTAL_PAGE_DIR, 'index.html'));
+  if (/^(campagnes|house-campagne)(\.|$)/i.test(host)) return res.redirect(302, '/campagne');
   res.json({
     ok: true,
     service: 'HubMarketing API',
@@ -12385,6 +12419,11 @@ const INVENTORY_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'inventaire');
 app.get(['/inventaire', '/inventaire/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'index.html')));
 app.get(['/inventaire/direction', '/inventaire/direction/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'direction.html')));
 app.use('/inventaire', express.static(INVENTORY_PAGE_DIR, { index: false, maxAge: 0 }));
+// Portail (page d'accueil de http://house, aussi /portail sur toute adresse) et sélecteur d'outils
+// /portail/appbar.js inclus dans Campagnes et Inventaire.
+const PORTAL_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'portail');
+app.get(['/portail', '/portail/'], (_req, res) => res.sendFile(path.join(PORTAL_PAGE_DIR, 'index.html')));
+app.use('/portail', express.static(PORTAL_PAGE_DIR, { index: false, maxAge: 0 }));
 // Messagerie interne (page /chat et bulle /chat/widget.js incluse dans Campagnes et House Insight).
 app.use('/chat', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'chat'), { maxAge: 0 }));
 // Studio Canva : volet produits (le volet Canva est ouvert à côté par House Insight).
