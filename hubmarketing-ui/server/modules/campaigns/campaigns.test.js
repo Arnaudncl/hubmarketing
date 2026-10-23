@@ -887,3 +887,47 @@ test('API reporting : colonnes partagées, saisie par cellule, droits et export 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('administration : connexion requise, rôles chargés, création puis connexion du nouveau compte', async () => {
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'accounts-admin-'));
+  const access = createAccessStore({ dataDir: dir });
+  access.save({ roles: DEFAULT_ROLES, users: [{ username: 'admin.test', role: 'admin', auth: 'local' }] }, 'test');
+  access.setPassword('admin.test', 'AdminTest-2026!', 'test');
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({ dataDir: dir, isServerLocal: () => false, resolveSession: () => null }));
+  const server = app.listen(0);
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/campaigns';
+  const call = (p, { method = 'GET', body, cookie } = {}) => fetch(base + p, {
+    method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  try {
+    assert.equal((await call('/admin/access')).status, 401);
+    assert.equal((await call('/admin/access', { method: 'PUT', body: { roles: {}, users: [] } })).status, 401);
+    const login = await call('/auth/login', { method: 'POST', body: { username: 'admin.test', password: 'AdminTest-2026!' } });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const response = await call('/admin/access', { cookie });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.roles.gerant.label, 'Gérant');
+    assert.equal(data.roles.vendeur.label, 'Équipe de vente');
+    const saved = await call('/admin/access', { method: 'PUT', cookie, body: {
+      roles: data.roles, users: [...data.users, { username: 'nouveau.test', role: 'vendeur', auth: 'local', active: true }],
+    } });
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).users.find(u => u.username === 'nouveau.test').role, 'vendeur');
+    assert.equal((await call('/admin/users/nouveau.test/password', { method: 'POST', cookie, body: { password: 'NouveauTest-2026!' } })).status, 200);
+    const createdLogin = await call('/auth/login', { method: 'POST', body: { username: 'nouveau.test', password: 'NouveauTest-2026!' } });
+    assert.equal(createdLogin.status, 200);
+    const createdCookie = createdLogin.headers.get('set-cookie').split(';')[0];
+    assert.equal((await (await call('/me', { cookie: createdCookie })).json()).role, 'vendeur');
+    assert.equal((await call('/admin/access', { cookie: createdCookie })).status, 403);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

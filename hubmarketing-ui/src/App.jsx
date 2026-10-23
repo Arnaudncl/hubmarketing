@@ -40579,14 +40579,19 @@ const accountsFetch = async (path, options = {}) => {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j?.error || j?.message || `HTTP ${r.status}`);
+  if (!r.ok) {
+    const error = new Error(j?.error || j?.message || `HTTP ${r.status}`);
+    error.status = r.status;
+    throw error;
+  }
   return j;
 };
 const accountInputStyle = {height:34,borderRadius:8,border:`1px solid ${T.border}`,padding:"0 10px",fontSize:12,color:T.ink,outline:"none",background:"#fff",minWidth:0};
 const accountLabelStyle = {fontSize:10,color:T.ivoryMuted,fontWeight:700,textTransform:"uppercase",letterSpacing:1.1};
 
 function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUsername = "", onAccountsChanged = () => {} }) {
-  const [state, setState] = useState({ loading: true, saving: false, error: "", message: "" });
+  const [state, setState] = useState({ loading: true, saving: false, ready: false, loginRequired: false, error: "", message: "" });
+  const [adminLogin, setAdminLogin] = useState({ username: "", password: "", loading: false, error: "" });
   const [roles, setRoles] = useState({});
   const [users, setUsers] = useState([]);
   const [savedNames, setSavedNames] = useState(new Set());
@@ -40605,15 +40610,35 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
     setSelected(prev => (list.some(u => u.username === prev) ? prev : (list[0]?.username || "")));
   }, []);
   const load = useCallback(async () => {
-    setState(s => ({ ...s, loading: true, error: "" }));
+    setState(s => ({ ...s, loading: true, ready: false, loginRequired: false, error: "" }));
     try {
       applyAccess(await accountsFetch("/admin/access"));
-      setState(s => ({ ...s, loading: false }));
+      setState(s => ({ ...s, loading: false, ready: true }));
     } catch (e) {
-      setState(s => ({ ...s, loading: false, error: e?.message || "Comptes indisponibles." }));
+      setState(s => ({ ...s, loading: false, ready: false, loginRequired: e?.status === 401, error: e?.status === 401
+        ? "Connectez-vous avec un compte administrateur pour charger les rôles et gérer les comptes."
+        : e?.status === 403 ? "Ce compte n’a pas les droits d’administration des comptes." : (e?.message || "Comptes indisponibles.") }));
     }
   }, [applyAccess]);
   useEffect(() => { load(); }, [load]);
+
+  const signInAdmin = async (event) => {
+    event.preventDefault();
+    setAdminLogin(prev => ({ ...prev, loading: true, error: "" }));
+    try {
+      const response = await fetch(API_BASE + "/system/auth/login", {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: adminLogin.username.trim(), password: adminLogin.password }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.ok) throw new Error(result.message || "Connexion impossible.");
+      await load();
+      onAccountsChanged();
+      setAdminLogin(prev => ({ ...prev, password: "", loading: false, error: "" }));
+    } catch (error) {
+      setAdminLogin(prev => ({ ...prev, password: "", loading: false, error: error.message || "Connexion impossible." }));
+    }
+  };
 
   const current = users.find(u => u.username === selected) || null;
   const roleIsAdmin = (roleId) => String(roleId) === "admin";
@@ -40622,6 +40647,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
     setDirty(true);
   };
   const addAccount = () => {
+    if (!state.ready || state.saving) return;
     let n = users.length + 1;
     while (users.some(u => u.username === `nouveau.compte${n}`)) n += 1;
     const username = `nouveau.compte${n}`;
@@ -40643,6 +40669,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
     patch({ menus: [...base] });
   };
   const save = async () => {
+    if (!state.ready || state.saving) return;
     const names = users.map(u => String(u.username || "").trim().toLowerCase());
     if (names.some(n => !/^[a-z0-9._-]{2,60}$/.test(n))) {
       setState(s => ({ ...s, error: "Identifiant invalide : lettres minuscules, chiffres, point, tiret (2 caractères minimum)." }));
@@ -40689,8 +40716,8 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
           <div style={{fontSize:11,color:T.ivoryMuted,marginTop:2}}>Chaque compte a son identifiant, son mot de passe, son rôle (droits Campagnes) et ses menus.</div>
         </div>
         <div style={{display:"flex",gap:6}}>
-          <button onClick={addAccount} disabled={state.loading} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#ecf3ff",color:T.blue,fontSize:11,fontWeight:700,cursor:"pointer"}}>+ Compte</button>
-          <button onClick={save} disabled={state.saving || state.loading || (!dirty && !password)} style={{padding:"6px 12px",borderRadius:8,border:"none",background:(dirty || password) ? T.green : T.ivoryDeep,color:"#fff",fontSize:11,fontWeight:700,cursor:(dirty || password) ? "pointer" : "default",opacity:state.saving ? 0.7 : 1}}>
+          <button onClick={addAccount} disabled={!state.ready || state.saving} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#ecf3ff",color:T.blue,fontSize:11,fontWeight:700,cursor:"pointer"}}>+ Compte</button>
+          <button onClick={save} disabled={state.saving || !state.ready || (!dirty && !password)} style={{padding:"6px 12px",borderRadius:8,border:"none",background:(dirty || password) ? T.green : T.ivoryDeep,color:"#fff",fontSize:11,fontWeight:700,cursor:(dirty || password) ? "pointer" : "default",opacity:state.saving ? 0.7 : 1}}>
             {state.saving ? "Enregistrement..." : "Enregistrer"}
           </button>
         </div>
@@ -40699,6 +40726,24 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
       {!!state.message && !dirty && <div style={{fontSize:12,color:T.green,marginBottom:8}}>{state.message}</div>}
       {state.loading ? (
         <div style={{fontSize:12,color:T.ivoryMuted}}>Chargement des comptes...</div>
+      ) : !state.ready ? (
+        state.loginRequired ? (
+          <form onSubmit={signInAdmin} style={{display:"grid",gap:10,maxWidth:420}}>
+            <div style={{fontSize:12,color:T.ivoryMuted}}>Utilisez un compte House Insight administrateur ou un compte Windows administrateur autorisé.</div>
+            <label style={{display:"grid",gap:4}}>
+              <span style={accountLabelStyle}>Identifiant administrateur</span>
+              <input autoComplete="username" required value={adminLogin.username} onChange={e => setAdminLogin(prev => ({ ...prev, username:e.target.value }))} disabled={adminLogin.loading} style={accountInputStyle} />
+            </label>
+            <label style={{display:"grid",gap:4}}>
+              <span style={accountLabelStyle}>Mot de passe administrateur</span>
+              <input type="password" autoComplete="current-password" required value={adminLogin.password} onChange={e => setAdminLogin(prev => ({ ...prev, password:e.target.value }))} disabled={adminLogin.loading} style={accountInputStyle} />
+            </label>
+            {!!adminLogin.error && <div role="alert" style={{fontSize:12,color:T.red}}>{adminLogin.error}</div>}
+            <button type="submit" disabled={adminLogin.loading} style={{...accountInputStyle,background:T.green,color:"#fff",fontWeight:700,cursor:"pointer"}}>{adminLogin.loading ? "Connexion..." : "Se connecter pour gérer les comptes"}</button>
+          </form>
+        ) : (
+          <button type="button" onClick={load} style={accountInputStyle}>Recharger les comptes et les rôles</button>
+        )
       ) : (
         <div style={{display:"grid",gridTemplateColumns:"minmax(180px,240px) 1fr",gap:12}}>
           <div style={{display:"grid",gap:6,alignContent:"start"}}>
