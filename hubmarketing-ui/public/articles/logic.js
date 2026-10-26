@@ -5,10 +5,15 @@ export const normalizeRef = value => String(value ?? '').trim().toUpperCase();
 // Désignations Sage (AR_Design) : majuscules sans accents, 69 caractères, comme le catalogue existant.
 export const DESIGNATION_MAX = 69;
 export const normalizeDesignation = value => String(value ?? '').trim().replace(/Œ/gi,'OE').replace(/Æ/gi,'AE').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[’‘`´]/g,"'").replace(/[“”«»]/g,'"').toUpperCase().replace(/\s+/g,' ').trim().slice(0,DESIGNATION_MAX).trim();
+// Désignation fournisseur réelle : « Import manuel » et « Article à identifier » ne sont que des libellés de remplacement.
+export const SUPPLIER_PLACEHOLDERS = ['Import manuel','Article à identifier'];
+export const supplierText = row => SUPPLIER_PLACEHOLDERS.includes(row.original) ? '' : String(row.original ?? '').trim();
 // Propositions locales (sans assistant IA) : traduction du type de produit, matière et dimensions au format 60X40X75CM.
 export function localSuggestions(row) {
-  const type=Object.keys(dictionary).find(k=>String(row.original||'').toLowerCase().includes(k.toLowerCase()));
-  const base=row.designation||(type?dictionary[type]:'')||row.original||'';
+  const original=supplierText(row);
+  if(!original&&!String(row.designation||'').trim())return [];
+  const type=Object.keys(dictionary).find(k=>original.toLowerCase().includes(k.toLowerCase()));
+  const base=row.designation||(type?dictionary[type]:'')||original;
   const dims=String(row.dimensions||'').replace(/\s*[x*×]\s*/gi,'X').replace(/\s*cm/i,'CM').replace(/\s+/g,'');
   const mat=String(row.matiere||'').trim();
   const strip=s=>s.replace(new RegExp(String(row.dimensions||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&')||'(?!)','i'),'').replace(/\s*–\s*$/,'');

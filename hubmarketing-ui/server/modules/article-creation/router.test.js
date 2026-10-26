@@ -187,3 +187,8 @@ test('familles proposées : mots de la désignation et statistiques du catalogue
   assert.equal(out.a[0].code,'MEUBUR');assert.equal(out.a[0].label,'MEUBLE BUREAU');assert.ok(out.a[0].share>80);
   assert.equal(out.b[0].code,'MEURAN');assert.equal(out.c[0].code,'CHAIBUR');assert.deepEqual(out.d,[]);
 });
+test('propositions : « Import manuel » n’est pas une description',()=>{
+  assert.deepEqual(localSuggestions({original:'Import manuel',designation:'',dimensions:'60 x 40 cm',matiere:''}),[]);
+  assert.deepEqual(localSuggestions({original:'Article à identifier',designation:'',dimensions:'',matiere:''}),[]);
+  assert.deepEqual(localSuggestions({original:'Import manuel',designation:'Bureau',dimensions:'',matiere:''}),['BUREAU']);
+});

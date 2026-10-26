@@ -1,5 +1,5 @@
 import {createNativePanel} from './native-ui.js';
-import {FAMILY_CODES,HEADINGS,DRAFT_HEADINGS,newArticle,referenceAt,articleErrors,exportValues,draftValues,csvCell,extractArticles,textLines,normalizeRef,localSuggestions,LIBRES,linesTotal} from './logic.js';
+import {FAMILY_CODES,HEADINGS,DRAFT_HEADINGS,newArticle,referenceAt,articleErrors,exportValues,draftValues,csvCell,extractArticles,textLines,normalizeRef,localSuggestions,supplierText,LIBRES,linesTotal} from './logic.js';
 import {MAPPING_FIELDS,pdfGrid,sheetGrid,headerLabels,guessHeaderRow,guessMapping,draftMapping,mappingSignature,applyMapping,documentTotal} from './mapping.js';
 const el=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -76,10 +76,11 @@ async function suggestFamilies(ids){
 }
 // Propositions de désignations : assistant IA du serveur (style de la base), sinon propositions locales.
 async function suggestDesignations(ids){
-  const list=rows.filter(r=>ids.has(r.id)&&!r.sageCreated&&!r.sageExisting&&(r.original||r.designation||r.dimensions));
-  if(!list.length)return toast('Aucune fiche à nommer : renseignez la désignation fournisseur.');
+  // Une fiche se nomme à partir de la désignation fournisseur ou d'une désignation de départ ; sans l'une ni l'autre, rien à proposer.
+  const open=rows.filter(r=>ids.has(r.id)&&!r.sageCreated&&!r.sageExisting),list=open.filter(r=>supplierText(r)||r.designation.trim());
+  if(!list.length)return toast(open.length?`Aucune description pour ${open.length} fiche(s) : réimportez le document en associant la colonne de description à « Désignation fournisseur » dans le mapping, ou saisissez une désignation de départ.`:'Aucune fiche à nommer.');
   el('suggestNames').disabled=true;toast(`Propositions de désignations pour ${list.length} fiche(s)…`);let suggestions,local='';
-  try{const data=await api('/suggest',{database,lines:list.slice(0,60).map(r=>({id:r.id,original:['Import manuel','Article à identifier'].includes(r.original)?'':r.original,designation:r.designation,dimensions:r.dimensions,matiere:r.matiere,famille:r.famille}))});suggestions=data.suggestions;}
+  try{const data=await api('/suggest',{database,lines:list.slice(0,60).map(r=>({id:r.id,original:supplierText(r),designation:r.designation,dimensions:r.dimensions,matiere:r.matiere,famille:r.famille}))});suggestions=data.suggestions;}
   catch(e){local=e.message;suggestions=Object.fromEntries(list.map(r=>[r.id,localSuggestions(r)]));}
   finally{el('suggestNames').disabled=false;}
   let count=0;rows=rows.map(r=>suggestions[r.id]?.length?(count++,{...r,suggestions:suggestions[r.id]}):r);save();render();suggestFamilies(ids);
@@ -143,7 +144,7 @@ function renderMapping(){
   el('mappingTotal').textContent=count?`Total des lignes : ${number(total)} USD · ${pieces.toLocaleString('fr-FR')} pièce(s)`+(gap===null?' · aucun total repéré dans le document.':` · total du document : ${number(mapping.documentTotal)} USD · `+(gap===0?'✓ égal':`écart ${gap>0?'+':''}${number(gap)} USD`)):'';
   el('mappingTotal').className='hint total-gap '+(gap===null||!count?'':gap===0?'ok':'bad');
   if(mapping.draft)el('mappingInfo').textContent='Brouillon Excel du module reconnu : colonnes associées automatiquement. Les références article seront renumérotées +1 depuis '+database+' sauf si « Référence article (conserver) » est associée.';
-  el('mappingCount').textContent=Number.isInteger(map.ref)?`${count} article(s) seront importés.`:'Associez au moins la colonne « Référence fournisseur ».';
+  el('mappingCount').textContent=Number.isInteger(map.ref)?`${count} article(s) seront importés.`+(Number.isInteger(map.original)||Number.isInteger(map.designation)?'':' Attention : aucune colonne de description associée (« Désignation fournisseur ») ; les désignations ne pourront pas être proposées.'):'Associez au moins la colonne « Référence fournisseur ».';
   el('mappingImport').disabled=!count;el('mappingImport').textContent=count?`Importer ${count} article(s)`:'Importer';el('mappingAuto').hidden=!mapping.pages;
 }
 function openMapping(source){mapping={...source,sheet:0};setupSheet();el('mappingDialog').showModal();}
