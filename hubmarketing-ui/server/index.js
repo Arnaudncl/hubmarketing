@@ -1,4 +1,4 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import { timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -25,6 +25,8 @@ import { createArrivalsSelectionRouter } from './modules/arrivals-selection/rout
 import { createCampaignsRouter } from './modules/campaigns/router.js';
 import { canAccessApp, effectiveApplications } from './modules/campaigns/applications.js';
 import { appsFor, createTicketStore } from './modules/portal/apps.js';
+import { createArticlePreparationRouter, articleIdentity } from './modules/article-creation/router.js';
+import { createNativeArticleClient } from './modules/article-creation/native-client.js';
 import { createSageSalesClient } from './modules/sales/client.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
 import {
@@ -2351,6 +2353,7 @@ app.use('/api/inventaire', createInventoryRouter({
   sageApi: sageStockApi,
   sageSalesApi: createSageSalesClient({ baseUrl: String(process.env.SAGE_SALES_API_URL || SAGE_STOCK_API_URL) }),
 }));
+app.use('/api/articles', createArticlePreparationRouter({ identify: (req) => campaignsRouter.identify(req), dataDir: path.join(OFFLINE_CACHE_DIR, 'article-creation'), nativeClient: createNativeArticleClient({ receiptDir: path.join(OFFLINE_CACHE_DIR, 'article-creation', 'receipts') }), log: (entry) => campaignsRouter.log(entry) }));
 campaignsAccounts = campaignsRouter;
 sageAdminUser = (req) => campaignsRouter.adminUser(req);
 
@@ -12438,6 +12441,14 @@ app.get(['/inventaire/direction', '/inventaire/direction/'], (_req, res) => res.
 app.use('/inventaire', express.static(INVENTORY_PAGE_DIR, { index: false, maxAge: 0 }));
 // Portail (page d'accueil de http://house, aussi /portail sur toute adresse) et sélecteur d'outils
 // /portail/appbar.js inclus dans Campagnes et Inventaire.
+// Création d’articles : application autonome, mêmes sessions et droits que le portail.
+const ARTICLES_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'articles');
+app.use('/articles', (req, res, next) => {
+  const identity = campaignsRouter.identify(req);
+  if (identity.status === 401 || !identity.who && !identity.status) return res.redirect(302, '/');
+  if (!articleIdentity(() => identity, req, res)) return;
+  next();
+}, express.static(ARTICLES_PAGE_DIR, { maxAge: 0 }));
 const PORTAL_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'portail');
 app.get(['/portail', '/portail/'], (_req, res) => res.sendFile(path.join(PORTAL_PAGE_DIR, 'index.html')));
 app.use('/portail', express.static(PORTAL_PAGE_DIR, { index: false, maxAge: 0 }));

@@ -1,0 +1,90 @@
+// PLAYWRIGHT_MODULE may point to an external installation; no Sage writes in this test.
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import http from 'node:http';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const XLSX=require('xlsx');
+const {jsPDF}=require('jspdf');
+const publicRoot=path.resolve('public');
+let nativeCreateCount=0,lastNativeResult;
+const nativePreviews=new Map();
+const server=http.createServer(async(req,res)=>{try{
+  const url=new URL(req.url,'http://localhost');
+  if(url.pathname.startsWith('/api/articles/')&&!url.pathname.endsWith('/me')){
+    const read=async()=>{let text='';for await(const chunk of req)text+=chunk;return JSON.parse(text||'{}');};let result;
+    if(url.pathname.endsWith('/bootstrap'))result={ok:true,database:url.searchParams.get('database'),nextArRef:'100001',fournisseurs:[{code:'F001',label:'Fournisseur test'}],familles:[{code:'ARTUST',label:'Famille test'}],devises:[{code:'USD',label:'Dollar US'}]};
+    else if(url.pathname.endsWith('/prepare')){const body=await read();result={ok:true,previewId:'preview-'+body.database,database:body.database,supplierCtNum:body.supplierCtNum,deviseCode:'USD',lines:body.rows.map((r,i)=>({id:r.id,articleRef:String(100001+i),supplierRef:r.ref,designation:r.designation,familyCode:r.famille,priceDev:r.price,isNew:true,conflict:''}))};nativePreviews.set(result.previewId,result);}
+    else if(url.pathname.endsWith('/execute')){const body=await read(),preview=nativePreviews.get(body.previewId);nativeCreateCount++;result=lastNativeResult={ok:true,state:'completed',database:preview.database,requestId:body.previewId,lines:preview.lines.map(r=>({...r,verified:true}))};}
+    else if(url.pathname.includes('/requests/'))result=lastNativeResult;
+    if(result){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(result));return;}
+  }
+  if(url.pathname==='/api/articles/me'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({username:'test.articles',displayName:'Compte test',databases:['HOUSE_TEST','HOUSE'],defaultDatabase:'HOUSE_TEST'}));}
+  if(url.pathname==='/api/portal/me'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({apps:[{id:'articles',label:'Création d’articles',href:'/articles/',icon:'fa-box-open',color:'#d52678',description:'Articles'}]}));}
+  const vendor='/campagnes/vendor/fontawesome/';const isVendor=url.pathname.startsWith(vendor);const root=isVendor?path.resolve('node_modules/@fortawesome/fontawesome-free'):publicRoot;
+  let file=path.resolve(root,isVendor?url.pathname.slice(vendor.length):'.'+decodeURIComponent(url.pathname));
+  if(!file.startsWith(root+path.sep)){res.writeHead(403).end();return;}
+  if(url.pathname.endsWith('/'))file=path.join(file,'index.html');
+  const data=await fs.readFile(file);res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.woff2':'font/woff2'})[path.extname(file)]||'application/octet-stream');res.end(data);
+}catch{res.writeHead(404).end();}});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+let browser;
+try{
+  browser=await chromium.launch({channel:'msedge',headless:true});
+  const page=await browser.newPage({viewport:{width:1440,height:1000},acceptDownloads:true});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
+  const base='http://127.0.0.1:'+server.address().port;
+  await page.goto(base+'/articles/');await page.locator('#workspace').waitFor({state:'visible'});
+  assert.equal(await page.locator('#database').inputValue(),'HOUSE_TEST');
+  await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);
+  const demoCount=Number(await page.locator('#count').textContent());
+  await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').fill('ARTUST');await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').press('Tab');
+  await page.locator('#bodyRows tr').first().locator('[data-select]').check();await page.locator('#validateSelection').click();assert.equal(await page.locator('#validated').textContent(),'1');
+  const csvWait=page.waitForEvent('download');await page.locator('#csv').click();const csv=await csvWait;
+  assert.match(csv.suggestedFilename(),/HOUSE_TEST/);const csvText=await fs.readFile(await csv.path(),'utf8');assert.equal(csvText.split('\r\n').length,2);assert.match(csvText,/"Base cible"/);assert.match(csvText,/HOUSE_TEST/);
+  const xlsxWait=page.waitForEvent('download');await page.locator('#xlsx').click();const xlsx=await xlsxWait;const book=XLSX.read(await fs.readFile(await xlsx.path()),{type:'buffer'});assert.equal(book.SheetNames.length,2);assert.equal(XLSX.utils.sheet_to_json(book.Sheets['Articles validés'])[0]['Base cible'],'HOUSE_TEST');
+  await page.locator('#bodyRows tr').first().locator('[data-field="designation"]').fill('Armoire modifiée');await page.locator('#bodyRows tr').first().locator('[data-field="designation"]').press('Tab');assert.equal(await page.locator('#validated').textContent(),'0');
+  await page.locator('#database').selectOption('HOUSE');assert.equal(await page.locator('#count').textContent(),'0');await page.locator('#newArticle').click();assert.equal(await page.locator('#count').textContent(),'1');
+  await page.reload();await page.locator('#workspace').waitFor({state:'visible'});assert.equal(await page.locator('#database').inputValue(),'HOUSE_TEST');assert.equal(Number(await page.locator('#count').textContent()),demoCount);assert.equal(await page.locator('#bodyRows tr').first().locator('[data-field="designation"]').inputValue(),'Armoire modifiée');
+  await page.locator('#database').selectOption('HOUSE');assert.equal(await page.locator('#count').textContent(),'1');await page.locator('#database').selectOption('HOUSE_TEST');
+  await page.locator('#clear').click();const pdf=new jsPDF();pdf.text('CWG3024144L Storage Cabinet 29.1 x 23.5 x 144 cm $11.66',10,20);await page.locator('#pdf').setInputFiles({name:'fournisseur-test.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf.output('arraybuffer'))});await page.locator('#mappingDialog').waitFor({state:'visible'});await page.locator('#mappingAuto').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='1');
+  assert.equal(await page.locator('[data-field="ref"]').inputValue(),'CWG3024144L');assert.equal(await page.locator('[data-field="qty"]').inputValue(),'');assert.equal(await page.locator('[data-field="price"]').inputValue(),'11.66');
+  await page.locator('#validateAll').click();assert.equal(await page.locator('#validated').textContent(),'0');
+  await page.locator('[data-field="qty"]').fill('2');await page.locator('[data-field="qty"]').press('Tab');await page.locator('[data-field="famille"]').fill('ARTUST');await page.locator('[data-field="famille"]').press('Tab');await page.locator('#validateAll').click();assert.equal(await page.locator('#validated').textContent(),'1');
+  await page.locator('#sageConnect').click();await page.locator('#sageSupplier').selectOption('F001');await page.locator('#sagePrepare').click();await page.locator('#sagePreview').waitFor({state:'visible'});assert.match(await page.locator('#sagePreviewTitle').textContent(),/HOUSE_TEST/);await page.locator('#sageConfirm').click();await page.waitForFunction(()=>document.getElementById('sageResult').textContent.includes('créé(s) et relu(s)'));assert.equal(nativeCreateCount,1);assert.equal(await page.locator('[data-field="houseRef"]').inputValue(),'100001');assert.equal(await page.locator('[data-field="designation"]').isDisabled(),true);
+  await page.reload();await page.locator('#workspace').waitFor({state:'visible'});await page.locator('#sageReceipt').click();await page.waitForFunction(()=>document.getElementById('sageResult').textContent.includes('créé(s) et relu(s)'));assert.equal(nativeCreateCount,1);
+  await page.locator('#database').selectOption('HOUSE');await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').fill('ARTUST');await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').press('Tab');await page.locator('#bodyRows tr').first().locator('[data-action="validate"]').click();await page.locator('#sageConnect').click();await page.locator('#sageSupplier').selectOption('F001');await page.locator('#sagePrepare').click();await page.locator('#sagePreview').waitFor({state:'visible'});assert.equal(await page.locator('#sageConfirm').isDisabled(),true);await page.locator('#sageConfirmDatabase').fill('HOUSE');assert.equal(await page.locator('#sageConfirm').isDisabled(),false);await page.locator('#sageCancel').click();assert.equal(nativeCreateCount,1);await page.locator('#database').selectOption('HOUSE_TEST');
+  // Mapping manuel CSV : en-tête reconnu, colonne désignation choisie à la main, numérotation +1 de la base.
+  await page.locator('#clear').click();await page.locator('#pdf').setInputFiles({name:'proforma.csv',mimeType:'text/csv',buffer:Buffer.from(['Ref;Libellé;Qté;Prix','ABC-12;Bureau chêne;3;10,5','ABC-13;Chaise;2;4',''].join('\n'),'utf8')});await page.locator('#mappingDialog').waitFor({state:'visible'});
+  assert.match(await page.locator('#mappingCount').textContent(),/2 article/);await page.locator('[data-map="designation"]').selectOption('1');await page.locator('#mappingImport').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='2');
+  assert.equal(await page.locator('[data-field="ref"]').first().inputValue(),'ABC-12');assert.equal(await page.locator('[data-field="designation"]').first().inputValue(),'Bureau chêne');assert.equal(await page.locator('[data-field="price"]').first().inputValue(),'10.5');
+  assert.deepEqual(await page.locator('[data-field="houseRef"]').evaluateAll(e=>e.map(i=>i.value)),['100001','100002']);
+  await page.locator('[data-field="houseRef"]').first().fill('200');await page.locator('[data-field="houseRef"]').first().press('Tab');await page.locator('#sageConnect').click();await page.waitForFunction(()=>document.querySelectorAll('[data-field="houseRef"]')[1]?.value==='100001');
+  assert.deepEqual(await page.locator('[data-field="houseRef"]').evaluateAll(e=>e.map(i=>i.value)),['200','100001']);
+  assert.ok(!(await page.content()).includes('HOUSE-0'));
+  // Insertion à un endroit précis et déplacement (boutons et glisser-déposer) ; la numérotation suit l'ordre.
+  const refs=()=>page.locator('[data-field="ref"]').evaluateAll(e=>e.map(i=>i.value)),codes=()=>page.locator('[data-field="houseRef"]').evaluateAll(e=>e.map(i=>i.value));
+  await page.locator('#bodyRows tr').first().locator('[data-action="insert"]').click();assert.deepEqual(await refs(),['ABC-12','','ABC-13']);assert.deepEqual(await codes(),['200','100001','100002']);
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.field),'ref');
+  await page.locator('#bodyRows tr').nth(2).locator('[data-action="up"]').click();assert.deepEqual(await refs(),['ABC-12','ABC-13','']);assert.deepEqual(await codes(),['200','100001','100002']);
+  await page.locator('#bodyRows tr').nth(1).locator('[data-action="down"]').click();assert.deepEqual(await refs(),['ABC-12','','ABC-13']);
+  const dt=await page.evaluateHandle(()=>new DataTransfer()),grip=page.locator('#bodyRows tr').nth(2).locator('.grip'),first=page.locator('#bodyRows tr').first(),box=await first.boundingBox();await grip.dispatchEvent('dragstart',{dataTransfer:dt});await first.dispatchEvent('dragover',{dataTransfer:dt,clientX:box.x+20,clientY:box.y+3});await first.dispatchEvent('drop',{dataTransfer:dt,clientX:box.x+20,clientY:box.y+3});await grip.dispatchEvent('dragend',{dataTransfer:dt});assert.deepEqual(await refs(),['ABC-13','ABC-12','']);assert.deepEqual(await codes(),['100001','200','100002']);
+  await page.reload();await page.locator('#workspace').waitFor({state:'visible'});assert.deepEqual(await refs(),['ABC-13','ABC-12','']);
+  // Excel du brouillon sans validation, puis réimport : colonnes reconnues, contenu identique, lignes sans référence conservées.
+  assert.equal(await page.locator('#validated').textContent(),'0');assert.equal(await page.locator('#xlsx').isDisabled(),true);
+  await page.locator('[data-field="designation"]').nth(2).fill('Ligne insérée');await page.locator('[data-field="designation"]').nth(2).press('Tab');
+  const draftWait=page.waitForEvent('download');await page.locator('#xlsxDraft').click();const draftFile=await draftWait;assert.match(draftFile.suggestedFilename(),/HOUSE_TEST_brouillon\.xlsx$/);
+  const draftPath=await draftFile.path(),draftBook=XLSX.read(await fs.readFile(draftPath));assert.equal(XLSX.utils.sheet_to_json(draftBook.Sheets['Brouillon']).length,3);
+  await page.locator('#clear').click();assert.equal(await page.locator('#count').textContent(),'0');
+  await page.locator('#pdf').setInputFiles({name:'brouillon.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:await fs.readFile(draftPath)});await page.locator('#mappingDialog').waitFor({state:'visible'});
+  assert.match(await page.locator('#mappingInfo').textContent(),/Brouillon Excel du module reconnu/);assert.match(await page.locator('#mappingCount').textContent(),/3 article/);await page.locator('#mappingImport').click();
+  assert.deepEqual(await refs(),['ABC-13','ABC-12','']);assert.deepEqual(await page.locator('[data-field="designation"]').evaluateAll(e=>e.map(i=>i.value)),['Chaise','Bureau chêne','Ligne insérée']);assert.equal(await page.locator('[data-field="price"]').first().inputValue(),'4');
+  assert.deepEqual(await codes(),['100001','100002','100003']);
+  await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);
+  await fs.mkdir('tmp/articles-check',{recursive:true});await page.screenshot({path:'tmp/articles-check/desktop.png',fullPage:true});
+  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:'tmp/articles-check/mobile.png',fullPage:true});
+  const denied=await browser.newPage();await denied.route('**/api/articles/me',r=>r.fulfill({status:403,contentType:'application/json',body:JSON.stringify({error:'Accès refusé'})}));await denied.goto(base+'/articles/');await denied.getByText('Accès refusé').waitFor();assert.equal(await denied.locator('#workspace').isVisible(),false);
+  assert.deepEqual(errors,[]);console.log('PASS : PDF réel, Excel, CSV, validations, brouillons isolés HOUSE/HOUSE_TEST, rechargement, mobile et refus d’accès.');
+}finally{await browser?.close();await new Promise(r=>server.close(r));}

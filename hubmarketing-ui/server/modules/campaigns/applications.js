@@ -4,6 +4,7 @@ export const APPLICATIONS = [
   { key: 'store', label: 'Magasin', description: 'Stock, vente Sage et étiquettes' },
   { key: 'inventory', label: 'Inventaire', description: 'Comptage, demandes et validation selon les droits détaillés' },
   { key: 'insight', label: 'House Insight', description: 'Application complète et menus autorisés' },
+  { key: 'articles', label: 'Création d’articles', description: 'Fiches fournisseurs, import PDF et préparation Sage 100' },
   { key: 'hflow', label: 'H-Flow', description: 'Quai, préparation et remise des commandes' },
 ];
 export const APPLICATION_KEYS = APPLICATIONS.map(a => a.key);
@@ -18,7 +19,7 @@ export function legacyApplications(who) {
     portal: true, campaigns: has('view'),
     store: ['inventory.count','labels.print','sales.create'].some(has),
     inventory: ['inventory.count','inventory.request','inventory.validate'].some(has),
-    insight: !storeRole, hflow: has('hflow'),
+    insight: !storeRole, articles: has('products.edit'), hflow: has('hflow'),
   };
 }
 export function effectiveApplications(who) {

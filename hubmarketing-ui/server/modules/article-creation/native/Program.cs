@@ -1,0 +1,301 @@
+using System.Globalization;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Objets100cLib;
+
+internal static class Program
+{
+    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true };
+    private static readonly string[] Databases = ["HOUSE_TEST", "HOUSE"];
+    private static string ReceiptRoot => Environment.GetEnvironmentVariable("HOUSE_ARTICLE_RECEIPTS_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "HouseInsight", "offline-cache", "article-creation", "receipts");
+    [STAThread]
+    private static int Main()
+    {
+        Console.InputEncoding = new UTF8Encoding(false);
+        Console.OutputEncoding = new UTF8Encoding(false);
+        object output;
+        try
+        {
+            var input = JsonSerializer.Deserialize<Input>(Console.In.ReadToEnd(), Json) ?? throw new InvalidOperationException("Demande vide.");
+            input.Database = input.Database.Trim().ToUpperInvariant();
+            input.SupplierCtNum = Clean(input.SupplierCtNum).ToUpperInvariant();
+            foreach (var line in input.Lines) { line.SupplierRef = Clean(line.SupplierRef).ToUpperInvariant(); line.FamilyCode = Clean(line.FamilyCode).ToUpperInvariant(); }
+            if (!Databases.Contains(input.Database)) throw new InvalidOperationException("Base non autorisée.");
+            if (input.Operation == "receipt") output = ReadReceipt(input);
+            else
+            {
+                using var gate = new Mutex(false, "Global\\HouseArticleCreation_" + input.Database);
+                bool acquired;
+                try { acquired = gate.WaitOne(TimeSpan.FromMinutes(2)); } catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired) throw new InvalidOperationException("Une opération Sage est déjà en cours sur cette base.");
+                try { output = Run(input); } finally { gate.ReleaseMutex(); }
+            }
+        }
+        catch (Exception e) { output = new { ok = false, error = e.Message, uncertain = false }; }
+        Console.WriteLine(JsonSerializer.Serialize(output, Json));
+        return 0;
+    }
+    private static string ResolveConfig()
+    {
+        var configured = Environment.GetEnvironmentVariable("HOUSE_ARTICLE_SAGE_CONFIG");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            if (!File.Exists(configured)) throw new InvalidOperationException("Configuration définie par HOUSE_ARTICLE_SAGE_CONFIG introuvable.");
+            return configured;
+        }
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var process in Process.GetProcessesByName("SageStockApi"))
+        {
+            using (process)
+            {
+                try
+                {
+                    var exe = process.MainModule?.FileName;
+                    if (exe is null) continue;
+                    var file = Path.Combine(Path.GetDirectoryName(exe)!, "appsettings.json");
+                    if (File.Exists(file)) active.Add(file);
+                }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (InvalidOperationException) { }
+            }
+        }
+        if (active.Count == 1) return active.Single();
+        if (active.Count > 1) throw new InvalidOperationException("Plusieurs connecteurs Sage actifs : définir HOUSE_ARTICLE_SAGE_CONFIG pour choisir explicitement la configuration.");
+        string[] known = [@"C:\Users\amat.arnaud\Documents\H-FLOW\SageStockApi\bin\x86\Release\net8.0\appsettings.json", @"C:\Services\SageStockApi\appsettings.json"];
+        var existing = known.Where(File.Exists).ToArray();
+        if (existing.Length == 1) return existing[0];
+        throw new InvalidOperationException("Configuration native Sage non identifiée : définir HOUSE_ARTICLE_SAGE_CONFIG sur le serveur.");
+    }
+    private static object Run(Input input)
+    {
+        var configPath = ResolveConfig();
+        using var config = JsonDocument.Parse(File.ReadAllText(configPath));
+        var sage = config.RootElement.GetProperty("Sage");
+        string Setting(string key) => sage.TryGetProperty(key, out var v) ? v.ToString() : "";
+        if (!new[] { "Hybrid", "ObjetMetier" }.Contains(Setting("Provider"), StringComparer.OrdinalIgnoreCase)) throw new InvalidOperationException("Le fournisseur Sage doit être natif, pas simulé.");
+        if (string.IsNullOrWhiteSpace(Setting("CompanyServer")) || string.IsNullOrWhiteSpace(Setting("UserName"))) throw new InvalidOperationException("Configuration de connexion Sage incomplète.");
+        var app = new BSCIALApplication100cClass { CompanyServer = Setting("CompanyServer"), CompanyDatabaseName = input.Database };
+        app.Loggable.UserName = Setting("UserName");
+        if (!bool.TryParse(Setting("UseWindowsAuth"), out var windows) || !windows) app.Loggable.UserPwd = Setting("UserPwd");
+        try
+        {
+            app.Open();
+            if (!string.Equals(app.CompanyDatabaseName, input.Database, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("La connexion Sage ne correspond pas à la base demandée.");
+            return input.Operation switch
+            {
+                "bootstrap" => Bootstrap(app, input.Database),
+                "prepare" => Prepare(app, input),
+                "execute" => Execute(app, input),
+                "verify" => Verify(app, input),
+                "rollback-test" => RollbackTest(app, input),
+                _ => throw new InvalidOperationException("Opération non autorisée.")
+            };
+        }
+        finally { try { if (app.IsOpen) app.Close(); } finally { Marshal.FinalReleaseComObject(app); } }
+    }
+    private static string Clean(string? value) => (value ?? "").Trim();
+    private static long NextRef(IBSCIALApplication3 app)
+    {
+        long maximum = 0;
+        foreach (IBOArticle3 article in app.FactoryArticle.List)
+            if (long.TryParse(article.AR_Ref, NumberStyles.None, CultureInfo.InvariantCulture, out var n)) maximum = Math.Max(maximum, n);
+        return checked(maximum + 1);
+    }
+    private static object Bootstrap(IBSCIALApplication3 app, string database) => new
+    {
+        ok = true, database, nativeVersion = 1, nextArRef = NextRef(app).ToString(CultureInfo.InvariantCulture),
+        fournisseurs = app.CptaApplication.FactoryFournisseur.List.Cast<IBOFournisseur3>().Select(x => new { code = Clean(x.CT_Num), label = Clean(x.CT_Intitule), currency = Clean(x.Devise?.D_CodeISO) }).Where(x => x.code.Length > 0).OrderBy(x => x.code).ToArray(),
+        familles = app.FactoryFamille.List.Cast<IBOFamille3>().Where(x => app.FactoryFamille.ExistCode(FamilleType.FamilleTypeDetail, x.FA_CodeFamille)).Select(x => new { code = Clean(x.FA_CodeFamille), label = Clean(x.FA_Intitule) }).OrderBy(x => x.code).ToArray(),
+        devises = app.CptaApplication.FactoryDevise.List.Cast<IBPDevise2>().Select(x => new { code = Clean(x.D_CodeISO), label = Clean(x.D_Intitule) }).Where(x => x.code.Length > 0).DistinctBy(x => x.code).OrderBy(x => x.code).ToArray()
+    };
+    private static IBOFournisseur3 Supplier(IBSCIALApplication3 app, Input input)
+    {
+        var code = Clean(input.SupplierCtNum);
+        if (code.Length == 0 || !app.CptaApplication.FactoryFournisseur.ExistNumero(code)) throw new InvalidOperationException("Fournisseur Sage introuvable.");
+        return app.CptaApplication.FactoryFournisseur.ReadNumero(code);
+    }
+    private static IBPDevise2 Currency(IBSCIALApplication3 app, Input input)
+    {
+        var code = Clean(input.DeviseCode).ToUpperInvariant();
+        if (code.Length == 0 || !app.CptaApplication.FactoryDevise.ExistCodeISO(code)) throw new InvalidOperationException("Devise Sage introuvable.");
+        return app.CptaApplication.FactoryDevise.ReadCodeISO(code);
+    }
+    private static Dictionary<string, IBOArticleTarifFournisseur3> Tariffs(IBOFournisseur3 supplier) => supplier.FactoryFournisseurTarif.List.Cast<IBOArticleTarifFournisseur3>().GroupBy(t => Clean(t.Reference), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+    private static void Validate(IBSCIALApplication3 app, Input input)
+    {
+        if (Clean(input.DeviseCode).ToUpperInvariant() != "USD") throw new InvalidOperationException("Ce module utilise les tarifs fournisseurs USD.");
+        if (input.Lines is null || input.Lines.Count is < 1 or > 200) throw new InvalidOperationException("Entre 1 et 200 articles sont requis.");
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in input.Lines)
+        {
+            if (!refs.Add(Clean(line.SupplierRef)) || Clean(line.SupplierRef).Length == 0) throw new InvalidOperationException("Référence fournisseur vide ou en double.");
+            if (Clean(line.SupplierRef).Length > 18) throw new InvalidOperationException("Référence fournisseur : 18 caractères maximum.");
+            if (Clean(line.Designation).Length == 0 || line.Quantity <= 0 || line.PriceDev < 0) throw new InvalidOperationException("Désignation, quantité positive et prix positif ou nul obligatoires.");
+            if (Clean(line.FamilyCode).Length == 0 || !app.FactoryFamille.ExistCode(FamilleType.FamilleTypeDetail, line.FamilyCode)) throw new InvalidOperationException("Famille Sage introuvable : " + line.FamilyCode);
+            if (Clean(line.Barcode).Length > 0 && !codes.Add(Clean(line.Barcode))) throw new InvalidOperationException("Code-barres en double dans la demande.");
+        }
+        _ = Supplier(app, input); _ = Currency(app, input);
+    }
+    private static IBOArticle3? BarcodeOwner(IBSCIALApplication3 app, string? barcode)
+    {
+        if (Clean(barcode).Length == 0) return null;
+        try { return app.FactoryArticle.ReadCodeBarre(barcode); } catch (COMException) { return null; }
+    }
+    private static object Prepare(IBSCIALApplication3 app, Input input)
+    {
+        Validate(app, input);
+        var tariffs = Tariffs(Supplier(app, input));
+        var next = NextRef(app);
+        var prepared = new List<object>();
+        // Requested references (draft numbering of the chosen base) are kept when free; others get max+1.
+        var reserved = new HashSet<string>(input.Lines.Select(l => Clean(l.ArticleRef).ToUpperInvariant()).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in input.Lines)
+        {
+            var supplierRef = Clean(line.SupplierRef);
+            var existing = tariffs.GetValueOrDefault(supplierRef)?.Article;
+            var barcodeOwner = BarcodeOwner(app, line.Barcode);
+            var conflict = existing is not null ? "Référence fournisseur déjà liée à un article Sage." : barcodeOwner is not null ? "Code-barres déjà utilisé dans Sage." : "";
+            var wanted = Clean(line.ArticleRef).ToUpperInvariant();
+            string articleRef;
+            if (existing is not null) articleRef = Clean(existing.AR_Ref);
+            else if (barcodeOwner is not null) articleRef = Clean(barcodeOwner.AR_Ref);
+            else if (wanted.Length is > 0 and <= 18 && !taken.Contains(wanted) && !app.FactoryArticle.ExistReference(wanted)) articleRef = wanted;
+            else
+            {
+                while (reserved.Contains(next.ToString(CultureInfo.InvariantCulture)) || taken.Contains(next.ToString(CultureInfo.InvariantCulture)) || app.FactoryArticle.ExistReference(next.ToString(CultureInfo.InvariantCulture))) next = checked(next + 1);
+                articleRef = (next++).ToString(CultureInfo.InvariantCulture);
+            }
+            taken.Add(articleRef);
+            prepared.Add(new { line.Id, supplierRef, line.Designation, line.FamilyCode, line.Barcode, line.PriceDev, line.Quantity, articleRef, isNew = conflict.Length == 0, conflict });
+        }
+        return new { ok = true, database = input.Database, lines = prepared };
+    }
+    private static string ReceiptPath(Input input)
+    {
+        if (!Guid.TryParse(input.RequestId, out var id)) throw new InvalidOperationException("Identifiant de demande invalide.");
+        Directory.CreateDirectory(ReceiptRoot);
+        return Path.Combine(ReceiptRoot, input.Database + "-" + id.ToString("N") + ".json");
+    }
+    private static void Save(string file, Receipt receipt)
+    {
+        var temp = file + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(receipt, Json));
+        File.Move(temp, file, true);
+    }
+    private static object ReadReceipt(Input input)
+    {
+        var file = ReceiptPath(input);
+        if (!File.Exists(file)) return new { ok = false, database = input.Database, requestId = input.RequestId, notFound = true, error = "Aucun reçu Sage trouvé pour cette demande." };
+        return JsonSerializer.Deserialize<Receipt>(File.ReadAllText(file), Json)!;
+    }
+    private static object Execute(IBSCIALApplication3 app, Input input)
+    {
+        var file = ReceiptPath(input);
+        var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(input, Json)));
+        if (File.Exists(file))
+        {
+            var previous = JsonSerializer.Deserialize<Receipt>(File.ReadAllText(file), Json)!;
+            if (previous.Hash != hash) throw new InvalidOperationException("Cette demande a déjà été utilisée avec un contenu différent.");
+            return previous;
+        }
+        Validate(app, input);
+        var supplier = Supplier(app, input);
+        var devise = Currency(app, input);
+        var tariffs = Tariffs(supplier);
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in input.Lines)
+        {
+            if (Clean(line.ArticleRef).Length == 0 || !reserved.Add(Clean(line.ArticleRef)) || app.FactoryArticle.ExistReference(line.ArticleRef)) throw new InvalidOperationException("Une référence Sage est déjà utilisée. Recommencez la préparation.");
+            if (tariffs.ContainsKey(Clean(line.SupplierRef))) throw new InvalidOperationException("Une référence fournisseur existe déjà. Aucun article existant ne sera modifié.");
+            if (BarcodeOwner(app, line.Barcode) is not null) throw new InvalidOperationException("Un code-barres existe déjà. Recommencez la préparation.");
+        }
+        var receipt = new Receipt { Database = input.Database, RequestId = input.RequestId, Hash = hash, State = "processing", Uncertain = true, SupplierCtNum = input.SupplierCtNum, DeviseCode = input.DeviseCode };
+        Save(file, receipt);
+        var stage = "initialisation";
+        try
+        {
+            foreach (var line in input.Lines)
+            {
+                // Create() followed by Write(): never ReadReference()/update on a collision.
+                var art = (IBOArticle3)app.FactoryArticle.Create();
+                art.SetDefault();
+                art.Famille = app.FactoryFamille.ReadCode(FamilleType.FamilleTypeDetail, line.FamilyCode);
+                art.AR_Ref = line.ArticleRef;
+                art.AR_Design = line.Designation;
+                art.AR_SuiviStock = SuiviStockType.SuiviStockTypeCmup;
+                if (Clean(line.Barcode).Length > 0) art.AR_CodeBarre = line.Barcode;
+                art.Write();
+                receipt.Lines.Add(new Created { Id = line.Id, ArticleRef = line.ArticleRef, SupplierRef = line.SupplierRef, Designation = line.Designation, FamilyCode = line.FamilyCode, Barcode = Clean(line.Barcode), PriceDev = line.PriceDev, ArticleCreated = true });
+                Save(file, receipt);
+                art = (IBOArticle3)app.FactoryArticle.ReadReference(line.ArticleRef);
+                var tarif = (IBOArticleTarifFournisseur3)supplier.FactoryFournisseurTarif.Create();
+                stage = "tarif.SetDefault"; tarif.SetDefault(); stage = "tarif.Fournisseur"; tarif.Fournisseur = supplier; stage = "tarif.Article"; tarif.Article = art; stage = "tarif.Reference"; tarif.Reference = line.SupplierRef;
+                stage = "tarif.Devise"; tarif.Devise = devise; stage = "tarif.PrixDevise"; tarif.PrixDevise = (double)line.PriceDev;
+                if (Clean(line.Barcode).Length > 0) tarif.AF_CodeBarre = line.Barcode;
+                stage = "tarif.Write"; tarif.Write();
+                receipt.Lines[^1].TariffCreated = true;
+                Save(file, receipt);
+                var read = ReadLine(app, supplier, line);
+                if (!read.Verified) throw new InvalidOperationException("La relecture Sage ne correspond pas à la fiche demandée : " + line.ArticleRef);
+                receipt.Lines[^1] = read;
+                Save(file, receipt);
+            }
+            receipt.State = "completed"; receipt.Ok = true; receipt.Uncertain = false;
+            receipt.Message = "Articles et tarifs fournisseurs créés et relus dans Sage. Aucune commande ni mouvement de stock créé.";
+        }
+        catch (Exception e) { receipt.State = "uncertain"; receipt.Error = stage + " : " + e.Message; receipt.Uncertain = true; }
+        Save(file, receipt);
+        return receipt;
+    }
+    private static Created ReadLine(IBSCIALApplication3 app, IBOFournisseur3 supplier, Line line)
+    {
+        var art = (IBOArticle3)app.FactoryArticle.ReadReference(line.ArticleRef);
+        var tarif = Tariffs(supplier).GetValueOrDefault(Clean(line.SupplierRef));
+        var same = tarif is not null && Clean(tarif.Article.AR_Ref) == Clean(line.ArticleRef) && Clean(tarif.Devise?.D_CodeISO).ToUpperInvariant() == "USD" && Math.Abs((decimal)tarif.PrixDevise - line.PriceDev) < 0.0001m && Clean(art.AR_Design) == Clean(line.Designation) && Clean(art.Famille.FA_CodeFamille) == Clean(line.FamilyCode) && (Clean(line.Barcode).Length == 0 || Clean(art.AR_CodeBarre) == Clean(line.Barcode));
+        return new Created { Id = line.Id, ArticleRef = Clean(art.AR_Ref), SupplierRef = line.SupplierRef, Designation = Clean(art.AR_Design), FamilyCode = Clean(art.Famille.FA_CodeFamille), Barcode = Clean(art.AR_CodeBarre), PriceDev = tarif is null ? 0 : (decimal)tarif.PrixDevise, ArticleCreated = true, TariffCreated = tarif is not null, Verified = same };
+    }
+    private static object Verify(IBSCIALApplication3 app, Input input) => new { ok = true, database = input.Database, lines = input.Lines.Select(l => ReadLine(app, Supplier(app, input), l)).ToArray() };
+    private static object RollbackTest(IBSCIALApplication3 app, Input input)
+    {
+        if (input.Database != "HOUSE_TEST") throw new InvalidOperationException("Nettoyage réservé à HOUSE_TEST.");
+        var file = ReceiptPath(input);
+        var receipt = JsonSerializer.Deserialize<Receipt>(File.ReadAllText(file), Json)!;
+        if (receipt.Lines.Any(l => !l.SupplierRef.StartsWith("HI-TEST-", StringComparison.Ordinal) || !l.Designation.StartsWith("TEST MODULE ARTICLES", StringComparison.Ordinal))) throw new InvalidOperationException("Ce reçu ne correspond pas au test technique.");
+        var supplier = Supplier(app, new Input { SupplierCtNum = receipt.SupplierCtNum });
+        foreach (var line in receipt.Lines)
+        {
+            var tariff = Tariffs(supplier).GetValueOrDefault(line.SupplierRef);
+            if (tariff is not null && Clean(tariff.Article.AR_Ref) != line.ArticleRef) throw new InvalidOperationException("Le tarif a changé ; nettoyage interrompu.");
+            if (tariff is not null) tariff.Remove();
+            if (app.FactoryArticle.ExistReference(line.ArticleRef)) ((IBOArticle3)app.FactoryArticle.ReadReference(line.ArticleRef)).Remove();
+        }
+        receipt.State = "test-removed"; Save(file, receipt);
+        return new { ok = true, database = input.Database, removed = receipt.Lines.Count, absent = receipt.Lines.All(l => !app.FactoryArticle.ExistReference(l.ArticleRef)) };
+    }
+    private sealed class Input
+    {
+        public string Operation { get; set; } = ""; public string Database { get; set; } = ""; public string RequestId { get; set; } = "";
+        public string SupplierCtNum { get; set; } = ""; public string DeviseCode { get; set; } = ""; public List<Line> Lines { get; set; } = [];
+    }
+    private sealed class Line
+    {
+        public string Id { get; set; } = ""; public string SupplierRef { get; set; } = ""; public string Designation { get; set; } = ""; public string FamilyCode { get; set; } = "";
+        public string? Barcode { get; set; } public decimal PriceDev { get; set; } public decimal Quantity { get; set; } public string ArticleRef { get; set; } = "";
+    }
+    private sealed class Created
+    {
+        public string Id { get; set; } = ""; public string ArticleRef { get; set; } = ""; public string SupplierRef { get; set; } = ""; public string Designation { get; set; } = "";
+        public string FamilyCode { get; set; } = ""; public string Barcode { get; set; } = ""; public decimal PriceDev { get; set; } public bool ArticleCreated { get; set; } public bool TariffCreated { get; set; } public bool Verified { get; set; }
+    }
+    private sealed class Receipt
+    {
+        public bool Ok { get; set; } public string Database { get; set; } = ""; public string RequestId { get; set; } = ""; public string Hash { get; set; } = "";
+        public string State { get; set; } = ""; public bool Uncertain { get; set; } public string? Error { get; set; } public string? Message { get; set; }
+        public string SupplierCtNum { get; set; } = ""; public string DeviseCode { get; set; } = ""; public List<Created> Lines { get; set; } = [];
+    }
+}

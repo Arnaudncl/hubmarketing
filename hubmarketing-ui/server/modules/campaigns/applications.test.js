@@ -87,5 +87,5 @@ test('H-Flow : profil central, retrait, compte supprimé et service indisponible
   assert.equal((await check(original)).role,'admin');
   const down=createHouseAccess({fetchImpl:async()=>new Response('',{status:503})});
   await assert.rejects(down(original));
-  assert.equal(APPLICATIONS.length,6);assert.ok(PERMISSIONS.length);
+  assert.equal(APPLICATIONS.length,7);assert.ok(PERMISSIONS.length);
 });

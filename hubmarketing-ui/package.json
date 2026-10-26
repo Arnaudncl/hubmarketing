@@ -1,7 +1,7 @@
 {
   "name": "hubmarketing-ui",
   "private": true,
-  "version": "1.0.176",
+  "version": "1.0.179",
   "main": "desktop/main.cjs",
   "type": "module",
   "scripts": {
@@ -72,6 +72,13 @@
       {
         "from": "../scripts",
         "to": "scripts",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "deploy/article-creation/bridge",
+        "to": "article-bridge",
         "filter": [
           "**/*"
         ]

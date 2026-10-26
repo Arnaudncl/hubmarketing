@@ -28,6 +28,11 @@ export const PORTAL_APPS = [
     href: '/app/', allowed: (who) => canAccessApp(who, 'insight'),
   },
   {
+    id: 'articles', label: 'Création d’articles', icon: 'fa-box-open', color: '#d52678',
+    description: 'Import PDF, fiches fournisseurs et préparation Sage 100.',
+    href: '/articles/', allowed: (who) => canAccessApp(who, 'articles'),
+  },
+  {
     id: 'hflow', label: 'H-Flow', icon: 'fa-truck-ramp-box', color: '#0f766e',
     description: 'Préparation et remise des commandes clients au quai.',
     // Passe par un ticket de connexion (voir createTicketStore) : H-Flow est sur une autre adresse.
