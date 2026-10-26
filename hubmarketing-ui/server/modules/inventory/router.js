@@ -10,7 +10,7 @@ import { canAccessApp, effectiveApplications } from '../campaigns/applications.j
 import { createSalesRouter } from '../sales/router.js';
 import {
   DEFAULT_DEPOTS, SCOPE_TYPES, STATUS, THRESHOLDS, normRef, cleanText, sanitizeScope, scopeWhereSql, buildScopeArticlesSql,
-  lineFromArticle, applyCount, computeReview, planPush, statusAfterPush, sellerView, summary,
+  lineFromArticle, applyCount, computeReview, DEFAULT_PACK_FIELD, packFieldSql, parsePack, planPush, statusAfterPush, sellerView, summary,
 } from './logic.js';
 import { createInventoryStore } from './store.js';
 import { SAGE_PROMOS_SQL, groupSagePromos, localYmd } from '../campaigns/sage-promos.js';
@@ -38,6 +38,7 @@ export function createInventoryRouter({
   scopedDatabase = () => '', // base de session de l'administrateur si ce n'est pas HOUSE ('' sinon)
   sageSalesApi = null,
   sageApi = null, // { status(): { ok, database, error }, push({ depot, ref, realQty, user }): { ok, error } }
+  packField = DEFAULT_PACK_FIELD, // information libre Sage « unités par colis »
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
@@ -161,7 +162,7 @@ export function createInventoryRouter({
       SELECT TOP 1 ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
         NULLIF(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64)))), '') AS barcode,
         LTRIM(RTRIM(CAST(fam.FA_Intitule AS NVARCHAR(255)))) AS family, TRY_CONVERT(int, p.AR_Gamme1) AS gamme1,
-        TRY_CONVERT(int, p.AR_SuiviStock) AS suiviStock
+        TRY_CONVERT(int, p.AR_SuiviStock) AS suiviStock, CAST(${packFieldSql(packField)} AS NVARCHAR(40)) AS unitsPerPack
       FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille
       WHERE ${REF_SQL} = @code OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @code
         OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af.AF_CodeBarre AS NVARCHAR(64))))) = @code)
@@ -318,7 +319,7 @@ export function createInventoryRouter({
   const scopeArticles = async ({ depotNo, scope, includeZero }) => {
     const params = { depotNo };
     const whereSql = scopeWhereSql(scope, params);
-    return (await runQuery(buildScopeArticlesSql({ whereSql, includeZero, tables: { stock: stockTable } }), params)) || [];
+    return (await runQuery(buildScopeArticlesSql({ whereSql, includeZero, tables: { stock: stockTable }, packField }), params)) || [];
   };
 
   router.post('/preview', need('inventory.request', 'Réservé à la direction.'), async (req, res) => {
@@ -419,6 +420,54 @@ export function createInventoryRouter({
       const view = isManager(req) ? out.line : sellerView({ blind: out.inv.blind, lines: [out.line] }).lines[0];
       res.json({ line: view, counted: out.inv.lines.filter((l) => l.counted !== null).length, lines: out.inv.lines.length });
     } catch (e) { fail(res, e, 'Comptage impossible'); }
+  });
+
+  // Article scanné : ligne de l'inventaire ou article Sage hors périmètre, avec ses unités par colis (fenêtre de quantité).
+  router.get('/:id/lookup', need('inventory.count', 'Vous n’avez pas le droit de compter.'), async (req, res) => {
+    try {
+      const inv = store.get(req.params.id);
+      if (!inv) return res.status(404).json({ error: 'Inventaire introuvable.' });
+      const code = String(req.query.code || '').trim().toUpperCase();
+      if (!code) return res.status(400).json({ error: 'Référence ou code-barres manquant.' });
+      const line = inv.lines.find((l) => l.ref === code || (l.barcode && l.barcode.toUpperCase() === code));
+      const article = await findArticle(line?.ref || code);
+      if (!line && !article) return res.status(404).json({ error: `Article « ${code} » introuvable dans Sage.` });
+      const ref = line?.ref || article.ref;
+      res.json({
+        ref, name: line?.name || article?.name || ref, inScope: !!line, counted: line?.counted ?? null,
+        // Valeur lue dans Sage à l'instant (elle a pu être renseignée depuis la création de la demande).
+        unitsPerPack: article ? parsePack(article.unitsPerPack) : (line?.unitsPerPack ?? null),
+      });
+    } catch (e) { fail(res, e, 'Recherche impossible'); }
+  });
+
+  // Unités par colis : un vendeur peut la renseigner quand elle est vide dans Sage ;
+  // modifier une valeur déjà renseignée est réservé à la direction.
+  router.post('/:id/lines/:ref/pack', need('inventory.count', 'Vous n’avez pas le droit de compter.'), async (req, res) => {
+    try {
+      const scoped = scopedDatabase();
+      if (scoped) return res.status(409).json({ error: `Base Sage ${scoped} ouverte en consultation : modification refusée.` });
+      const inv = store.get(req.params.id);
+      if (!inv) return res.status(404).json({ error: 'Inventaire introuvable.' });
+      const ref = normRef(req.params.ref);
+      const value = parsePack(req.body?.unitsPerPack);
+      if (!value || String(req.body?.unitsPerPack).trim() !== String(value)) return res.status(400).json({ error: 'Saisissez un nombre entier d’unités par colis (1 ou plus).' });
+      const article = await findArticle(ref);
+      if (!article || article.ref !== ref) return res.status(404).json({ error: `Article ${ref} introuvable dans Sage.` });
+      const current = parsePack(article.unitsPerPack);
+      if (current && current !== value && !isManager(req)) {
+        return res.status(403).json({ error: `Unités par colis déjà renseignées dans Sage (${current}) : seule la direction peut les modifier.` });
+      }
+      if (current !== value) {
+        await runQuery(`UPDATE F_ARTICLE SET ${packFieldSql(packField, 'F_ARTICLE')} = @value WHERE UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) = @ref`, { value: String(value), ref });
+        audit(req, 'unités par colis', inv, `${ref} : ${current ?? 'vide'} → ${value}`);
+      }
+      store.update(inv.id, (cur) => {
+        for (const l of cur.lines) if (l.ref === ref) l.unitsPerPack = value;
+        return {};
+      });
+      res.json({ ref, unitsPerPack: value, previous: current });
+    } catch (e) { fail(res, e, 'Enregistrement impossible'); }
   });
 
   // Retire une ligne ajoutée par erreur pendant le comptage (hors périmètre uniquement).

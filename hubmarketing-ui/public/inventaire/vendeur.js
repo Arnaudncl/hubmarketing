@@ -257,7 +257,7 @@ function renderCount() {
       const code = scan.value.trim();
       scan.value = '';
       state.lineQuery = '';
-      if (code) countCode(code, { delta: 1 });
+      if (code) askQuantity(code);
       else renderLines();
     });
     if (!matchMedia('(pointer:coarse)').matches) scan.focus();
@@ -295,8 +295,10 @@ function renderLines() {
         ${inv.blind ? '' : gapBadge(l)}
       </div>
       <div class="count-row">
-        <span class="small muted">${inv.blind ? (l.countedBy ? `Compté par ${esc(l.countedBy)}` : 'À compter') : `Stock Théorique Sage : <b class="mono">${theo === null ? '—' : fmtQty(theo)}</b>`}</span>
+        <span class="small muted">${inv.blind ? (l.countedBy ? `Compté par ${esc(l.countedBy)}` : 'À compter') : `Stock Théorique Sage : <b class="mono">${theo === null ? '—' : fmtQty(theo)}</b>`}
+          <br>${l.unitsPerPack ? `Carton de ${l.unitsPerPack}` : 'Carton : non renseigné'}</span>
         <div class="row" style="gap:6px">
+          ${editable ? `<button class="icon-mini pack-btn" data-act="qty-dialog" data-ref="${esc(l.ref)}" aria-label="Saisir en unités ou cartons pour ${esc(l.ref)}" title="Unités / cartons">${icon('boxes', 15)}</button>` : ''}
           ${editable && (l.extra || inv.scope.type === 'free') ? `<button class="icon-mini" data-act="remove" data-ref="${esc(l.ref)}" aria-label="Retirer ${esc(l.ref)}">${icon('trash-2', 14)}</button>` : ''}
           <div class="qty">
             <button data-act="minus" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Moins un">−</button>
@@ -332,6 +334,87 @@ async function countCode(code, change) {
     renderLines();
   }
 }
+// Fenêtre de quantité au scan : unités ou cartons (information libre Sage « unités par colis »).
+// Unités par colis vides : le vendeur peut les renseigner (enregistrées dans Sage) ; une valeur déjà
+// renseignée ne se modifie qu'avec les droits direction (contrôlé aussi par le serveur).
+async function askQuantity(code, { fromCamera = false } = {}) {
+  const inv = state.current;
+  if (!inv || inv.status !== 'open') return;
+  let info;
+  try { info = await api(`/${inv.id}/lookup?code=${encodeURIComponent(code)}`); } catch (e) { beep(false); toast(e.message, 'err'); return; }
+  beep(true);
+  const canChangePack = state.me.permissions.some((p) => ['inventory.request', 'inventory.validate'].includes(p));
+  const st = { unit: 'unit', qty: 1, editPack: !info.unitsPerPack };
+  const m = modal({
+    title: `<span class="mono">${esc(info.ref)}</span> · quantité comptée`,
+    body: '<div id="qtyBody"></div>',
+    foot: '<button class="btn soft" data-close>Annuler</button><button class="btn primary" data-ok>Ajouter au comptage</button>',
+  });
+  const body = m.el.querySelector('#qtyBody');
+  const total = () => (st.unit === 'pack' ? st.qty * (info.unitsPerPack || 0) : st.qty);
+  function draw() {
+    const pack = info.unitsPerPack;
+    body.innerHTML = `<p style="margin:0 0 4px;font-weight:700">${esc(info.name)}</p>
+      <p class="muted small" style="margin:0 0 12px">${info.counted !== null ? `Déjà compté : <b>${fmtQty(info.counted)}</b> unité(s)` : 'Pas encore compté'}${info.inScope ? '' : ' · hors périmètre (sera ajouté)'}</p>
+      <div class="seg qty-unit" role="group" aria-label="Unité de comptage">
+        <button type="button" data-u="unit" class="${st.unit === 'unit' ? 'on' : ''}">Unités</button>
+        <button type="button" data-u="pack" class="${st.unit === 'pack' ? 'on' : ''}" ${pack ? '' : 'disabled'}>Cartons</button>
+      </div>
+      <div class="qty big-qty" style="margin:12px 0 6px">
+        <button type="button" data-step="-1" aria-label="Moins">−</button>
+        <input id="qtyInput" type="number" inputmode="numeric" min="1" step="1" value="${st.qty}" aria-label="Quantité">
+        <button type="button" data-step="1" aria-label="Plus">+</button>
+      </div>
+      <p id="qtyTotal" class="small" style="margin:0 0 12px"></p>
+      <div class="pack-box">
+        ${pack && !st.editPack
+          ? `<span>1 carton = <b>${pack}</b> unité(s) <span class="muted">(fiche Sage)</span></span>${canChangePack ? '<button type="button" class="link-btn" data-pack-edit>Modifier</button>' : ''}`
+          : `<label class="lbl" for="packInput">${pack ? 'Modifier les unités par carton' : 'Unités par carton non renseignées dans Sage'}</label>
+             <div class="row"><input id="packInput" class="field" type="number" inputmode="numeric" min="1" step="1" placeholder="ex. 6" value="${pack || ''}"><button type="button" class="btn soft" data-pack-save>Enregistrer dans Sage</button></div>`}
+      </div>`;
+    const input = body.querySelector('#qtyInput');
+    input.addEventListener('input', () => { st.qty = Math.max(1, Math.round(Number(input.value) || 1)); refreshTotal(); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    refreshTotal();
+    setTimeout(() => { input.focus(); input.select(); }, 30);
+  }
+  function refreshTotal() {
+    const line = body.querySelector('#qtyTotal');
+    if (line) line.innerHTML = st.unit === 'pack' ? `${fmtQty(st.qty)} carton(s) × ${info.unitsPerPack} = <b>${fmtQty(total())} unité(s)</b>` : `<b>${fmtQty(total())} unité(s)</b> ajoutée(s)`;
+  }
+  async function savePack() {
+    const v = body.querySelector('#packInput')?.value.trim();
+    try {
+      const out = await api(`/${inv.id}/lines/${encodeURIComponent(info.ref)}/pack`, { method: 'POST', body: { unitsPerPack: v } });
+      info.unitsPerPack = out.unitsPerPack;
+      const line = inv.lines.find((l) => l.ref === info.ref);
+      if (line) line.unitsPerPack = out.unitsPerPack;
+      st.editPack = false;
+      st.unit = 'pack';
+      toast(`${info.ref} : 1 carton = ${out.unitsPerPack} unité(s), enregistré dans Sage.`);
+      draw();
+      renderLines();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+  async function submit() {
+    if (st.unit === 'pack' && !info.unitsPerPack) { toast('Renseignez d’abord les unités par carton.', 'err'); return; }
+    const delta = total();
+    m.close();
+    await countCode(info.ref, { delta });
+    if (fromCamera) document.querySelector('[data-act="scan-count"]')?.click();
+  }
+  body.addEventListener('click', (e) => {
+    const u = e.target.closest('[data-u]');
+    if (u && !u.disabled) { st.unit = u.dataset.u; draw(); return; }
+    const step = e.target.closest('[data-step]');
+    if (step) { st.qty = Math.max(1, st.qty + Number(step.dataset.step)); body.querySelector('#qtyInput').value = st.qty; refreshTotal(); return; }
+    if (e.target.closest('[data-pack-edit]')) { st.editPack = true; draw(); return; }
+    if (e.target.closest('[data-pack-save]')) savePack();
+  });
+  m.el.querySelector('[data-ok]').addEventListener('click', submit);
+  draw();
+}
+
 async function submitInventory() {
   const inv = state.current;
   const missing = inv.lines.filter((l) => l.counted === null).length;
@@ -483,7 +566,8 @@ view.addEventListener('click', (e) => {
   else if (act === 'open-inv') openInventory(b.dataset.id);
   else if (act === 'free') startFree();
   else if (act === 'back') { state.current = null; render(); refreshList(); }
-  else if (act === 'scan-count') openScanner({ title: 'Comptage', continuous: true, onCode: (code) => countCode(code, { delta: 1 }) });
+  else if (act === 'scan-count') openScanner({ title: 'Comptage', onCode: (code) => askQuantity(code, { fromCamera: true }) });
+  else if (act === 'qty-dialog') askQuantity(ref);
   else if (act === 'filter') { state.filter = b.dataset.f; document.querySelectorAll('[data-act="filter"]').forEach((x) => x.classList.toggle('on', x === b)); renderLines(); }
   else if (act === 'plus') countCode(ref, { delta: 1 });
   else if (act === 'minus') {

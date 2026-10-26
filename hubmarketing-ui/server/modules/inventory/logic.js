@@ -49,8 +49,18 @@ export function scopeWhereSql(scope, params) {
   return '1 = 0';
 }
 
+// Information libre Sage « unités par colis » (nom de colonne réglable) : expression SQL et lecture.
+export const DEFAULT_PACK_FIELD = 'UNITE PAR COLIS';
+export const packFieldSql = (field = DEFAULT_PACK_FIELD, alias = 'p') => `${alias}.[${String(field).replace(/]/g, ']]')}]`;
+// « 12 », « 12 u », « 12,0 » -> 12 ; vide, 0 ou illisible -> null.
+export function parsePack(value) {
+  const m = String(value ?? '').replace(',', '.').match(/\d+(?:\.\d+)?/);
+  const n = m ? Math.round(Number(m[0])) : 0;
+  return n >= 1 && n <= 100000 ? n : null;
+}
+
 // Articles du périmètre avec leur stock au dépôt (@depotNo). Articles en sommeil et non suivis en stock exclus.
-export function buildScopeArticlesSql({ whereSql, includeZero = false, limit = MAX_SCOPE_REFS, tables }) {
+export function buildScopeArticlesSql({ whereSql, includeZero = false, limit = MAX_SCOPE_REFS, tables, packField = DEFAULT_PACK_FIELD }) {
   const t = { articles: 'F_ARTICLE', families: 'F_FAMILLE', artSuppliers: 'F_ARTFOURNISS', suppliers: 'F_COMPTET', stock: 'F_ARTSTOCK', ...tables };
   return `
     SELECT TOP (${Math.max(1, Math.min(MAX_SCOPE_REFS, Number(limit) || MAX_SCOPE_REFS))})
@@ -63,7 +73,8 @@ export function buildScopeArticlesSql({ whereSql, includeZero = false, limit = M
       LTRIM(RTRIM(CAST(ct.CT_Intitule AS NVARCHAR(255)))) AS supplierName,
       TRY_CONVERT(int, p.AR_Gamme1) AS gamme1,
       TRY_CONVERT(int, p.AR_SuiviStock) AS suiviStock,
-      TRY_CONVERT(float, s.AS_QteSto) AS stock
+      TRY_CONVERT(float, s.AS_QteSto) AS stock,
+      CAST(${packFieldSql(packField)} AS NVARCHAR(40)) AS unitsPerPack
     FROM ${t.articles} p
     LEFT JOIN ${t.families} fam ON fam.FA_CodeFamille = p.FA_CodeFamille
     LEFT JOIN (
@@ -90,6 +101,7 @@ export function lineFromArticle(a, { extra = false } = {}) {
     family: cleanText(a.family, 80),
     supplier: cleanText(a.supplierName, 80),
     gamme: num(a.gamme1) > 0,
+    unitsPerPack: parsePack(a.unitsPerPack),
     // Stock Sage à la création de la demande : affiché aux vendeurs (hors comptage à l'aveugle) avant le comptage.
     stockAtRequest: a.stock === undefined || a.stock === null ? null : round2(a.stock),
     counted: null,
@@ -211,7 +223,7 @@ export function sellerView(inv) {
     history: undefined,
     lines: (inv.lines || []).map((l) => ({
       ref: l.ref, name: l.name, barcode: l.barcode, family: l.family, counted: l.counted, countedBy: l.countedBy,
-      countedAt: l.countedAt, extra: l.extra, recount: l.recount,
+      countedAt: l.countedAt, extra: l.extra, recount: l.recount, unitsPerPack: l.unitsPerPack ?? null,
       ...(inv.blind ? {} : { theoAtCount: l.theoAtCount, stockAtRequest: l.stockAtRequest ?? null }),
     })),
   };

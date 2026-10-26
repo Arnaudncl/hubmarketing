@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sanitizeScope, scopeWhereSql, buildScopeArticlesSql, lineFromArticle, applyCount, computeReview, planPush, statusAfterPush, sellerView,
+  parsePack, packFieldSql,
 } from './logic.js';
 
 const at = '2026-10-20T09:00:00.000Z';
@@ -94,6 +95,19 @@ test('validation : une ligne déjà envoyée ou ignorée ne repart jamais vers S
   const lines = [{ ref: 'A', push: { ok: true } }, { ref: 'C', push: { ok: false } }];
   assert.equal(statusAfterPush(lines, new Set(['A'])), 'validated');
   assert.equal(statusAfterPush(lines, new Set(['A', 'C'])), 'partial');
+});
+
+test('unités par colis : lecture de l’information libre et nom de colonne protégé', () => {
+  assert.equal(parsePack('12'), 12);
+  assert.equal(parsePack('12 u'), 12);
+  assert.equal(parsePack('12,0'), 12);
+  assert.equal(parsePack(''), null);
+  assert.equal(parsePack('0'), null);
+  assert.equal(parsePack(null), null);
+  assert.equal(packFieldSql('UNITE PAR COLIS'), 'p.[UNITE PAR COLIS]');
+  assert.equal(packFieldSql('a]b; DROP'), 'p.[a]]b; DROP]');
+  assert.match(buildScopeArticlesSql({ whereSql: '1=1' }), /CAST\(p\.\[UNITE PAR COLIS\] AS NVARCHAR\(40\)\) AS unitsPerPack/);
+  assert.equal(lineFromArticle({ ref: 'a', unitsPerPack: '6' }).unitsPerPack, 6);
 });
 
 test('vue vendeur : pas de stock théorique en comptage à l’aveugle', () => {
