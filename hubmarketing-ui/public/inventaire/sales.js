@@ -64,11 +64,12 @@ export function createSalesTab({ view, me }) {
     } catch (e) { state.error = e.message; }
     render();
   }
-  function add(a, chosenDepot) {
+  function add(a, chosenDepot, qty = 1) {
     const depotCode = chosenDepot || me.depots.find(d => Number(a.stocks?.[d]) > 0) || me.depots[0] || '';
+    const quantity = Number(qty) > 0 ? Number(qty) : 1;
     const row = state.lines.find(l => l.articleRef === a.ref && l.depotCode === depotCode);
-    if (row) row.quantity = Number(row.quantity) + 1;
-    else state.lines.push({ articleRef: a.ref, name: a.name, quantity: 1, depotCode, discountPercent: null });
+    if (row) row.quantity = Number(row.quantity) + quantity;
+    else state.lines.push({ articleRef: a.ref, name: a.name, quantity, depotCode, discountPercent: null });
     state.articles = []; changed(); render(); toast('Article ajouté au document.');
   }
   async function searchArticles(q, scan = false) {
@@ -155,7 +156,7 @@ export function createSalesTab({ view, me }) {
     },
     open() { state.active = true; render(); refresh(); },
     close() { state.active = false; request++; },
-    addFromStock(article, depotCode) { if (locked()) { toast('Commencez un nouveau document avant d’ajouter un article.', 'err'); return; } add(article, depotCode); const button = document.getElementById('btnSale'); if (button && !matchMedia('(prefers-reduced-motion: reduce)').matches) button.animate([{transform:'scale(1)'},{transform:'scale(1.2)'},{transform:'scale(1)'}], {duration:300}); },
+    addFromStock(article, depotCode, qty = 1) { if (locked()) { toast('Commencez un nouveau document avant d’ajouter un article.', 'err'); return; } add(article, depotCode, qty); const button = document.getElementById('btnSale'); if (button && !matchMedia('(prefers-reduced-motion: reduce)').matches) button.animate([{transform:'scale(1)'},{transform:'scale(1.2)'},{transform:'scale(1)'}], {duration:300}); },
     render,
   };
 }

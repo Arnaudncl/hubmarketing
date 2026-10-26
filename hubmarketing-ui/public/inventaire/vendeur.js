@@ -4,6 +4,7 @@
 //    Aucune validation ici : seul le back office (/inventaire/direction) ajuste le stock Sage.
 //  - Étiquettes : panier d'articles imprimé aux formats magasin (gondole 8 × 4 ou 7 × 20, planche ou rouleau).
 import { createSalesTab } from './sales.js';
+import { createDirectionTab } from './direction-mobile.js';
 import { icon } from './vendor/icons.js';
 import { animateView } from './reference-ui.js';
 import {
@@ -31,15 +32,12 @@ const state = {
 };
 const view = $('#view');
 let salesTab;
+let directionTab;
 const scopeLabel = (inv) => {
   const t = state.me?.scopeTypes?.[inv.scope?.type] || '';
   const vals = (inv.scope?.labels?.length ? inv.scope.labels : inv.scope?.values || []).slice(0, 3).join(', ');
   const more = (inv.scope?.values?.length || 0) > 3 ? ` +${inv.scope.values.length - 3}` : '';
   return inv.scope?.type === 'free' ? t : `${t} · ${vals}${more}`;
-};
-const statusChip = (s, label) => {
-  const tone = { open: 'blue', submitted: 'amber', validated: 'green', partial: 'amber', rejected: 'red', cancelled: '' }[s] ?? '';
-  return `<span class="chip ${tone}">${esc(label || s)}</span>`;
 };
 
 // ── Navigation ───────────────────────────────────────────────────────────────
@@ -48,7 +46,9 @@ function setTab(tab) {
   if (state.me?.applications?.inventory === false && tab === 'inventaires') return;
   state.tab = tab;
   document.querySelectorAll('.bottomnav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  if (tab !== 'direction') directionTab?.close();
   if (tab === 'vente') salesTab?.open();
+  else if (tab === 'direction') { salesTab?.close(); directionTab?.open(); }
   else { salesTab?.close(); render(); }
   animateView(view);
   if (tab === 'inventaires' || tab === 'suivi') refreshList();
@@ -68,6 +68,7 @@ function render() {
   else if (state.tab === 'vente') salesTab?.render();
   else if (state.tab === 'inventaires') (state.current ? renderCount() : renderInventories());
   else if (state.tab === 'etiquettes') renderLabels();
+  else if (state.tab === 'direction') directionTab?.render();
   else renderHistory();
   updateBadges();
 }
@@ -78,6 +79,9 @@ function updateBadges() {
   $('#inventoryAlertBadge').hidden = !open;
   $('#inventoryAlertBadge').textContent = open;
   $('#btnInventory').classList.toggle('has-alert', open > 0);
+  const toValidate = state.list.rows.filter((r) => ['submitted', 'partial'].includes(r.status)).length;
+  $('#directionBadge').hidden = !toValidate;
+  $('#directionBadge').textContent = toValidate;
   const n = state.labels.reduce((s, l) => s + (Number(l.qty) || 0), 0);
   $('#labelsBadge').hidden = !n;
   $('#labelsBadge').textContent = n > 99 ? '99+' : n;
@@ -93,17 +97,19 @@ function renderStock() {
   const input = $('#q');
   input.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(input.value), 300); });
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(input.value); } });
-  renderResults();
+  if (!state.search.q && !state.search.rows.length && !state.search.loading) runSearch('');
+  else renderResults();
   if (!state.search.q && !matchMedia('(pointer:coarse)').matches) input.focus();
 }
 
 async function runSearch(q) {
   state.search.q = q.trim();
-  if (state.search.q.length < 2) { state.search.rows = []; renderResults(); return; }
+  // Sans recherche : derniers articles en stock dans les dépôts magasin (comme la maquette).
+  const browse = state.search.q.length < 2;
   state.search.loading = true;
   renderResults();
   try {
-    const { rows } = await api(`/articles?q=${encodeURIComponent(state.search.q)}`);
+    const { rows } = await api(browse ? '/articles?browse=1' : `/articles?q=${encodeURIComponent(state.search.q)}`);
     state.search.rows = rows;
     state.search.error = '';
   } catch (e) { state.search.error = e.message; }
@@ -129,15 +135,16 @@ function renderResults() {
   if (s.error) { box.innerHTML = '<div class="empty">' + icon('alert-triangle',26) + '<p>' + esc(s.error) + '</p></div>'; return; }
   const rows = s.rows.filter(a => state.stockFamily === 'ALL' || a.family === state.stockFamily);
   const count = $('#product-count'); if (count) count.textContent = rows.length + ' article(s)';
-  if (!s.q) { box.innerHTML = '<div class="empty">' + icon('scan',32) + '<p style="margin-top:10px">Recherchez une référence, un nom ou scannez une étiquette House Store.</p></div>'; return; }
   if (!rows.length) { box.innerHTML = '<div class="empty">' + icon('boxes',32) + '<p style="margin-top:10px">Aucun article trouvé.</p></div>'; return; }
   box.innerHTML = rows.map(a => {
     const selectedDepot = state.stockDepot !== 'ALL' ? state.stockDepot : (state.me.depots.find(d => Number(a.stocks[d]) > 0) || state.me.depots[0]);
     return '<article class="item"><div class="row between" style="align-items:flex-start"><div class="grow"><div class="row wrap" style="gap:5px"><span class="tag">' + esc(a.ref) + '</span>' + (a.family ? '<span class="chip green">' + esc(a.family) + '</span>' : '') + '</div><h3>' + esc(a.name) + '</h3></div><div class="price">' + priceHtml(a) + '<span class="muted small" style="display:block;font-weight:400;font-size:10px">' + (a.priceIsTtc ? 'TTC' : 'HT') + '</span></div></div>' +
       '<div class="stocks">' + Object.entries(a.stocks).map(([depot,qty]) => '<div><span>' + esc(depot) + '</span><b class="' + (qty > 0 ? '' : 'zero') + '">' + fmtQty(qty) + '</b></div>').join('') + '</div><div class="stock-actions">' +
       '<select id="sale-depot-' + esc(a.ref) + '" aria-label="Dépôt pour ' + esc(a.ref) + '">' + state.me.depots.map(d => '<option value="' + esc(d) + '"' + (d === selectedDepot ? ' selected' : '') + '>' + esc(d) + ' (' + fmtQty(a.stocks[d]) + ')</option>').join('') + '</select>' +
-      (state.me.permissions.includes('sales.create') ? '<button class="btn primary sm" data-act="add-sale" data-ref="' + esc(a.ref) + '">' + icon('shopping-bag',15) + 'Ajouter</button>' : '') +
-      '<button class="btn soft sm" data-act="add-label" data-ref="' + esc(a.ref) + '" aria-label="Créer une étiquette">' + icon('file-text',15) + '</button></div></article>';
+      '<button class="btn soft sm" data-act="add-label" data-ref="' + esc(a.ref) + '" aria-label="Créer une étiquette">' + icon('file-text',15) + '</button></div>' +
+      (state.me.permissions.includes('sales.create') ? '<div class="stock-add"><div class="add-qty" role="group" aria-label="Quantité à ajouter pour ' + esc(a.ref) + '"><button data-act="add-qty" data-step="-1" data-ref="' + esc(a.ref) + '" aria-label="Moins">−</button>' +
+        '<input id="sale-qty-' + esc(a.ref) + '" type="number" inputmode="numeric" min="1" step="1" value="1" aria-label="Quantité"><button data-act="add-qty" data-step="1" data-ref="' + esc(a.ref) + '" aria-label="Plus">+</button></div>' +
+        '<button class="btn primary sm" data-act="add-sale" data-ref="' + esc(a.ref) + '">' + icon('shopping-bag',15) + 'Ajouter</button></div>' : '') + '</article>';
   }).join('');
 }
 
@@ -154,28 +161,28 @@ async function refreshList() {
   if ((state.tab === 'inventaires' && !state.current) || state.tab === 'suivi') render();
   else updateBadges();
 }
-function inventoryCard(inv) {
-  const pct = inv.lines ? Math.round((inv.counted / inv.lines) * 100) : 0;
-  const late = inv.dueDate && inv.status === 'open' && inv.dueDate < new Date().toISOString().slice(0, 10);
-  return `<article class="item${inv.recount ? ' recount' : ''}">
-    <div class="row between"><span class="tag">${esc(inv.number)}</span>${statusChip(inv.status, inv.statusLabel)}</div>
-    <h3>${esc(inv.depot)} · ${esc(scopeLabel(inv))}</h3>
-    ${inv.note ? `<p class="small" style="margin:6px 0 0;white-space:pre-line">${esc(inv.note)}</p>` : ''}
-    <p class="muted small" style="margin:6px 0">Demandé par ${esc(inv.createdBy)} le ${frDate(inv.createdAt)}${inv.dueDate ? ` · <b style="color:${late ? 'var(--red)' : 'inherit'}">pour le ${frDate(inv.dueDate)}</b>` : ''}${inv.recount ? ` · <b>${inv.recount} à recompter</b>` : ''}</p>
-    <div class="row"><div class="progress grow"><span style="width:${pct}%"></span></div><span class="small mono">${inv.counted}/${inv.lines}</span></div>
-    ${inv.status === 'open' && state.me.permissions.includes('inventory.count') ? `<button class="btn primary block" style="margin-top:10px" data-act="open-inv" data-id="${esc(inv.id)}"><i class="fa-solid fa-clipboard-list"></i> ${inv.counted ? 'Reprendre le comptage' : 'Commencer le comptage'}</button>` : ''}
-  </article>`;
-}
+// En-tête « Saisie d'Inventaire » de la maquette (badge : la direction valide avant Sage).
+const inventoryHeader = () => `<div class="row between"><h2 class="title">${icon('clipboard-check', 20)}Saisie d'Inventaire</h2><span class="req-badge">Validation Direction requise</span></div>`;
 function renderInventories() {
   const open = state.list.rows.filter((r) => r.status === 'open');
-  view.innerHTML = `<div class="stack">
-    <div class="row between"><h2 class="title"><i class="fa-solid fa-clipboard-check" style="color:var(--amber)"></i> Inventaires</h2>
-      <button class="btn soft sm" data-act="free"><i class="fa-solid fa-plus"></i> Comptage libre</button></div>
-    <div class="card warn small"><i class="fa-solid fa-shield-halved"></i> Vos comptages sont envoyés à la direction, qui contrôle les écarts avant toute modification du stock Sage.</div>
-    ${state.list.error ? `<div class="empty"><i class="fa-solid fa-triangle-exclamation"></i>${esc(state.list.error)}</div>` : ''}
-    ${!state.list.error && !open.length ? `<div class="empty"><i class="fa-regular fa-circle-check"></i>${state.list.loading ? 'Chargement…' : 'Aucun inventaire demandé pour le moment.'}</div>` : ''}
-    <div>${open.map((inv) => inventoryCard(inv)).join('')}</div>
-  </div>`;
+  const today = new Date().toISOString().slice(0, 10);
+  view.innerHTML = `<section class="stack">
+    ${inventoryHeader()}
+    ${state.list.error ? `<div class="empty">${icon('alert-triangle', 26)}<p>${esc(state.list.error)}</p></div>` : ''}
+    ${!state.list.error && !open.length ? `<div class="empty">${icon('check-circle-2', 30)}<p>${state.list.loading ? 'Chargement…' : 'Aucune demande d’inventaire de la direction pour le moment.'}</p></div>` : ''}
+    ${open.map((inv) => {
+      const pct = inv.lines ? Math.round((inv.counted / inv.lines) * 100) : 0;
+      const late = inv.dueDate && inv.dueDate < today;
+      return `<div class="inv-alert request">${icon('alert-triangle', 20)}<div class="grow">
+        <b>${inv.scope?.type === 'free' ? 'Comptage libre' : 'Demande d’inventaire Direction'} · ${esc(inv.number)}</b>
+        <p>Dépôt ${esc(inv.depot)} · ${esc(scopeLabel(inv))}${inv.note ? `<br>${esc(inv.note)}` : ''}</p>
+        <p class="meta">Par ${esc(inv.createdBy)} le ${frDate(inv.createdAt)}${inv.dueDate ? ` · <b class="${late ? 'late' : ''}">pour le ${frDate(inv.dueDate)}</b>` : ''}${inv.recount ? ` · <b>${inv.recount} à recompter</b>` : ''}</p>
+        <div class="row" style="margin-top:8px"><div class="progress grow"><span style="width:${pct}%"></span></div><span class="small mono">${inv.counted}/${inv.lines}</span></div>
+        ${state.me.permissions.includes('inventory.count') ? `<button class="btn amber block" style="margin-top:10px" data-act="open-inv" data-id="${esc(inv.id)}">${icon('qr-code', 16)} ${inv.counted ? 'Reprendre le comptage' : 'Commencer le comptage'}</button>` : ''}
+      </div></div>`;
+    }).join('')}
+    ${state.me.permissions.includes('inventory.count') ? `<button class="btn soft block" data-act="free">${icon('file-plus-2', 15)} Comptage libre d’un rayon</button>` : ''}
+  </section>`;
 }
 async function openInventory(id) {
   try {
@@ -205,46 +212,56 @@ function startFree() {
   });
 }
 
-// ── Écran de comptage ────────────────────────────────────────────────────────
+// ── Écran de comptage (« Saisie d'Inventaire » de la maquette) ───────────────
+// Stock théorique affiché seulement hors comptage à l'aveugle : figé au premier comptage,
+// sinon stock Sage à la création de la demande.
+const theoOf = (l) => (l.theoAtCount ?? l.stockAtRequest ?? null);
+function gapBadge(l) {
+  const theo = theoOf(l);
+  if (l.counted === null || theo === null) return '';
+  const gap = Math.round((l.counted - theo) * 100) / 100;
+  if (!gap) return '<span class="gap-badge zero">Écart : 0</span>';
+  return `<span class="gap-badge ${gap > 0 ? 'pos' : 'neg'}">${gap > 0 ? '+' : ''}${fmtQty(gap)}</span>`;
+}
 function renderCount() {
   const inv = state.current;
-  view.innerHTML = `<div class="stack">
-    <div class="row"><button class="btn soft sm" data-act="back"><i class="fa-solid fa-arrow-left"></i> Inventaires</button><span class="grow"></span>${statusChip(inv.status, inv.statusLabel)}</div>
-    <div class="card dark">
-      <div class="row between"><span class="mono small" style="color:#94a3b8">${esc(inv.number)}</span><span class="small" style="color:#94a3b8">${esc(inv.depot)}</span></div>
-      <div style="font-weight:700;margin-top:2px">${esc(scopeLabel(inv))}</div>
-      ${inv.note ? `<div class="small" style="color:#cbd5e1;margin-top:4px;white-space:pre-line">${esc(inv.note)}</div>` : ''}
-      <div class="row" style="margin-top:10px"><div class="progress grow" style="background:#334155"><span id="prog" style="width:0"></span></div><span class="small mono" id="progTxt"></span></div>
-      ${inv.blind ? '<div class="small" style="color:#94a3b8;margin-top:6px"><i class="fa-solid fa-eye-slash"></i> Comptage à l’aveugle : comptez ce que vous voyez, sans regarder le stock.</div>' : ''}
-    </div>
-    ${inv.status === 'open' ? `<div class="row">
-      <div class="search"><i class="fa-solid fa-barcode"></i><input id="scan" class="field" placeholder="Scanner ou saisir une réf. puis Entrée" autocomplete="off" autocapitalize="characters" enterkeyhint="done" aria-label="Scanner ou saisir une référence"></div>
-      <button class="btn amber square" data-act="scan-count" aria-label="Scanner avec la caméra"><i class="fa-solid fa-camera"></i></button>
-    </div>` : '<div class="card warn small">Inventaire envoyé : il n’est plus modifiable.</div>'}
-    <div class="row wrap between">
-      <div class="seg" role="group" aria-label="Filtre">
-        ${[['todo', 'À compter'], ['done', 'Comptés'], ['all', 'Tous']].map(([k, l]) => `<button data-act="filter" data-f="${k}" class="${state.filter === k ? 'on' : ''}">${l}</button>`).join('')}
-      </div>
-      <input id="lineQ" class="field" style="max-width:150px;padding:8px 10px" placeholder="Filtrer…" value="${esc(state.lineQuery)}" aria-label="Filtrer les lignes">
-    </div>
+  const editable = inv.status === 'open';
+  view.innerHTML = `<section class="stack">
+    <button class="btn soft sm" data-act="back" style="align-self:flex-start">← Demandes d’inventaire</button>
+    ${inventoryHeader()}
+    <div class="inv-alert request">${icon('alert-triangle', 20)}<div class="grow">
+      <b>${inv.scope?.type === 'free' ? 'Comptage libre' : 'Demande d’inventaire Direction'} · ${esc(inv.number)}</b>
+      <p>${esc(scopeLabel(inv))}${inv.note ? `<br>${esc(inv.note)}` : ''}</p>
+      ${inv.blind ? '<p class="meta">Comptage à l’aveugle : comptez ce que vous voyez, sans regarder le stock.</p>' : ''}
+    </div></div>
+    ${editable ? `<div class="row">
+      <div class="search">${icon('search', 19)}<input id="scan" class="field" placeholder="Filtrer l'inventaire (réf, nom...) ou scanner" value="${esc(state.lineQuery)}" autocomplete="off" autocapitalize="characters" enterkeyhint="done" aria-label="Filtrer ou scanner une référence"></div>
+      <button class="btn amber square" data-act="scan-count" aria-label="Scanner avec la caméra">${icon('qr-code', 22)}</button>
+    </div>` : '<div class="inv-alert">Inventaire envoyé à la direction : il n’est plus modifiable.</div>'}
+    <div class="depot-card"><span>Dépôt à inventorier :</span><b>${esc(inv.depot)}</b></div>
+    <div class="stock-filters">${[['todo', 'À compter'], ['done', 'Comptés'], ['all', 'Tous']].map(([k, l]) => `<button data-act="filter" data-f="${k}" class="${state.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="lines"></div>
-    ${inv.status === 'open' ? `<div class="card dark row between">
-      <div class="small" style="color:#94a3b8">Articles comptés<br><b class="mono" style="color:#fff;font-size:16px" id="sumTxt"></b></div>
-      <button class="btn amber" data-act="submit"><i class="fa-solid fa-paper-plane"></i> Envoyer à la direction</button>
+    ${editable ? `<div class="dark-footer">
+      <div class="row between small"><span>Total articles contrôlés :</span><b class="mono" id="sumTxt"></b></div>
+      <div class="progress" style="background:#334155"><span id="prog" style="width:0"></span></div>
+      <button class="btn amber block" data-act="submit">${icon('shield-alert', 16)} Envoyer à la Direction pour Validation</button>
     </div>` : ''}
-  </div>`;
+  </section>`;
   const scan = $('#scan');
   if (scan) {
+    // Saisie libre = filtre ; Entrée (douchette) = +1 sur la référence ou le code-barres scanné.
+    scan.addEventListener('input', () => { state.lineQuery = scan.value; renderLines(); });
     scan.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
       const code = scan.value.trim();
       scan.value = '';
+      state.lineQuery = '';
       if (code) countCode(code, { delta: 1 });
+      else renderLines();
     });
     if (!matchMedia('(pointer:coarse)').matches) scan.focus();
   }
-  $('#lineQ').addEventListener('input', (e) => { state.lineQuery = e.target.value; renderLines(); });
   renderLines();
 }
 function renderLines() {
@@ -254,8 +271,7 @@ function renderLines() {
   const q = state.lineQuery.trim().toUpperCase();
   const counted = inv.lines.filter((l) => l.counted !== null).length;
   const pct = inv.lines.length ? Math.round((counted / inv.lines.length) * 100) : 0;
-  $('#prog').style.width = `${pct}%`;
-  $('#progTxt').textContent = `${counted}/${inv.lines.length}`;
+  if ($('#prog')) $('#prog').style.width = `${pct}%`;
   if ($('#sumTxt')) $('#sumTxt').textContent = `${counted} / ${inv.lines.length}`;
   let lines = inv.lines.filter((l) => (state.filter === 'todo' ? l.counted === null : state.filter === 'done' ? l.counted !== null : true));
   if (q) lines = lines.filter((l) => `${l.ref} ${l.name} ${l.barcode} ${l.family}`.toUpperCase().includes(q));
@@ -263,30 +279,34 @@ function renderLines() {
   lines.sort((a, b) => Number(b.recount) - Number(a.recount));
   if (!lines.length) {
     const msg = state.filter === 'todo' && !q && inv.lines.length ? 'Tout est compté. Vérifiez puis envoyez à la direction.'
-      : !inv.lines.length ? 'Scannez le premier article du rayon.' : 'Aucune ligne.';
-    box.innerHTML = `<div class="empty"><i class="fa-regular fa-circle-check"></i>${msg}</div>`;
+      : !inv.lines.length ? 'Scannez le premier article du rayon.' : 'Aucun article ne correspond à la recherche.';
+    box.innerHTML = `<div class="empty">${icon('check-circle-2', 26)}<p>${msg}</p></div>`;
     return;
   }
   const editable = inv.status === 'open';
-  box.innerHTML = lines.slice(0, MAX_LINES_SHOWN).map((l) => `
-    <article class="item${l.counted !== null ? ' done' : ''}${l.recount ? ' recount' : ''}" data-ref="${esc(l.ref)}">
-      <div class="row between" style="align-items:flex-start">
+  box.innerHTML = lines.slice(0, MAX_LINES_SHOWN).map((l) => {
+    const theo = theoOf(l);
+    return `<article class="item count-line${l.counted !== null ? ' done' : ''}${l.recount ? ' recount' : ''}" data-ref="${esc(l.ref)}">
+      <div class="row between" style="align-items:flex-start;gap:8px">
         <div class="grow">
-          <div class="row wrap"><span class="tag">${esc(l.ref)}</span>${l.recount ? '<span class="chip amber">À recompter</span>' : ''}${l.extra ? '<span class="chip blue">Ajouté</span>' : ''}</div>
+          <div class="row wrap" style="gap:5px"><span class="tag">${esc(l.ref)}</span>${l.recount ? '<span class="chip amber">À recompter</span>' : ''}${l.extra ? '<span class="chip blue">Ajouté</span>' : ''}</div>
           <h3>${esc(l.name)}</h3>
-          <div class="muted small">${esc(l.family || '')}${l.countedBy ? ` · ${esc(l.countedBy)}` : ''}</div>
         </div>
-        ${l.theoAtCount !== undefined && l.theoAtCount !== null ? `<div class="small muted" style="text-align:right">Stock Sage<br><b class="mono" style="color:var(--ink)">${fmtQty(l.theoAtCount)}</b></div>` : ''}
+        ${inv.blind ? '' : gapBadge(l)}
       </div>
-      <div class="row between" style="margin-top:10px">
-        ${editable && (l.extra || inv.scope.type === 'free') ? `<button class="btn soft sm" data-act="remove" data-ref="${esc(l.ref)}" aria-label="Retirer ${esc(l.ref)}"><i class="fa-solid fa-trash"></i></button>` : '<span></span>'}
-        <div class="qty">
-          <button data-act="minus" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Moins un">−</button>
-          <input type="number" inputmode="numeric" min="0" step="1" value="${l.counted ?? ''}" placeholder="—" data-act="set" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Quantité comptée pour ${esc(l.ref)}">
-          <button data-act="plus" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Plus un">+</button>
+      <div class="count-row">
+        <span class="small muted">${inv.blind ? (l.countedBy ? `Compté par ${esc(l.countedBy)}` : 'À compter') : `Stock Théorique Sage : <b class="mono">${theo === null ? '—' : fmtQty(theo)}</b>`}</span>
+        <div class="row" style="gap:6px">
+          ${editable && (l.extra || inv.scope.type === 'free') ? `<button class="icon-mini" data-act="remove" data-ref="${esc(l.ref)}" aria-label="Retirer ${esc(l.ref)}">${icon('trash-2', 14)}</button>` : ''}
+          <div class="qty">
+            <button data-act="minus" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Moins un">−</button>
+            <input type="number" inputmode="numeric" min="0" step="1" value="${l.counted ?? ''}" placeholder="—" data-act="set" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Quantité comptée pour ${esc(l.ref)}">
+            <button data-act="plus" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Plus un">+</button>
+          </div>
         </div>
       </div>
-    </article>`).join('') + (lines.length > MAX_LINES_SHOWN ? `<p class="muted small" style="text-align:center">${lines.length - MAX_LINES_SHOWN} autres lignes : filtrez ou scannez.</p>` : '');
+    </article>`;
+  }).join('') + (lines.length > MAX_LINES_SHOWN ? `<p class="muted small" style="text-align:center">${lines.length - MAX_LINES_SHOWN} autres lignes : filtrez ou scannez.</p>` : '');
 }
 async function countCode(code, change) {
   const inv = state.current;
@@ -400,11 +420,33 @@ async function addLabelFromCode(code) {
 }
 
 // ── Suivi ────────────────────────────────────────────────────────────────────
+// Carte « Suivi des Ventes & Inventaires » de la maquette : pièce, type, objet, vendeur, total et statut.
+const HISTORY_STATUS = {
+  open: ['blue', 'clipboard-check', 'En cours de comptage'],
+  submitted: ['amber', 'clock', 'Attente Direction'],
+  partial: ['amber', 'clock', 'Validé en partie'],
+  validated: ['green', 'check-circle-2', 'Validé & injecté Sage'],
+  rejected: ['red', 'x', 'Rejeté par la Direction'],
+  cancelled: ['', 'x', 'Annulé'],
+};
+function historyCard(inv) {
+  const [tone, ic, label] = HISTORY_STATUS[inv.status] || ['', 'clock', inv.statusLabel];
+  const who = inv.submittedBy || inv.createdBy;
+  const when = inv.validatedAt || inv.submittedAt || inv.createdAt;
+  return `<article class="doc-card"${inv.status === 'open' ? ` data-act="open-inv" data-id="${esc(inv.id)}" role="button" tabindex="0"` : ''}>
+    <div class="grow">
+      <div class="row wrap" style="gap:6px"><span class="mono doc-ref">${esc(inv.number)}</span><span class="chip">Inventaire (${esc(inv.depot)})</span></div>
+      <p class="doc-object">Contrôle Stock Dépôt ${esc(inv.depot)} · ${esc(scopeLabel(inv))}</p>
+      <p class="doc-meta">${icon('user', 12)} ${inv.status === 'open' ? 'Demandé par' : 'Vendeur'} : ${esc(who)} • ${frDateTime(when)}</p>
+    </div>
+    <div class="doc-right"><b class="mono">${inv.counted}/${inv.lines} Articles</b><span class="chip ${tone}">${icon(ic, 12)} ${esc(label)}</span></div>
+  </article>`;
+}
 function renderHistory() {
   const rows = state.list.rows;
   view.innerHTML = '<section class="stack"><h2 class="title">' + icon('file-check-2',20) + 'Suivi Docs</h2>' +
     (salesTab ? '<h3 class="lbl">Devis et bons de commande</h3><div id="saleHistory" class="stack"><p class="muted small">Chargement…</p></div>' : '') +
-    (state.me?.applications?.inventory === false ? '' : '<h3 class="lbl">Inventaires</h3>' + (rows.length ? rows.map(inv => '<div>' + inventoryCard(inv) + (inv.submittedAt ? '<p class="muted small" style="margin:4px 4px 0">Envoyé par ' + esc(inv.submittedBy) + ' le ' + frDateTime(inv.submittedAt) + (inv.validatedAt ? ' · validé par ' + esc(inv.validatedBy) + ' le ' + frDateTime(inv.validatedAt) : '') + '</p>' : '') + '</div>').join('')
+    (state.me?.applications?.inventory === false ? '' : '<h3 class="lbl">Inventaires</h3>' + (rows.length ? rows.map(historyCard).join('')
       : '<div class="empty">' + icon('clipboard-check',28) + '<p>' + (state.list.loading ? 'Chargement…' : 'Aucun inventaire.') + '</p></div>')) + '</section>';
   const history = $('#saleHistory');
   if (history) salesTab.historyHtml().then(html => { if (history.isConnected) history.innerHTML = html; }).catch(e => { if (history.isConnected) history.textContent = e.message; });
@@ -417,7 +459,22 @@ view.addEventListener('click', (e) => {
   const { act, ref } = b.dataset;
   const i = Number(b.dataset.i);
   if (act === 'scan-stock') openScanner({ onCode: (code) => { state.search.q = code; renderStock(); return runSearch(code); } });
-  else if (act === 'add-sale') { const a = state.search.rows.find(x => x.ref === ref); if (a && salesTab) { salesTab.addFromStock(a, document.getElementById('sale-depot-' + ref)?.value); toast('Article ajouté au panier de vente.'); } }
+  else if (act === 'add-qty') {
+    const input = document.getElementById('sale-qty-' + ref);
+    if (input) input.value = Math.max(1, Math.round(Number(input.value) || 1) + Number(b.dataset.step));
+  } else if (act === 'add-sale') {
+    const a = state.search.rows.find(x => x.ref === ref);
+    if (a && salesTab) {
+      const depot = document.getElementById('sale-depot-' + ref)?.value;
+      const input = document.getElementById('sale-qty-' + ref);
+      const qty = Math.max(1, Math.round(Number(input?.value) || 1));
+      salesTab.addFromStock(a, depot, qty);
+      // Quantité supérieure au stock du dépôt choisi : ajout possible (commande), mais signalé au vendeur.
+      const stock = Number(a.stocks?.[depot]) || 0;
+      toast(qty > stock ? `${qty} × ${ref} ajouté(s) : stock ${depot} = ${fmtQty(stock)}.` : `${qty} × ${ref} ajouté(s) au panier.`, qty > stock ? 'err' : 'ok');
+      if (input) input.value = 1;
+    }
+  }
   else if (act === 'logout') logout();
   else if (act === 'open-labels') setTab('etiquettes');
   else if (act === 'stock-family') { state.stockFamily = b.dataset.v; renderResults(); }
@@ -459,6 +516,29 @@ view.addEventListener('change', (e) => {
     renderLabels();
   }
 });
+// Loupe flottante : barre de recherche ouverte au toucher, résultats affichés dans l'onglet Stock.
+const quick = $('#quickSearch');
+const quickInput = $('#quickSearchInput');
+function toggleQuickSearch(open) {
+  quick.hidden = !open;
+  $('#fabSearch').setAttribute('aria-expanded', String(open));
+  $('#fabSearch').classList.toggle('on', open);
+  if (open) { quickInput.value = state.search.q; quickInput.focus(); quickInput.select(); }
+}
+$('#fabSearch').addEventListener('click', () => toggleQuickSearch(quick.hidden));
+$('#quickSearchClose').addEventListener('click', () => toggleQuickSearch(false));
+quick.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = quickInput.value.trim();
+  toggleQuickSearch(false);
+  if (state.me?.applications?.store === false) return;
+  state.search.q = q;
+  if (state.tab !== 'stock') setTab('stock');
+  else renderStock();
+  runSearch(q);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !quick.hidden) toggleQuickSearch(false); });
+
 // Douchette : un scan reçu hors champ de saisie depuis l'onglet Stock lance la recherche.
 let scanBuffer = '';
 let scanAt = 0;
@@ -473,7 +553,7 @@ document.addEventListener('keydown', (e) => {
 // ── Démarrage ────────────────────────────────────────────────────────────────
 (async () => {
   try {
-    state.me = await ensureSession({ title: 'Magasin', subtitle: 'Connectez-vous avec votre compte House Insight pour le stock, les ventes et les inventaires.' });
+    state.me = await ensureSession({ title: 'Session Vendeur', subtitle: 'Identifiez-vous pour le stock, les ventes Sage 100 et les inventaires.' });
   } catch (e) {
     view.innerHTML = `<div class="empty"><i class="fa-solid fa-triangle-exclamation"></i>${esc(e.message)}</div>`;
     return;
@@ -481,6 +561,7 @@ document.addEventListener('keydown', (e) => {
   const hasStore = state.me.applications?.store !== false;
   const hasInventory = state.me.applications?.inventory !== false;
   document.querySelector('[data-tab="stock"]').hidden = !hasStore;
+  $('#fabSearch').hidden = !hasStore;
   document.querySelector('[data-tab="inventaires"]').hidden = !hasInventory;
   $('#btnInventory').hidden = !hasInventory;
   if (hasStore && state.me.permissions.includes('sales.create')) {
@@ -490,7 +571,9 @@ document.addEventListener('keydown', (e) => {
     $('#btnSeller').hidden = false;
   }
   $('#who').textContent = `${state.me.displayName || state.me.username} · ${state.me.roleLabel || ''}`;
-  $('#navDirection').hidden = !hasInventory || !state.me.permissions.some(p => ['inventory.request','inventory.validate','admin'].includes(p));
+  const isDirection = hasInventory && state.me.permissions.some(p => ['inventory.request', 'inventory.validate'].includes(p));
+  $('#navDirection').hidden = !isDirection;
+  if (isDirection) directionTab = createDirectionTab({ view, me: state.me, scopeLabel, onChange: () => refreshList() });
   const requested = new URLSearchParams(location.search).get('tab');
   if (!hasStore || (requested === 'inventaires' && hasInventory)) state.tab = 'inventaires';
   setTab(state.tab);

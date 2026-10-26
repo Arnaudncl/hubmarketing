@@ -90,6 +90,8 @@ export function lineFromArticle(a, { extra = false } = {}) {
     family: cleanText(a.family, 80),
     supplier: cleanText(a.supplierName, 80),
     gamme: num(a.gamme1) > 0,
+    // Stock Sage à la création de la demande : affiché aux vendeurs (hors comptage à l'aveugle) avant le comptage.
+    stockAtRequest: a.stock === undefined || a.stock === null ? null : round2(a.stock),
     counted: null,
     theoAtCount: null,
     countedAt: null,
@@ -210,7 +212,7 @@ export function sellerView(inv) {
     lines: (inv.lines || []).map((l) => ({
       ref: l.ref, name: l.name, barcode: l.barcode, family: l.family, counted: l.counted, countedBy: l.countedBy,
       countedAt: l.countedAt, extra: l.extra, recount: l.recount,
-      ...(inv.blind ? {} : { theoAtCount: l.theoAtCount }),
+      ...(inv.blind ? {} : { theoAtCount: l.theoAtCount, stockAtRequest: l.stockAtRequest ?? null }),
     })),
   };
 }

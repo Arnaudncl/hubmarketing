@@ -79,7 +79,7 @@ function showLogin({ title, subtitle, forbidden }) {
         <div><label class="lbl" for="lgUser">Identifiant</label><input id="lgUser" class="field" autocomplete="username" autocapitalize="none" placeholder="prenom.nom" required></div>
         <div><label class="lbl" for="lgPass">Mot de passe</label><input id="lgPass" class="field" type="password" autocomplete="current-password" required></div>
         <div class="error" role="alert"></div>
-        <button class="btn primary block" type="submit"><i class="fa-solid fa-right-to-bracket"></i> Se connecter</button>
+        <button class="btn primary block" type="submit"><i class="fa-solid fa-right-from-bracket"></i> Ouvrir ma session</button>
       </form></div></div>`;
     document.body.append(wrap);
     const form = wrap.querySelector('form');

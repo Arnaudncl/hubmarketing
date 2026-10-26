@@ -28,12 +28,19 @@
       <button id="btnLabels" hidden aria-label="Étiquettes"><span id="labelsBadge" hidden>0</span></button>
     </header>
     <main class="content" id="view" aria-live="polite"></main>
+    <!-- Loupe toujours visible : ouvre une barre de recherche d'articles depuis n'importe quel onglet. -->
+    <button id="fabSearch" class="fab-search" aria-label="Rechercher un article" aria-expanded="false" aria-controls="quickSearch"><i class="fa-solid fa-magnifying-glass"></i></button>
+    <form id="quickSearch" class="quick-search" role="search" hidden>
+      <i class="fa-solid fa-magnifying-glass"></i>
+      <input id="quickSearchInput" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" placeholder="Réf, désignation, code barre…" aria-label="Rechercher un article">
+      <button type="button" id="quickSearchClose" aria-label="Fermer la recherche"><i class="fa-solid fa-xmark"></i></button>
+    </form>
     <nav class="bottomnav" aria-label="Navigation Magasin">
       <button data-tab="stock" class="on"><i class="fa-solid fa-boxes-stacked"></i><span>Stock</span></button>
       <button data-tab="vente" id="navSale" hidden><i class="fa-solid fa-bag-shopping"></i><span>Vente</span></button>
       <button data-tab="inventaires"><i class="fa-solid fa-clipboard-check"></i><span>Inventaire</span><span class="badge-dot" id="openBadge" hidden>0</span></button>
       <button data-tab="suivi"><i class="fa-solid fa-file-circle-check"></i><span>Suivi Docs</span></button>
-      <a href="/inventaire/direction" id="navDirection" hidden><i class="fa-solid fa-shield-halved"></i><span>Direction</span></a>
+      <button data-tab="direction" id="navDirection" hidden><i class="fa-solid fa-shield-halved"></i><span>Direction</span><span class="badge-dot" id="directionBadge" hidden>0</span></button>
     </nav>
   </div>
   <script type="module" src="/inventaire/reference-ui.js"></script>

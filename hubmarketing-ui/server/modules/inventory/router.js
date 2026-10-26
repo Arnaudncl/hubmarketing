@@ -226,26 +226,40 @@ export function createInventoryRouter({
   router.get('/articles', async (req, res) => {
     try {
       const q = cleanText(req.query.q, 60);
-      if (q.length < 2) return res.json({ rows: [] });
-      const words = q.split(/\s+/).filter(Boolean).slice(0, 5);
-      const params = { exact: q.toUpperCase() };
-      const conds = words.map((w, i) => {
-        params[`w${i}`] = `%${w.replace(/[%_[\]]/g, '')}%`;
-        return `(${REF_SQL} LIKE @w${i} OR CAST(p.AR_Design AS NVARCHAR(255)) COLLATE French_CI_AI LIKE @w${i})`;
-      });
-      const rows = await runQuery(`
-        SELECT TOP 40 ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
+      const browse = req.query.browse === '1' && q.length < 2;
+      if (q.length < 2 && !browse) return res.json({ rows: [] });
+      const dep = await depots();
+      const select = `
+        ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
           NULLIF(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64)))), '') AS barcode,
           LTRIM(RTRIM(CAST(fam.FA_Intitule AS NVARCHAR(255)))) AS family,
           TRY_CONVERT(float, p.AR_PrixVen) AS price, TRY_CONVERT(int, p.AR_PrixTTC) AS priceIsTtc
-        FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille
-        WHERE ISNULL(p.AR_Sommeil, 0) = 0 AND (
-          ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact
-          OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af.AF_CodeBarre AS NVARCHAR(64))))) = @exact)
-          OR (${conds.join(' AND ')}))
-        ORDER BY CASE WHEN ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact THEN 0 ELSE 1 END, p.AR_Design`, params);
+        FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille`;
+      let rows;
+      if (browse) {
+        // Sans recherche : derniers articles créés ayant du stock dans les dépôts magasin.
+        const bp = {};
+        rows = dep.length ? await runQuery(`
+          SELECT TOP 60 ${select}
+          WHERE ISNULL(p.AR_Sommeil, 0) = 0 AND EXISTS (
+            SELECT 1 FROM ${stockTable} s WHERE s.AR_Ref = p.AR_Ref AND s.DE_No IN (${inList(bp, 'd', dep.map((d) => d.no))}) AND s.AS_QteSto > 0)
+          ORDER BY p.cbMarq DESC`, bp) : [];
+      } else {
+        const words = q.split(/\s+/).filter(Boolean).slice(0, 5);
+        const params = { exact: q.toUpperCase() };
+        const conds = words.map((w, i) => {
+          params[`w${i}`] = `%${w.replace(/[%_[\]]/g, '')}%`;
+          return `(${REF_SQL} LIKE @w${i} OR CAST(p.AR_Design AS NVARCHAR(255)) COLLATE French_CI_AI LIKE @w${i})`;
+        });
+        rows = await runQuery(`
+          SELECT TOP 40 ${select}
+          WHERE ISNULL(p.AR_Sommeil, 0) = 0 AND (
+            ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact
+            OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af.AF_CodeBarre AS NVARCHAR(64))))) = @exact)
+            OR (${conds.join(' AND ')}))
+          ORDER BY CASE WHEN ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact THEN 0 ELSE 1 END, p.AR_Design`, params);
+      }
       const list = rows || [];
-      const dep = await depots();
       const stocks = new Map();
       if (list.length && dep.length) {
         const sp = {};

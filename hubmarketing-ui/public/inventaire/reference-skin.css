@@ -106,3 +106,97 @@ h3 {font-weight:700;}
 
 .brand-letter { position:absolute;inset:0;display:grid;place-items:center; }
 .sale-fields .field {min-width:0;}
+
+/* ── Inventaire vendeur (écran « Saisie d'Inventaire » de la maquette) ── */
+.req-badge {font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;background:#fef3c7;color:#78350f;border:1px solid #fcd34d;padding:4px 9px;border-radius:999px;white-space:nowrap;}
+.title > .reference-icon {color:#008f4c;}
+.stack > .row.between > h2.title {font-size:17px;white-space:nowrap;margin:0;}
+.inv-alert {display:flex;gap:9px;align-items:flex-start;background:#fffbeb;border:1px solid #fcd34d;border-radius:16px;padding:13px;font-size:12px;color:#78350f;}
+.inv-alert > .reference-icon {color:#d97706;margin-top:1px;}
+.inv-alert b {color:#451a03;}
+.inv-alert p {margin:3px 0 0;color:#92400e;line-height:1.4;}
+.inv-alert .meta {font-size:11px;color:#b45309;}
+.inv-alert .late {color:#be123c;}
+.inv-alert .progress {background:#fde68a;}
+.depot-card {display:flex;align-items:center;justify-content:space-between;background:white;border:1px solid #e2e8f0;border-radius:12px;padding:12px;font-size:12px;font-weight:600;color:#334155;}
+.depot-card b {background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;color:#1e293b;}
+.gap-badge {flex:none;font:700 11px ui-monospace,monospace;padding:3px 8px;border-radius:8px;border:1px solid transparent;white-space:nowrap;}
+.gap-badge.zero {color:#94a3b8;font-weight:500;}
+.gap-badge.pos {color:#059669;background:#ecfdf5;border-color:#a7f3d0;}
+.gap-badge.neg {color:#e11d48;background:#fff1f2;border-color:#fecdd3;}
+.count-row {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid #f1f5f9;}
+.count-row .small b {color:#1e293b;}
+.count-line .qty {padding:3px;}
+.count-line .qty button {width:30px;height:30px;font-size:15px;border-radius:8px;}
+.count-line .qty input {width:42px;font-size:14px;}
+.icon-mini {width:30px;height:30px;border:0;border-radius:8px;background:#f1f5f9;color:#94a3b8;display:grid;place-items:center;}
+.dark-footer {background:#0f172a;color:#cbd5e1;border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 20px rgb(15 23 42 / .12);}
+.dark-footer b {color:white;}
+.dark-footer .btn {padding:14px;font-size:13px;}
+.dark-footer .btn:disabled {opacity:.4;}
+.footer-hint {margin:0;font-size:11px;color:#94a3b8;text-align:center;}
+
+/* ── Ajout au panier avec quantité (fiche article du stock) ── */
+.stock-add {display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:8px;}
+.add-qty {display:flex;align-items:center;gap:4px;background:#f1f5f9;border-radius:12px;padding:3px;}
+.add-qty button {width:34px;height:34px;border:1px solid #e2e8f0;background:white;border-radius:9px;font-weight:800;font-size:16px;color:#334155;}
+.add-qty input {width:44px;border:0;background:transparent;text-align:center;font:700 15px ui-monospace,monospace;color:#0f172a;outline:none;}
+.add-qty input::-webkit-inner-spin-button {display:none;}
+.stock-add .btn.primary {flex:1;padding:11px;}
+
+/* ── Loupe flottante et barre de recherche rapide ── */
+.fab-search {position:fixed;z-index:35;right:max(14px,calc(50% - 224px + 14px));bottom:calc(84px + env(safe-area-inset-bottom));width:48px;height:48px;border:0;border-radius:50%;background:#00a859;color:white;display:grid;place-items:center;box-shadow:0 8px 18px rgb(0 168 89 / .35);transition:transform .15s,background .15s;}
+.fab-search:active {transform:scale(.92);}
+.fab-search.on {background:#0f172a;}
+.fab-search .reference-icon {width:22px;height:22px;}
+.quick-search {position:fixed;z-index:36;left:0;right:0;margin:0 auto;top:74px;width:calc(100% - 24px);max-width:424px;display:flex;align-items:center;gap:8px;background:white;border:1px solid #e2e8f0;border-radius:14px;padding:6px 6px 6px 12px;box-shadow:0 18px 40px rgb(15 23 42 / .22);animation:reference-arrive .18s ease-out;}
+.quick-search > .reference-glyph {color:#94a3b8;}
+.quick-search input {flex:1;min-width:0;border:0;outline:none;background:transparent;font-size:15px;padding:8px 0;color:#1e293b;}
+.quick-search button {width:36px;height:36px;border:0;border-radius:10px;background:#f1f5f9;color:#64748b;display:grid;place-items:center;}
+
+/* ── Suivi Docs ── */
+.doc-card {display:flex;justify-content:space-between;gap:10px;background:white;border:1px solid #e2e8f0;border-radius:16px;padding:14px;box-shadow:0 1px 2px rgb(15 23 42 / .05);}
+.doc-card[role="button"] {cursor:pointer;}
+.doc-ref {font-size:12px;font-weight:700;color:#0f172a;}
+.doc-object {margin:5px 0 0;font-size:12px;font-weight:500;color:#475569;}
+.doc-meta {margin:3px 0 0;font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:4px;}
+.doc-right {display:flex;flex-direction:column;align-items:flex-end;gap:6px;text-align:right;}
+.doc-right b {font-size:13px;font-weight:800;color:#0f172a;white-space:nowrap;}
+
+/* ── Direction (validation mobile) ── */
+.bo-hero {background:linear-gradient(to right,#0f172a,#1e293b);color:white;border-radius:16px;padding:16px;box-shadow:0 10px 15px rgb(15 23 42 / .15);}
+.bo-hero h2 {margin:0;font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px;}
+.bo-hero h2 .reference-icon {color:#fbbf24;}
+.bo-hero p {margin:8px 0 0;font-size:12px;color:#cbd5e1;line-height:1.45;}
+.hero-badge {font-size:10px;font-weight:600;color:#fcd34d;background:rgb(245 158 11 / .2);border:1px solid rgb(245 158 11 / .3);border-radius:999px;padding:3px 8px;white-space:nowrap;}
+.count-badge {font-size:10px;font-weight:700;background:#f59e0b;color:#0f172a;border-radius:999px;padding:3px 9px;}
+.bo-card {background:white;border:1px solid #fde68a;border-radius:16px;padding:14px;box-shadow:0 1px 2px rgb(15 23 42 / .05);}
+.inv-chip {font-size:10px;font-weight:600;background:#fef3c7;color:#78350f;border-radius:999px;padding:2px 8px;}
+.bo-scope {margin:6px 0 0;font-size:12px;font-weight:600;color:#334155;}
+.bo-meta {margin:3px 0 0;font-size:10px;color:#94a3b8;}
+.bo-actions {display:flex;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid #f1f5f9;}
+.bo-actions .btn {flex:1;padding:10px;}
+.bo-mini {display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;font-size:11px;color:#475569;}
+.kpi-grid {display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.kpi-grid > div {background:white;border:1px solid #e2e8f0;border-radius:12px;padding:10px;}
+.kpi-grid span {display:block;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;color:#64748b;}
+.kpi-grid b {font:800 15px ui-monospace,monospace;color:#0f172a;white-space:nowrap;}
+.pos {color:#059669 !important;font-style:normal;}
+.neg {color:#e11d48 !important;font-style:normal;}
+.review-line.need {border-color:#fcd34d;box-shadow:inset 3px 0 0 #f59e0b;}
+.change-grid {display:grid;grid-template-columns:repeat(4,1fr);margin-top:10px;background:#f8fafc;border:1px solid #f1f5f9;border-radius:12px;text-align:center;}
+.change-grid > div {padding:8px 2px;}
+.change-grid > div + div {border-left:1px solid #e2e8f0;}
+.change-grid span {display:block;font-size:9px;font-weight:600;color:#94a3b8;text-transform:uppercase;}
+.change-grid b {font:700 13px ui-monospace,monospace;color:#1e293b;}
+.change-grid .send {background:#f2f9f4;border-radius:0 12px 12px 0;}
+.change-grid .send b {color:#00733d;}
+.activity {display:flex;flex-direction:column;gap:3px;margin-top:9px;font-size:11px;color:#64748b;}
+.activity b {color:#1e293b;}
+.link-btn {align-self:flex-start;border:0;background:none;padding:2px 0;color:#008f4c;font-size:11px;font-weight:600;text-decoration:underline;}
+.review-line .alerts {margin-top:8px;max-width:none;}
+.line-actions {display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid #f1f5f9;}
+.line-actions .decide button {padding:7px 12px;font-size:12px;}
+.btn.on-recount {background:#fef3c7;color:#78350f;}
+.doc-row {display:grid;grid-template-columns:auto auto 1fr auto;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #f1f5f9;font-size:11px;color:#475569;}
+.doc-row b {color:#0f172a;}

@@ -9,6 +9,8 @@ const names = {
   'fa-circle-check':'check-circle-2', 'fa-spinner':'history', 'fa-folder-open':'file-text',
   'fa-box-open':'boxes', 'fa-paper-plane':'send', 'fa-arrow-left':'chevron-down', 'fa-xmark':'x',
   'fa-lock':'shield-alert', 'fa-plus':'file-plus-2', 'fa-grip':'boxes', 'fa-check':'check',
+  // Tuiles du portail (sélecteur d'outils)
+  'fa-bullhorn':'megaphone', 'fa-scale-balanced':'shield-check', 'fa-chart-pie':'chart-pie', 'fa-truck-ramp-box':'truck',
 };
 function replaceIcons() {
   for (const el of document.querySelectorAll('i[class*="fa-"]')) {
