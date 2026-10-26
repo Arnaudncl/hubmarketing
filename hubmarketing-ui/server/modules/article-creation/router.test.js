@@ -114,3 +114,44 @@ test('brouillon Excel : export non validé puis réimport à l’identique',()=>
   const kept=applyMapping(grid,{headerRow:header,map:{...map,houseRef:0}});assert.equal(kept[0].houseRef,'953053');assert.equal(kept[0].manualRef,true);
   assert.equal(draftMapping(sheetGrid([['Ref','Prix']]),0),null);
 });
+import {normalizeDesignation,parseSuggestions} from './router.js';
+import {localSuggestions} from '../../../public/articles/logic.js';
+test('désignations : style Sage (majuscules, sans accents, 69 caractères) et réponse IA',()=>{
+  assert.equal(normalizeDesignation('  Étagère  murale chêne – 60 x 20 cm '),'ETAGERE MURALE CHENE – 60 X 20 CM');
+  assert.equal(normalizeDesignation('x'.repeat(80)).length,69);assert.equal(normalizeDesignation('Bœuf'),'BOEUF');
+  const parsed=parseSuggestions('```json\n{"a":["Table basse chêne 60X60CM","TABLE BASSE CHENE 60X60CM","Table basse"],"b":"oops"}\n```',['a','b','c']);
+  assert.deepEqual(parsed.a,['TABLE BASSE CHENE 60X60CM','TABLE BASSE']);assert.deepEqual(parsed.b,[]);assert.deepEqual(parsed.c,[]);
+  assert.throws(()=>parseSuggestions('pas de json',['a']),/illisible/);
+  assert.deepEqual(localSuggestions({original:'Storage Cabinet',designation:'',dimensions:'29.1 x 23.5 x 144 cm',matiere:'Métal'}),['ARMOIRE DE RANGEMENT METAL 29.1X23.5X144CM','ARMOIRE DE RANGEMENT 29.1X23.5X144CM','ARMOIRE DE RANGEMENT METAL']);
+  const a=newArticle({houseRef:'1',ref:'R1',designation:'X'.repeat(70),famille:'ARTUST',qty:1,price:1});assert.ok(articleErrors(a,[a]).some(e=>e.includes('69')));
+});
+test('lectures Sage : prochaine référence, références existantes, propositions et refus de recréer',async t=>{
+  const {call,payload}=await apiFixture(t);
+  assert.equal((await call('/next-ref?database=HOUSE_TEST')).status,503);
+});
+async function sageFixture(t,{suggest}={}){
+  const user={username:'a',permissions:new Set(['admin'])},seen={};
+  const sage={nextRef:async db=>{seen.next=db;return 953052;},lookup:async(db,refs)=>{seen.lookup={db,refs};return [{supplierRef:'KD3330',supplierCtNum:'40CMP',supplierName:'CMP',principal:1,priceDev:'3.75',currency:'EUR',articleRef:'953051',designation:'PLANCHE A DECOUPER',familyCode:'ARTUST',barcode:'3664944322498',dormant:0}];},examples:async(db,f)=>{seen.examples=f;return [{familyCode:'ARTUST',designation:'COUPE FRITES ET POMMES 3 LAMES M18'}];}};
+  const app=express();app.use(express.json());app.use(createArticlePreparationRouter({identify:()=>({who:user}),sage,suggest}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+  t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));});
+  const call=async(route,body)=>{const res=await fetch('http://127.0.0.1:'+server.address().port+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:res.status,body:await res.json()};};
+  return {call,seen};
+}
+test('lectures Sage : routes next-ref, lookup et suggest',async t=>{
+  let prompt;const {call,seen}=await sageFixture(t,{suggest:async p=>{prompt=p;return '{"r1":["Étagère murale chêne 60X20CM"]}';}});
+  let r=await call('/next-ref?database=HOUSE_TEST');assert.equal(r.body.nextArRef,'953052');assert.equal(seen.next,'HOUSE_TEST');
+  assert.equal((await call('/next-ref?database=master')).status,400);
+  r=await call('/lookup',{database:'HOUSE',refs:[' kd3330 ','KD3330','INCONNU']});assert.deepEqual(seen.lookup,{db:'HOUSE',refs:['KD3330','INCONNU']});
+  assert.equal(r.body.matches.KD3330[0].articleRef,'953051');assert.equal(r.body.matches.KD3330[0].priceDev,3.75);assert.equal(r.body.matches.KD3330[0].principal,true);assert.equal(r.body.matches.INCONNU,undefined);
+  assert.equal((await call('/lookup',{database:'HOUSE',refs:[]})).status,400);
+  r=await call('/suggest',{database:'HOUSE_TEST',lines:[{id:'r1',original:'Wall shelf oak',famille:'artust',dimensions:'60x20cm'}]});
+  assert.deepEqual(r.body.suggestions.r1,['ETAGERE MURALE CHENE 60X20CM']);assert.deepEqual(seen.examples,['ARTUST']);assert.match(prompt.user,/COUPE FRITES/);assert.match(prompt.system,/69 caractères/);
+  assert.equal((await call('/suggest',{database:'HOUSE_TEST',lines:[{id:'r1'}]})).status,400);
+});
+test('lectures Sage : assistant absent et articles existants non recréés',async t=>{
+  const {call}=await sageFixture(t);
+  assert.equal((await call('/suggest',{database:'HOUSE_TEST',lines:[{id:'r1',original:'Desk'}]})).status,503);
+  const row={id:'r1',ref:'KD3330',designation:'PLANCHE',famille:'ARTUST',qty:1,price:1};
+  assert.match((await call('/prepare',{database:'HOUSE_TEST',supplierCtNum:'F1',deviseCode:'USD',rows:[{...row,sageExisting:{articleRef:'953051'}}]})).body.error,/déjà présent/);
+  assert.match((await call('/prepare',{database:'HOUSE_TEST',supplierCtNum:'F1',deviseCode:'USD',rows:[{...row,designation:'X'.repeat(70)}]})).body.error,/69/);
+});

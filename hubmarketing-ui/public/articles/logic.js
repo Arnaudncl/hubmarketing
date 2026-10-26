@@ -2,6 +2,19 @@ export const FAMILY_CODES = ['ARTUST','ARTVAI','DECDIV','DECBOU','DECCOUS','DECL
 export const HEADINGS = ['AR_Ref','AF_RefFourniss','AR_Design','FA_CodeFamille','AF_CodeBarre','AF_PrixDev','QteAchat','Designation originale','Dimensions','Matiere','Total USD','Page PDF','Statut'];
 export const dictionary = {'Foldable Laptop Table':'Table pliante pour ordinateur','MGO Side Table':'Table d’appoint MGO','Storage Cabinet':'Armoire de rangement','Storage Rack':'Étagère de rangement','Bedside Table':'Table de chevet','Side Table':'Table d’appoint','Console Table':'Console','Coffee Table':'Table basse','Kitchen Shelf':'Étagère de cuisine','Garment Rack':'Portant à vêtements','Shoe Cabinet':'Meuble à chaussures','Laundry Baskets':'Panier à linge','Laudry Baskets':'Panier à linge','Desk':'Bureau'};
 export const normalizeRef = value => String(value ?? '').trim().toUpperCase();
+// Désignations Sage (AR_Design) : majuscules sans accents, 69 caractères, comme le catalogue existant.
+export const DESIGNATION_MAX = 69;
+export const normalizeDesignation = value => String(value ?? '').trim().replace(/Œ/gi,'OE').replace(/Æ/gi,'AE').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[’‘`´]/g,"'").replace(/[“”«»]/g,'"').toUpperCase().replace(/\s+/g,' ').trim().slice(0,DESIGNATION_MAX).trim();
+// Propositions locales (sans assistant IA) : traduction du type de produit, matière et dimensions au format 60X40X75CM.
+export function localSuggestions(row) {
+  const type=Object.keys(dictionary).find(k=>String(row.original||'').toLowerCase().includes(k.toLowerCase()));
+  const base=row.designation||(type?dictionary[type]:'')||row.original||'';
+  const dims=String(row.dimensions||'').replace(/\s*[x*×]\s*/gi,'X').replace(/\s*cm/i,'CM').replace(/\s+/g,'');
+  const mat=String(row.matiere||'').trim();
+  const strip=s=>s.replace(new RegExp(String(row.dimensions||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&')||'(?!)','i'),'').replace(/\s*–\s*$/,'');
+  const core=strip(base);
+  return [...new Set([[core,mat,dims],[core,dims],[core,mat]].map(parts=>normalizeDesignation(parts.filter(Boolean).join(' '))).filter(s=>s.length>2))].slice(0,3);
+}
 export function newArticle(data = {}) {
   return {id:Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),houseRef:'',ref:'',designation:'',original:'',famille:'',barcode:'',dimensions:'',matiere:'',qty:'',price:'',page:'',validated:false,...data};
 }
@@ -18,6 +31,7 @@ export function articleErrors(row,rows) {
   else if(rows.some(other=>other.id!==row.id&&normalizeRef(other.ref)===normalizeRef(row.ref))) errors.push('Référence fournisseur en double');
   if(normalizeRef(row.ref).length>18) errors.push('Référence fournisseur : 18 caractères maximum');
   if(!row.designation.trim()) errors.push('Désignation obligatoire');
+  else if(row.designation.trim().length>DESIGNATION_MAX) errors.push('Désignation : 69 caractères maximum');
   if(!row.famille.trim()) errors.push('Famille Sage obligatoire');
   if(row.qty===''||!Number.isFinite(Number(row.qty))||Number(row.qty)<=0) errors.push('Quantité strictement positive obligatoire');
   if(row.price===''||!Number.isFinite(Number(row.price))||Number(row.price)<0) errors.push('Prix positif ou nul obligatoire');

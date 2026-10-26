@@ -28,7 +28,7 @@ export function createNativePanel({getState,onCreated,onBootstrap=()=>{}}) {
       setTimeout(()=>connect(true));
     }
     if(preview&&fingerprint!==currentFingerprint()){preview=null;el('sagePreview').close();}
-    el('sagePrepare').disabled=!boot||!state.rows.some(r=>r.validated&&!r.sageCreated)||busy;el('sageDatabase').textContent=base;
+    el('sagePrepare').disabled=!boot||!state.rows.some(r=>r.validated&&!r.sageCreated&&!r.sageExisting)||busy;el('sageDatabase').textContent=base;
   }
   const connect=quiet=>{
     if(loading?.base===base)return loading.promise;
@@ -52,7 +52,7 @@ export function createNativePanel({getState,onCreated,onBootstrap=()=>{}}) {
   el('sageConnect').onclick=()=>connect(false);
   el('sageSupplier').onchange=()=>{preview=null;savePending();refresh();};
   el('sagePrepare').onclick=async()=>{
-    const state=getState(),candidates=state.rows.filter(r=>r.validated&&!r.sageCreated);
+    const state=getState(),candidates=state.rows.filter(r=>r.validated&&!r.sageCreated&&!r.sageExisting);
     if(!el('sageSupplier').value){el('sageResult').textContent='Choisissez un fournisseur Sage.';return;}
     setBusy(true,'Contrôle des références dans '+base+'…');
     try{

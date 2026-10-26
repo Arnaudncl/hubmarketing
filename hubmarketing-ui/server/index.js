@@ -2353,7 +2353,52 @@ app.use('/api/inventaire', createInventoryRouter({
   sageApi: sageStockApi,
   sageSalesApi: createSageSalesClient({ baseUrl: String(process.env.SAGE_SALES_API_URL || SAGE_STOCK_API_URL) }),
 }));
-app.use('/api/articles', createArticlePreparationRouter({ identify: (req) => campaignsRouter.identify(req), dataDir: path.join(OFFLINE_CACHE_DIR, 'article-creation'), nativeClient: createNativeArticleClient({ receiptDir: path.join(OFFLINE_CACHE_DIR, 'article-creation', 'receipts') }), log: (entry) => campaignsRouter.log(entry) }));
+// Création d’articles : lectures SQL en lecture seule dans la base choisie (HOUSE ou HOUSE_TEST),
+// rapides comparées au pont natif ; les écritures passent toujours par le pont Objets Métiers.
+async function articleSqlRequest(database) {
+  if (isSageConnectorEnabled()) throw createHttpError(503, 'Lecture SQL Sage indisponible sur ce serveur.');
+  return (await getScopedSagePool(database)).request();
+}
+const articleSage = {
+  async nextRef(database) {
+    const req = await articleSqlRequest(database);
+    const rows = (await req.query(`SELECT MAX(CAST(AR_Ref AS BIGINT)) AS maxRef FROM ${TABLE_PRODUCTS} WHERE AR_Ref NOT LIKE '%[^0-9]%' AND LEN(AR_Ref) BETWEEN 1 AND 18`)).recordset;
+    return Number(rows[0]?.maxRef || 0) + 1;
+  },
+  async lookup(database, refs) {
+    const req = await articleSqlRequest(database);
+    const names = refs.map((ref, i) => { req.input(`r${i}`, ref); return `@r${i}`; });
+    return (await req.query(`
+      SELECT LTRIM(RTRIM(af.AF_RefFourniss)) AS supplierRef, LTRIM(RTRIM(af.CT_Num)) AS supplierCtNum, LTRIM(RTRIM(ct.CT_Intitule)) AS supplierName,
+        af.AF_Principal AS principal, af.AF_PrixDev AS priceDev, LTRIM(RTRIM(dv.D_CodeISO)) AS currency,
+        LTRIM(RTRIM(a.AR_Ref)) AS articleRef, LTRIM(RTRIM(a.AR_Design)) AS designation, LTRIM(RTRIM(a.FA_CodeFamille)) AS familyCode,
+        LTRIM(RTRIM(COALESCE(NULLIF(a.AR_CodeBarre, ''), af.AF_CodeBarre))) AS barcode, a.AR_Sommeil AS dormant
+      FROM ${TABLE_ART_SUPPLIERS} af
+      JOIN ${TABLE_PRODUCTS} a ON a.AR_Ref = af.AR_Ref
+      LEFT JOIN ${TABLE_SUPPLIERS} ct ON ct.CT_Num = af.CT_Num
+      LEFT JOIN P_DEVISE dv ON dv.cbIndice = af.AF_Devise
+      WHERE UPPER(LTRIM(RTRIM(af.AF_RefFourniss))) IN (${names.join(',')})
+      ORDER BY af.AF_Principal DESC, a.AR_Ref`)).recordset;
+  },
+  // Exemples de désignations récentes par famille : l’assistant reprend le style de la base.
+  async examples(database, families) {
+    const req = await articleSqlRequest(database);
+    const names = families.slice(0, 10).map((f, i) => { req.input(`f${i}`, f); return `@f${i}`; });
+    return (await req.query(`
+      SELECT familyCode, designation FROM (
+        SELECT LTRIM(RTRIM(FA_CodeFamille)) AS familyCode, LTRIM(RTRIM(AR_Design)) AS designation,
+          ROW_NUMBER() OVER (PARTITION BY FA_CodeFamille ORDER BY cbModification DESC) AS rn
+        FROM ${TABLE_PRODUCTS} WHERE AR_Sommeil = 0 AND AR_Design <> ''${names.length ? ` AND FA_CodeFamille IN (${names.join(',')})` : ''}
+      ) x WHERE rn <= ${names.length ? 12 : 3} ORDER BY familyCode`)).recordset.slice(0, 120);
+  },
+};
+async function suggestArticleDesignations({ system, user }) {
+  const runtime = getAssistantRuntimeSettings();
+  if (!runtime.apiKey) throw createHttpError(503, 'Assistant IA non configuré sur le serveur.');
+  const result = await runCloudAssistantChat(runtime, { systemPrompt: system, contextText: '', finalMessages: [{ role: 'system', content: system }, { role: 'user', content: user }] });
+  return result.text;
+}
+app.use('/api/articles', createArticlePreparationRouter({ identify: (req) => campaignsRouter.identify(req), dataDir: path.join(OFFLINE_CACHE_DIR, 'article-creation'), nativeClient: createNativeArticleClient({ receiptDir: path.join(OFFLINE_CACHE_DIR, 'article-creation', 'receipts') }), sage: articleSage, suggest: suggestArticleDesignations, log: (entry) => campaignsRouter.log(entry) }));
 campaignsAccounts = campaignsRouter;
 sageAdminUser = (req) => campaignsRouter.adminUser(req);
 

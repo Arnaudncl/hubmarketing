@@ -19,18 +19,52 @@ function mappedRows(raw){
     if(!text(row.designation)||!text(row.famille)||row.qty===''||row.price===''||!Number.isFinite(Number(row.qty))||Number(row.qty)<=0||!Number.isFinite(Number(row.price))||Number(row.price)<0)throw new Error('Chaque article doit avoir une désignation, une famille, une quantité positive et un prix valide.');
     if(row.sageCreated)throw new Error('Un article déjà créé ne peut pas être renvoyé.');
     if(ref.length>18)throw new Error('Référence fournisseur : 18 caractères maximum.');
+    if(text(row.designation).length>DESIGNATION_MAX)throw new Error('Désignation : 69 caractères maximum.');
+    if(row.sageExisting)throw new Error('Un article déjà présent dans Sage ne peut pas être recréé.');
     const articleRef=text(row.houseRef).toUpperCase();if(articleRef.length>18)throw new Error('Référence article : 18 caractères maximum.');
     return {id,supplierRef:ref,designation:text(row.designation),familyCode:text(row.famille).toUpperCase(),barcode:text(row.barcode),priceDev:Number(row.price),quantity:Number(row.qty),articleRef};
   });
 }
-export function createArticlePreparationRouter({identify,dataDir,nativeClient,log=()=>{}}){
+// Désignations Sage : majuscules sans accents, 69 caractères maximum (AR_Design), comme le catalogue existant.
+export const DESIGNATION_MAX=69;
+export function normalizeDesignation(value){return text(value).replace(/Œ/gi,'OE').replace(/Æ/gi,'AE').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[’‘`´]/g,"'").replace(/[“”«»]/g,'"').toUpperCase().replace(/\s+/g,' ').trim().slice(0,DESIGNATION_MAX).trim();}
+const SUGGEST_PROMPT=['Tu nommes des articles pour le catalogue Sage 100 de House Store, magasin de maison et décoration en Nouvelle-Calédonie.',
+  'Pour chaque article, propose 3 désignations françaises différentes, en MAJUSCULES, sans accents, 69 caractères maximum.',
+  'Reprends le style des exemples de la base : type de produit en premier, puis caractéristiques utiles (matière, couleur, usage), puis dimensions au format 60X40X75CM.',
+  'Ne recopie pas les codes fournisseurs, n’invente ni marque ni caractéristique absente des informations fournies, n’ajoute pas de multiple de colisage (M12…) s’il n’est pas fourni.',
+  'Réponds uniquement par un objet JSON : {"<id>":["DESIGNATION 1","DESIGNATION 2","DESIGNATION 3"]}.'].join(' ');
+export function parseSuggestions(answer,ids){
+  const raw=String(answer||'').replace(/```(?:json)?/gi,''),start=raw.indexOf('{'),end=raw.lastIndexOf('}');
+  let data;try{data=JSON.parse(raw.slice(start,end+1));}catch{throw Object.assign(new Error('Réponse de l’assistant illisible. Réessayez.'),{status:502});}
+  const out={};for(const id of ids){const list=Array.isArray(data?.[id])?data[id]:[];out[id]=[...new Set(list.map(normalizeDesignation).filter(s=>s.length>2))].slice(0,3);}
+  return out;
+}
+export function createArticlePreparationRouter({identify,dataDir,nativeClient,sage,suggest,log=()=>{}}){
   const router=express.Router(),active=new Map();
   const call=async input=>{if(!nativeClient)throw new Error('Adaptateur Sage natif non configuré.');const out=await nativeClient(input);if(out.database&&out.database!==input.database)throw new Error('Base retournée par Sage incorrecte.');return out;};
   const root=dataDir&&path.join(dataDir,'requests');
   const write=entry=>{if(!root)throw new Error('Stockage des demandes Sage indisponible.');fs.mkdirSync(root,{recursive:true});const file=path.join(root,entry.id+'.json');fs.writeFileSync(file+'.tmp',JSON.stringify(entry));fs.renameSync(file+'.tmp',file);};
   const read=(id,who)=>{if(!/^[0-9a-f-]{36}$/i.test(text(id))||!root)throw Object.assign(new Error('Demande introuvable.'),{status:404});const file=path.join(root,id+'.json');let entry;try{entry=JSON.parse(fs.readFileSync(file,'utf8'));}catch{throw Object.assign(new Error('Demande introuvable.'),{status:404});}if(entry.owner!==who.username)throw Object.assign(new Error('Demande non autorisée pour ce compte.'),{status:403});return entry;};
-  const route=handler=>async(req,res)=>{const who=articleIdentity(identify,req,res);if(!who)return;try{if(req.method==='POST'&&req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)throw Object.assign(new Error('Origine de la demande non autorisée.'),{status:403});await handler(req,res,who);}catch(e){res.status(e.status||400).json({ok:false,error:e.message,uncertain:!!e.uncertain});}};
+  const route=handler=>async(req,res)=>{const who=articleIdentity(identify,req,res);if(!who)return;try{if(req.method==='POST'&&req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)throw Object.assign(new Error('Origine de la demande non autorisée.'),{status:403});await handler(req,res,who);}catch(e){res.status(e.status||e.statusCode||400).json({ok:false,error:e.message,uncertain:!!e.uncertain});}};
   router.get('/me',route(async(_req,res,who)=>res.json({username:who.username,displayName:who.displayName||'',databases:DATABASES,defaultDatabase:'HOUSE_TEST',mode:nativeClient?'native':'preparation'})));
+  // Lectures SQL de la base choisie : prochaine référence, références fournisseurs déjà connues, propositions de désignations.
+  const sql=()=>{if(!sage)throw Object.assign(new Error('Lecture Sage indisponible sur ce serveur.'),{status:503});return sage;};
+  router.get('/next-ref',route(async(req,res)=>{const db=database(req.query.database);res.json({ok:true,database:db,nextArRef:String(await sql().nextRef(db))});}));
+  router.post('/lookup',route(async(req,res)=>{
+    const db=database(req.body.database),refs=[...new Set((Array.isArray(req.body.refs)?req.body.refs:[]).map(r=>text(r).toUpperCase()).filter(r=>r&&r.length<=64))];
+    if(!refs.length||refs.length>500)throw new Error('Entre 1 et 500 références fournisseurs.');
+    const matches={};for(const row of await sql().lookup(db,refs))(matches[text(row.supplierRef).toUpperCase()]||=[]).push({...row,principal:!!row.principal,dormant:!!row.dormant,priceDev:row.priceDev==null?null:Number(row.priceDev)});
+    res.json({ok:true,database:db,checked:refs.length,matches});
+  }));
+  router.post('/suggest',route(async(req,res)=>{
+    const db=database(req.body.database);
+    const lines=(Array.isArray(req.body.lines)?req.body.lines:[]).slice(0,60).map(l=>({id:text(l.id).slice(0,40),fournisseur:text(l.original).slice(0,200),actuelle:text(l.designation).slice(0,120),dimensions:text(l.dimensions).slice(0,60),matiere:text(l.matiere).slice(0,60),famille:text(l.famille).toUpperCase().slice(0,20)})).filter(l=>l.id&&(l.fournisseur||l.actuelle));
+    if(!lines.length)throw new Error('Renseignez la désignation fournisseur ou une désignation de départ.');
+    if(!suggest)throw Object.assign(new Error('Assistant IA non configuré sur le serveur.'),{status:503});
+    let exemples=[];try{if(sage)exemples=await sage.examples(db,[...new Set(lines.map(l=>l.famille).filter(Boolean))]);}catch{/* propositions sans exemples */}
+    const answer=await suggest({system:SUGGEST_PROMPT,user:JSON.stringify({exemples:exemples.map(e=>e.designation),articles:lines})});
+    res.json({ok:true,database:db,source:'ia',suggestions:parseSuggestions(answer,lines.map(l=>l.id))});
+  }));
   router.get('/bootstrap',route(async(req,res)=>{const db=database(req.query.database);const out=await call({operation:'bootstrap',database:db});res.status(out.ok?200:503).json(out);}));
   router.post('/prepare',route(async(req,res,who)=>{
     const db=database(req.body.database),supplierCtNum=text(req.body.supplierCtNum).toUpperCase(),deviseCode=text(req.body.deviseCode).toUpperCase();

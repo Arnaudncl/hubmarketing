@@ -19,6 +19,10 @@ const server=http.createServer(async(req,res)=>{try{
     else if(url.pathname.endsWith('/prepare')){const body=await read();result={ok:true,previewId:'preview-'+body.database,database:body.database,supplierCtNum:body.supplierCtNum,deviseCode:'USD',lines:body.rows.map((r,i)=>({id:r.id,articleRef:String(100001+i),supplierRef:r.ref,designation:r.designation,familyCode:r.famille,priceDev:r.price,isNew:true,conflict:''}))};nativePreviews.set(result.previewId,result);}
     else if(url.pathname.endsWith('/execute')){const body=await read(),preview=nativePreviews.get(body.previewId);nativeCreateCount++;result=lastNativeResult={ok:true,state:'completed',database:preview.database,requestId:body.previewId,lines:preview.lines.map(r=>({...r,verified:true}))};}
     else if(url.pathname.includes('/requests/'))result=lastNativeResult;
+    // Lectures SQL simulées : prochaine référence, référence fournisseur KD3330 déjà connue, propositions IA.
+    else if(url.pathname.endsWith('/next-ref'))result={ok:true,database:url.searchParams.get('database'),nextArRef:'100001'};
+    else if(url.pathname.endsWith('/lookup')){const body=await read();result={ok:true,database:body.database,checked:body.refs.length,matches:body.refs.includes('KD3330')?{KD3330:[{supplierRef:'KD3330',supplierCtNum:'40CMP',supplierName:'CMP PARIS',principal:true,priceDev:3.75,currency:'EUR',articleRef:'953051',designation:'PLANCHE A DECOUPER M8',familyCode:'ARTUST',barcode:'3664944322498',dormant:false}]}:{}};}
+    else if(url.pathname.endsWith('/suggest')){const body=await read();result={ok:true,database:body.database,source:'ia',suggestions:Object.fromEntries(body.lines.map(l=>[l.id,['ETAGERE DE RANGEMENT METAL','ETAGERE METAL 5 NIVEAUX']]))};}
     if(result){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(result));return;}
   }
   if(url.pathname==='/api/articles/me'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({username:'test.articles',displayName:'Compte test',databases:['HOUSE_TEST','HOUSE'],defaultDatabase:'HOUSE_TEST'}));}
@@ -86,5 +90,15 @@ try{
   await fs.mkdir('tmp/articles-check',{recursive:true});await page.screenshot({path:'tmp/articles-check/desktop.png',fullPage:true});
   await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:'tmp/articles-check/mobile.png',fullPage:true});
   const denied=await browser.newPage();await denied.route('**/api/articles/me',r=>r.fulfill({status:403,contentType:'application/json',body:JSON.stringify({error:'Accès refusé'})}));await denied.goto(base+'/articles/');await denied.getByText('Accès refusé').waitFor();assert.equal(await denied.locator('#workspace').isVisible(),false);
+  // Référence fournisseur déjà dans Sage : informations reprises, champs verrouillés, non envoyée à la création ; propositions de désignations.
+  await page.locator('#clear').click();await page.locator('#newArticle').click();await page.locator('#newArticle').click();
+  await page.locator('[data-field="ref"]').first().fill('KD3330');await page.locator('[data-field="ref"]').first().press('Tab');
+  await page.waitForFunction(()=>document.querySelector('[data-field="houseRef"]').value==='953051');
+  assert.equal(await page.locator('[data-field="designation"]').first().inputValue(),'PLANCHE A DECOUPER M8');assert.equal(await page.locator('[data-field="famille"]').first().inputValue(),'ARTUST');assert.equal(await page.locator('[data-field="designation"]').first().isDisabled(),true);
+  assert.match(await page.locator('#bodyRows tr').first().textContent(),/Déjà dans Sage · 953051.*CMP PARIS/);assert.equal(await page.locator('[data-field="houseRef"]').nth(1).inputValue(),'100001');
+  await page.locator('[data-field="ref"]').nth(1).fill('NEW-77');await page.locator('[data-field="ref"]').nth(1).press('Tab');await page.locator('[data-field="designation"]').nth(1).fill('etagere metal');await page.locator('[data-field="designation"]').nth(1).press('Tab');
+  await page.locator('#bodyRows tr').nth(1).locator('[data-action="suggest"]').click();await page.locator('.suggestions button').first().waitFor();
+  assert.equal(await page.locator('#bodyRows tr').first().locator('[data-action="suggest"]').count(),0);
+  await page.locator('.suggestions button',{hasText:'ETAGERE METAL 5 NIVEAUX'}).click();assert.equal(await page.locator('[data-field="designation"]').nth(1).inputValue(),'ETAGERE METAL 5 NIVEAUX');assert.equal(await page.locator('.suggestions').count(),0);
   assert.deepEqual(errors,[]);console.log('PASS : PDF réel, Excel, CSV, validations, brouillons isolés HOUSE/HOUSE_TEST, rechargement, mobile et refus d’accès.');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}
