@@ -217,3 +217,83 @@ h3 {font-weight:700;}
 .btn.on-recount {background:#fef3c7;color:#78350f;}
 .doc-row {display:grid;grid-template-columns:auto auto 1fr auto;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #f1f5f9;font-size:11px;color:#475569;}
 .doc-row b {color:#0f172a;}
+
+/* ══ Lisibilité et accessibilité smartphone (placé en dernier : prioritaire sur la maquette) ══
+   Objectifs : texte ≥ 12 px (corps 14–15 px), zones tactiles ≥ 44 px, contraste ≥ 4,5:1 (WCAG AA),
+   champs à 16 px (pas de zoom automatique sur iPhone), focus clavier visible. */
+:root {--muted:#475569;}
+body {font-size:15px;line-height:1.5;}
+.muted {color:#475569;}
+.small, .muted.small {font-size:13px;}
+/* Couleurs assez contrastées : vert foncé pour le texte blanc des boutons, gris ardoise pour le texte secondaire. */
+.btn.primary, .fab-search {background:#007a3d;}
+.btn.primary:hover {background:#00652f;}
+.btn.amber {background:#f59e0b;color:#1c1917;}
+.bottomnav button.on {color:#00733d;}
+.badge-dot {background:#c2410c;}
+.stocks span, .change-grid span, .kpi-grid span {color:#475569;font-size:11px;}
+.stocks b.zero, .gap-badge.neg, .neg {color:#be123c !important;}
+.gap-badge.zero {color:#475569;}
+.chip.green {color:#065f46;}
+.link-btn {color:#00733d;font-size:13px;min-height:36px;}
+.topbar p {font-size:12px;color:#e2e8f0;}
+/* Tailles minimales du texte. */
+.item h3 {font-size:15px;line-height:1.3;}
+.tag {font-size:12px;padding:3px 7px;}
+.chip, .inv-chip {font-size:12px;}
+.req-badge, .hero-badge, .count-badge, .sale-badge {font-size:11px;}
+.lbl, label.lbl, .sale-section-heading h3, .sale-section-heading .lbl {font-size:12px;}
+.price {font-size:16px;}
+.stocks b {font-size:15px;}
+.inv-alert, .depot-card, .pack-box, .sale-vendor, .sale-note, .doc-row, .activity, .alert-line {font-size:13px;}
+.bo-meta, .doc-meta {font-size:12px;color:#475569;}
+.doc-object, .bo-scope {font-size:14px;}
+.footer-hint {font-size:12px;color:#cbd5e1;}
+/* Zones tactiles d'au moins 44 px. */
+.header-actions .icon-btn, .header-actions .logout-btn, .brand-mark .hi-sw-btn {width:44px;height:44px;}
+.bottomnav button, .bottomnav a {font-size:11px;min-height:56px;}
+.bottomnav .reference-icon {width:22px;height:22px;}
+.stock-filters button, .seg button {min-height:40px;font-size:13px;padding:8px 14px;}
+.btn {min-height:44px;font-size:14px;}
+.btn.sm {min-height:40px;font-size:13px;}
+.btn.square {width:48px;height:48px;}
+.qty button, .count-line .qty button, .add-qty button, .sale-qty button {width:44px;height:44px;font-size:20px;}
+.qty input, .count-line .qty input, .add-qty input {width:56px;min-height:40px;font-size:17px;}
+.icon-mini, .icon-mini.pack-btn {width:44px;height:44px;}
+.decide button, .line-actions .decide button {min-height:40px;padding:8px 14px;font-size:13px;}
+.sale-depot, .stock-actions select, .stock-tools select {min-height:40px;font-size:14px;}
+.sale-line-controls input {min-height:36px;font-size:15px;width:64px;}
+.quick-search button {width:44px;height:44px;}
+/* Champs : 16 px minimum, sinon iOS zoome à chaque saisie. */
+input, select, textarea, .field, select.field, .quick-search input {font-size:16px;}
+/* Focus clavier (et lecteurs d'écran) toujours visible. */
+:focus-visible {outline:3px solid #2563eb;outline-offset:2px;border-radius:8px;}
+.stock-filters:focus-visible {outline-offset:-3px;}
+/* Compléments après audit : textes encore à 10–11 px, gris trop clairs, onglet Vente. */
+.bottomnav button, .bottomnav a {font-size:12px;color:#475569;}
+.stock-filters button, .seg button {color:#334155;}
+.stock-filters button.on, .seg button.on {color:#fff;}
+.seg button.on {color:#0f172a;}
+.stocks span {font-size:12px;}
+.stock-tools, .price .muted.small, .sale-total .pending-totals, .sale-type, .req-badge, .hero-badge, .count-badge, .sale-badge {font-size:12px;}
+.stock-tools {color:#334155;}
+.sale-type {font-size:13px;min-height:44px;}
+.sale-vendor select, .sale-fields select, .sale-fields .field {min-height:44px;font-size:16px;}
+.sale-cart-empty {color:#475569;font-size:13px;}
+.sale-cart-empty .btn {color:#00733d !important;}
+.btn.danger {color:#be123c;}
+.stock-actions .btn.sm, .row.between > .row > .btn.sm {min-width:44px;}
+.empty {color:#475569;}
+.bo-mini, .bo-mini .mono {font-size:13px;}
+/* Mise en page étroite : aération et grilles lisibles. */
+@media (max-width: 480px) {
+  .content {padding:14px 14px 104px;}
+  .change-grid {grid-template-columns:repeat(2,1fr);}
+  .change-grid > div:nth-child(3) {border-left:0;border-top:1px solid #e2e8f0;}
+  .change-grid > div:nth-child(4) {border-top:1px solid #e2e8f0;}
+  .change-grid .send {border-radius:0 0 12px 0;}
+  .doc-card {flex-direction:column;}
+  .doc-right {flex-direction:row;align-items:center;justify-content:space-between;}
+  .bo-actions {flex-direction:column;}
+  .line-actions {flex-wrap:wrap;}
+}
