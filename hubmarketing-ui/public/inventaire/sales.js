@@ -3,7 +3,7 @@ import { api, esc, fmtF, frDateTime, toast, openScanner, confirmBox } from './co
 
 export function createSalesTab({ view, me }) {
   const key = 'magasin:sale:v1:' + me.username;
-  let saved; try { saved = JSON.parse(localStorage.getItem(key)); } catch {}
+  let saved; try { saved = JSON.parse(localStorage.getItem(key)); } catch { /* panier absent ou illisible : on repart à vide */ }
   const empty = () => ({ type: 'DEVIS', client: null, sellerCode: '', note: '', lines: [], document: null });
   const state = { ...empty(), ...saved, sellers: [], clients: [], articles: [], history: [], status: null, busy: false, error: '', active: false };
   let request = 0;
@@ -51,7 +51,7 @@ export function createSalesTab({ view, me }) {
       '<div class="sale-total">' + (doc?.result
         ? '<div class="total-row"><span>Total HT :</span><strong>' + fmtF(doc.result.totalHt) + '</strong></div><div class="total-row"><span>TGC :</span><strong>' + fmtF(doc.result.totalTtc - doc.result.totalHt) + '</strong></div><div class="total-row grand-total"><span>Total TTC :</span><strong>' + fmtF(doc.result.totalTtc) + '</strong></div>'
         : '<p class="pending-totals">La numérotation et les totaux définitifs seront retournés par Sage.</p>') +
-      '<button class="btn primary" data-sale="send"' + (!doc || doc.status === 'sent' || !state.status?.ok ? ' disabled' : '') + '>' + icon('send', 16) +
+      '<button class="btn primary" data-sale="send"' + ((!doc && !state.lines.length) || doc?.status === 'sent' || !state.status?.ok ? ' disabled' : '') + '>' + icon('send', 16) +
       (state.busy ? 'Traitement…' : doc && ['uncertain', 'sending'].includes(doc.status) ? 'Vérifier le même envoi' : 'Transmettre directement à Sage 100') + '</button></div></fieldset>' +
       '<div class="row between"><button class="btn soft sm" data-sale="new">' + icon('file-plus-2', 15) + 'Nouveau document</button><span class="sale-note">' + state.history.length + ' document(s) enregistré(s)</span></div></section>';
   }
@@ -130,15 +130,22 @@ export function createSalesTab({ view, me }) {
           persist(); toast('Brouillon enregistré.'); await refresh();
         } finally { state.busy = false; render(); }
       } else if (act === 'send') {
-        if (!state.document) return;
+        if (!state.document && (!state.client || !state.sellerCode)) return toast('Choisissez le client et le vendeur Sage.', 'err');
         if (!await confirmBox({ title: 'Transmission Sage', html: '<p>' + esc((state.type === 'BC' ? 'Bon de commande' : 'Devis') + ' · ' + state.client.code) + '</p><p>' + state.lines.length + ' ligne(s). Sage attribuera le numéro et calculera les taxes et totaux.</p>', okLabel: 'Confirmer l’envoi' })) return;
         state.busy = true; render();
         try {
+          // Envoi en un clic : le brouillon est d'abord enregistré (identifiant unique de la demande, conservé
+          // sur le poste), puis envoyé avec ce même identifiant. Une relance après coupure réutilise cet
+          // identifiant : Sage renvoie la même pièce au lieu d'en créer une deuxième.
+          if (!state.document) {
+            state.document = await api('/sales/documents', { method: 'POST', body: { type: state.type, clientCode: state.client.code, sellerCode: state.sellerCode, note: state.note, lines: state.lines } });
+            persist();
+          }
           state.document = await api('/sales/documents/' + state.document.id + '/send', { method: 'POST', body: {} });
           persist(); toast('Document créé dans Sage : ' + state.document.result.piece); await refresh();
         } catch (error) {
           state.error = error.message;
-          state.document = await api('/sales/documents/' + state.document.id).catch(() => state.document);
+          if (state.document) state.document = await api('/sales/documents/' + state.document.id).catch(() => state.document);
           persist(); await refresh();
         } finally { state.busy = false; render(); }
       }
