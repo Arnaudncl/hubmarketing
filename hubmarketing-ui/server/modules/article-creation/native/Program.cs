@@ -97,6 +97,16 @@ internal static class Program
         finally { try { if (app.IsOpen) app.Close(); } finally { Marshal.FinalReleaseComObject(app); } }
     }
     private static string Clean(string? value) => (value ?? "").Trim();
+    // Informations libres autorisées (nom Sage exact → longueur maximale ; 0 = valeur numérique). Stocks Normandie et Magenta exclus.
+    private static readonly Dictionary<string, int> Libres = new(StringComparer.Ordinal)
+    {
+        ["DOUANE"] = 10, ["TAXE"] = 10, ["UNITE PAR COLIS"] = 10, ["NB COLIS "] = 69, ["CBM"] = 0,
+        ["Longueur"] = 69, ["Profondeur Largeur"] = 69, ["Hauteur"] = 69, ["Temps de montage"] = 69, ["Coloris"] = 69,
+    };
+    private static object LibreValue(string name, string value) => Libres[name] == 0 ? double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture) : value;
+    private static bool SameLibre(string name, string expected, object? actual) => Libres[name] == 0
+        ? Math.Abs(Convert.ToDouble(actual ?? 0, CultureInfo.InvariantCulture) - double.Parse(expected, NumberStyles.Float, CultureInfo.InvariantCulture)) < 0.000001
+        : Clean(Convert.ToString(actual, CultureInfo.InvariantCulture)) == Clean(expected);
     private static long NextRef(IBSCIALApplication3 app)
     {
         long maximum = 0;
@@ -137,6 +147,11 @@ internal static class Program
             if (Clean(line.Designation).Length == 0 || line.Quantity <= 0 || line.PriceDev < 0) throw new InvalidOperationException("Désignation, quantité positive et prix positif ou nul obligatoires.");
             if (Clean(line.FamilyCode).Length == 0 || !app.FactoryFamille.ExistCode(FamilleType.FamilleTypeDetail, line.FamilyCode)) throw new InvalidOperationException("Famille Sage introuvable : " + line.FamilyCode);
             if (Clean(line.Barcode).Length > 0 && !codes.Add(Clean(line.Barcode))) throw new InvalidOperationException("Code-barres en double dans la demande.");
+            foreach (var (name, value) in line.InfosLibres)
+            {
+                if (!Libres.TryGetValue(name, out var max)) throw new InvalidOperationException("Information libre non autorisée : " + name.Trim());
+                if (max == 0 ? !double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) || n < 0 : value.Length > max) throw new InvalidOperationException("Information libre invalide : " + name.Trim());
+            }
         }
         _ = Supplier(app, input); _ = Currency(app, input);
     }
@@ -229,6 +244,9 @@ internal static class Program
                 art.AR_Design = line.Designation;
                 art.AR_SuiviStock = SuiviStockType.SuiviStockTypeCmup;
                 if (Clean(line.Barcode).Length > 0) art.AR_CodeBarre = line.Barcode;
+                stage = "article.InfoLibre";
+                foreach (var (name, value) in line.InfosLibres) art.InfoLibre[name] = LibreValue(name, value);
+                stage = "article.Write";
                 art.Write();
                 receipt.Lines.Add(new Created { Id = line.Id, ArticleRef = line.ArticleRef, SupplierRef = line.SupplierRef, Designation = line.Designation, FamilyCode = line.FamilyCode, Barcode = Clean(line.Barcode), PriceDev = line.PriceDev, ArticleCreated = true });
                 Save(file, receipt);
@@ -256,7 +274,8 @@ internal static class Program
     {
         var art = (IBOArticle3)app.FactoryArticle.ReadReference(line.ArticleRef);
         var tarif = Tariffs(supplier).GetValueOrDefault(Clean(line.SupplierRef));
-        var same = tarif is not null && Clean(tarif.Article.AR_Ref) == Clean(line.ArticleRef) && Clean(tarif.Devise?.D_CodeISO).ToUpperInvariant() == "USD" && Math.Abs((decimal)tarif.PrixDevise - line.PriceDev) < 0.0001m && Clean(art.AR_Design) == Clean(line.Designation) && Clean(art.Famille.FA_CodeFamille) == Clean(line.FamilyCode) && (Clean(line.Barcode).Length == 0 || Clean(art.AR_CodeBarre) == Clean(line.Barcode));
+        var same = tarif is not null && Clean(tarif.Article.AR_Ref) == Clean(line.ArticleRef) && Clean(tarif.Devise?.D_CodeISO).ToUpperInvariant() == "USD" && Math.Abs((decimal)tarif.PrixDevise - line.PriceDev) < 0.0001m && Clean(art.AR_Design) == Clean(line.Designation) && Clean(art.Famille.FA_CodeFamille) == Clean(line.FamilyCode) && (Clean(line.Barcode).Length == 0 || Clean(art.AR_CodeBarre) == Clean(line.Barcode))
+            && line.InfosLibres.All(kv => SameLibre(kv.Key, kv.Value, art.InfoLibre[kv.Key]));
         return new Created { Id = line.Id, ArticleRef = Clean(art.AR_Ref), SupplierRef = line.SupplierRef, Designation = Clean(art.AR_Design), FamilyCode = Clean(art.Famille.FA_CodeFamille), Barcode = Clean(art.AR_CodeBarre), PriceDev = tarif is null ? 0 : (decimal)tarif.PrixDevise, ArticleCreated = true, TariffCreated = tarif is not null, Verified = same };
     }
     private static object Verify(IBSCIALApplication3 app, Input input) => new { ok = true, database = input.Database, lines = input.Lines.Select(l => ReadLine(app, Supplier(app, input), l)).ToArray() };
@@ -285,6 +304,7 @@ internal static class Program
     private sealed class Line
     {
         public string Id { get; set; } = ""; public string SupplierRef { get; set; } = ""; public string Designation { get; set; } = ""; public string FamilyCode { get; set; } = "";
+        public Dictionary<string, string> InfosLibres { get; set; } = [];
         public string? Barcode { get; set; } public decimal PriceDev { get; set; } public decimal Quantity { get; set; } public string ArticleRef { get; set; } = "";
     }
     private sealed class Created

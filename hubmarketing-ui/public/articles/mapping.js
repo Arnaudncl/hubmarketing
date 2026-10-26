@@ -1,4 +1,4 @@
-import {newArticle,dictionary,normalizeRef,DRAFT_HEADINGS,DRAFT_KEYS} from './logic.js';
+import {newArticle,dictionary,normalizeRef,DRAFT_HEADINGS,DRAFT_KEYS,LIBRES} from './logic.js';
 // Champs article proposés au mapping manuel ; GUESS_ORDER évite qu'une colonne « Code-barres » soit prise pour la référence.
 export const MAPPING_FIELDS=[
   {key:'ref',label:'Référence fournisseur',required:true,hint:/\b(ref|réf|item|model|mod[eè]le|art(icle)?\s*(no|n°|code)?|sku|code)\b/i},
@@ -12,21 +12,26 @@ export const MAPPING_FIELDS=[
   {key:'price',label:'Prix unitaire USD',hint:/price|prix|\bp\.?u\b|unit|fob|usd|\$/i},
   // Jamais deviné : sans association, les références sont renumérotées +1 depuis la base choisie.
   {key:'houseRef',label:'Référence article (conserver)',hint:/(?!)/},
+  // Informations libres Sage : groupe séparé dans la fenêtre de mapping.
+  ...LIBRES.map(l=>({key:l.key,label:l.sage.trim(),group:'libres',number:l.number,hint:l.hint})),
 ];
 // Fichier « Excel du brouillon » réimporté : mapping complet, sauf la référence article (renumérotée).
+// Les 12 premières colonnes suffisent (brouillons exportés avant l'ajout des informations libres).
 export function draftMapping(grid,headerRow){
   if(headerRow<0)return null;const titles=grid.rows[headerRow].cells.map(c=>String(c??'').trim());
-  if(!DRAFT_HEADINGS.every((h,i)=>titles[i]===h))return null;
-  return Object.fromEntries(DRAFT_KEYS.map((k,i)=>[k,i]).filter(([k])=>k!=='houseRef'));
+  if(!DRAFT_HEADINGS.slice(0,12).every((h,i)=>titles[i]===h))return null;
+  return Object.fromEntries(DRAFT_KEYS.map((k,i)=>[k,i]).filter(([k,i])=>k&&k!=='houseRef'&&titles[i]===DRAFT_HEADINGS[i]));
 }
-const GUESS_ORDER=['barcode','qty','price','dimensions','matiere','famille','designation','original','ref'];
+// Champs précis d'abord : « Unité par colis » ne doit pas être prise pour la quantité ou le prix unitaire.
+const GUESS_ORDER=[...LIBRES.map(l=>l.key),'barcode','qty','price','dimensions','matiere','famille','designation','original','ref'];
 export const columnName=index=>{let s='',n=index+1;while(n>0){const m=(n-1)%26;s=String.fromCharCode(65+m)+s;n=Math.floor((n-1)/26);}return s;};
 export function parseNumber(value){
   if(typeof value==='number')return Number.isFinite(value)?value:'';
   let s=String(value??'').replace(/[\s  $€]|USD|EUR/gi,'');
   if(!s)return '';
   if(s.includes(',')&&s.includes('.'))s=s.lastIndexOf(',')>s.lastIndexOf('.')?s.replaceAll('.','').replace(',','.'):s.replaceAll(',','');
-  else if(/^-?\d{1,3}(,\d{3})+$/.test(s))s=s.replaceAll(',','');
+  // « 1,234 » : séparateur de milliers ; « 0,125 » (CBM) reste un décimal.
+  else if(/^-?[1-9]\d{0,2}(,\d{3})+$/.test(s))s=s.replaceAll(',','');
   else s=s.replace(',','.');
   const n=Number(s);return Number.isFinite(n)?n:'';
 }
@@ -62,6 +67,14 @@ export function guessMapping(grid,headerRow){
   for(const key of GUESS_ORDER){const field=MAPPING_FIELDS.find(f=>f.key===key);const col=titles.findIndex((t,i)=>!used.has(i)&&t.trim()&&field.hint.test(t));if(col>=0){map[key]=col;used.add(col);}}
   return map;
 }
+// Total annoncé par le document : dernière ligne contenant « total » (hors sous-total si un total général existe), plus grand montant lu.
+export function documentTotal(grid,headerRow=-1){
+  const lines=grid.rows.slice(headerRow+1).filter(r=>r.cells.some(c=>/\btotal\b/i.test(String(c))));
+  const pick=lines.filter(r=>!r.cells.some(c=>/sous[\s-]*total|sub[\s-]*total/i.test(String(c)))).at(-1)||lines.at(-1);
+  if(!pick)return null;
+  const amounts=pick.cells.flatMap(c=>typeof c==='number'?[c]:[...String(c).matchAll(/\d{1,3}(?:[   ]\d{3})+(?:[.,]\d+)?(?!\d)|\d[\d.,]*\d|\d/g)].map(m=>parseNumber(m[0]))).filter(n=>n!==''&&n>0);
+  return amounts.length?Math.round(Math.max(...amounts)*100)/100:null;
+}
 export const mappingSignature=(grid,headerRow)=>headerRow>=0?grid.rows[headerRow].cells.map(c=>String(c??'').trim().toLowerCase()).join('|'):'';
 export function translate(original){const type=Object.keys(dictionary).find(k=>String(original).toLowerCase().includes(k.toLowerCase()));return type?dictionary[type]:'';}
 // Lignes retenues : référence renseignée contenant un chiffre, ou accompagnée d'un prix lisible (exclut titres et totaux).
@@ -80,7 +93,8 @@ export function applyMapping(grid,{headerRow=-1,map={},draft=false}){
     const mapped=Number.isInteger(map.designation),translated=translate(original);
     const designation=mapped?cell(row,'designation'):translated&&dimensions&&!translated.includes(dimensions)?translated+' – '+dimensions:translated;
     const houseRef=normalizeRef(cell(row,'houseRef'));
-    out.push(newArticle({...(houseRef?{houseRef,manualRef:true}:{}),ref,original:original||'Import manuel',designation,famille:cell(row,'famille').toUpperCase(),barcode:cell(row,'barcode'),dimensions,matiere:cell(row,'matiere'),qty:number(row,'qty'),price,page:Number.isInteger(map.page)?cell(row,'page'):row.page}));
+    out.push(newArticle({...(houseRef?{houseRef,manualRef:true}:{}),ref,original:original||'Import manuel',designation,famille:cell(row,'famille').toUpperCase(),barcode:cell(row,'barcode'),dimensions,matiere:cell(row,'matiere'),qty:number(row,'qty'),price,page:Number.isInteger(map.page)?cell(row,'page'):row.page,
+      ...Object.fromEntries(LIBRES.map(l=>[l.key,l.number?number(row,l.key):cell(row,l.key)]))}));
   });
   return out;
 }

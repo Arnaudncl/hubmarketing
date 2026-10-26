@@ -131,7 +131,7 @@ test('lectures Sage : prochaine référence, références existantes, propositio
 });
 async function sageFixture(t,{suggest}={}){
   const user={username:'a',permissions:new Set(['admin'])},seen={};
-  const sage={nextRef:async db=>{seen.next=db;return 953052;},lookup:async(db,refs)=>{seen.lookup={db,refs};return [{supplierRef:'KD3330',supplierCtNum:'40CMP',supplierName:'CMP',principal:1,priceDev:'3.75',currency:'EUR',articleRef:'953051',designation:'PLANCHE A DECOUPER',familyCode:'ARTUST',barcode:'3664944322498',dormant:0}];},examples:async(db,f)=>{seen.examples=f;return [{familyCode:'ARTUST',designation:'COUPE FRITES ET POMMES 3 LAMES M18'}];}};
+  const sage={nextRef:async db=>{seen.next=db;return 953052;},lookup:async(db,refs)=>{seen.lookup={db,refs};return [{supplierRef:'KD3330',supplierCtNum:'40CMP',supplierName:'CMP',principal:1,priceDev:'3.75',currency:'EUR',articleRef:'953051',designation:'PLANCHE A DECOUPER',familyCode:'ARTUST',barcode:'3664944322498',dormant:0}];},familyStats:async(db,words)=>{seen.words=words;return {stats:[{word:'BUREAU',familyCode:'MEUBUR',n:31,starts:30}],labels:{MEUBUR:'MEUBLE BUREAU'}};},examples:async(db,f)=>{seen.examples=f;return [{familyCode:'ARTUST',designation:'COUPE FRITES ET POMMES 3 LAMES M18'}];}};
   const app=express();app.use(express.json());app.use(createArticlePreparationRouter({identify:()=>({who:user}),sage,suggest}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));});
   const call=async(route,body)=>{const res=await fetch('http://127.0.0.1:'+server.address().port+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:res.status,body:await res.json()};};
@@ -147,6 +147,7 @@ test('lectures Sage : routes next-ref, lookup et suggest',async t=>{
   r=await call('/suggest',{database:'HOUSE_TEST',lines:[{id:'r1',original:'Wall shelf oak',famille:'artust',dimensions:'60x20cm'}]});
   assert.deepEqual(r.body.suggestions.r1,['ETAGERE MURALE CHENE 60X20CM']);assert.deepEqual(seen.examples,['ARTUST']);assert.match(prompt.user,/COUPE FRITES/);assert.match(prompt.system,/69 caractères/);
   assert.equal((await call('/suggest',{database:'HOUSE_TEST',lines:[{id:'r1'}]})).status,400);
+  r=await call('/suggest-families',{database:'HOUSE',lines:[{id:'x',designation:"Bureau d'angle"},{id:'y',designation:''}]});assert.deepEqual(seen.words,['BUREAU','ANGLE']);assert.equal(r.body.suggestions.x[0].code,'MEUBUR');assert.equal(r.body.suggestions.y,undefined);
 });
 test('lectures Sage : assistant absent et articles existants non recréés',async t=>{
   const {call}=await sageFixture(t);
@@ -154,4 +155,35 @@ test('lectures Sage : assistant absent et articles existants non recréés',asyn
   const row={id:'r1',ref:'KD3330',designation:'PLANCHE',famille:'ARTUST',qty:1,price:1};
   assert.match((await call('/prepare',{database:'HOUSE_TEST',supplierCtNum:'F1',deviseCode:'USD',rows:[{...row,sageExisting:{articleRef:'953051'}}]})).body.error,/déjà présent/);
   assert.match((await call('/prepare',{database:'HOUSE_TEST',supplierCtNum:'F1',deviseCode:'USD',rows:[{...row,designation:'X'.repeat(70)}]})).body.error,/69/);
+});
+import {LIBRES,linesTotal} from '../../../public/articles/logic.js';
+import {documentTotal} from '../../../public/articles/mapping.js';
+test('informations libres : mapping, contrôles, brouillon et transmission au pont',async t=>{
+  assert.deepEqual(LIBRES.map(l=>l.sage),['DOUANE','TAXE','UNITE PAR COLIS','NB COLIS ','CBM','Longueur','Profondeur Largeur','Hauteur','Temps de montage','Coloris']);
+  const grid=sheetGrid([['Item No.','Description','PCS/CTN','CTNS','CBM','Colour','HS Code','Qty','Unit Price'],['AB-12','Desk','6','2','0,125','White','94036090','12','10.5']]);
+  const map=guessMapping(grid,0);assert.equal(map.libre_uniteColis,2);assert.equal(map.libre_nbColis,3);assert.equal(map.libre_cbm,4);assert.equal(map.libre_coloris,5);assert.equal(map.libre_douane,6);assert.equal(map.qty,7);assert.equal(map.price,8);
+  const [row]=applyMapping(grid,{headerRow:0,map});assert.equal(row.libre_cbm,0.125);assert.equal(row.libre_coloris,'White');assert.equal(row.libre_uniteColis,'6');
+  assert.ok(articleErrors({...row,houseRef:'1',designation:'BUREAU',famille:'ARTBUR',libre_douane:'12345678901'},[row]).some(e=>e.includes('Douane')));
+  assert.ok(articleErrors({...row,houseRef:'1',designation:'BUREAU',famille:'ARTBUR',libre_cbm:'abc'},[row]).some(e=>e.includes('CBM')));
+  const back=applyMapping(sheetGrid([DRAFT_HEADINGS,...draftValues([{...row,houseRef:'1'}])]),{headerRow:0,map:draftMapping(sheetGrid([DRAFT_HEADINGS]),0)});assert.equal(back[0].libre_coloris,'White');assert.equal(back[0].libre_cbm,0.125);
+  assert.ok(draftMapping(sheetGrid([DRAFT_HEADINGS.slice(0,12)]),0),'ancien brouillon sans informations libres reconnu');
+  const {call,payload,state}=await apiFixture(t);
+  await call('/prepare',{...payload,rows:[{...payload.rows[0],libre_nbColis:'2',libre_cbm:'0,5',libre_coloris:'Blanc'}]});
+  assert.deepEqual(state.calls.find(c=>c.operation==='prepare').lines[0].infosLibres,{'NB COLIS ':'2','CBM':'0.5','Coloris':'Blanc'});
+  assert.match((await call('/prepare',{...payload,rows:[{...payload.rows[0],libre_taxe:'12345678901'}]})).body.error,/TAXE/);
+});
+test('total proforma : total des lignes et total lu dans le document',()=>{
+  assert.equal(linesTotal([{qty:3,price:'10.1'},{qty:'2',price:0.05},{qty:'',price:5}]),30.4);
+  const grid=sheetGrid([['Item','Qty','Price','Amount'],['A-1',2,'5','10'],['','SUB TOTAL','','10'],['','TOTAL USD','','1 234,50']]);assert.equal(documentTotal(grid,0),1234.5);
+  assert.equal(documentTotal(pdfGrid([{page:1,items:[{str:'TOTAL',x:10,y:100},{str:'120 PCS',x:200,y:100},{str:'USD 1,234.50',x:300,y:100}]}]),-1),1234.5);
+  assert.equal(documentTotal(sheetGrid([['Item','Price'],['A',1]]),0),null);
+});
+import {familyScores,designationWords} from './router.js';
+test('familles proposées : mots de la désignation et statistiques du catalogue (BUREAU → MEUBUR)',()=>{
+  assert.deepEqual(designationWords('Étagère de rangement métal 60X40CM'),['ETAGERE','RANGEMENT','METAL']);
+  // Chiffres relevés dans HOUSE le 27/10/2026.
+  const stats=[{word:'BUREAU',familyCode:'MEUBUR',n:31,starts:30},{word:'BUREAU',familyCode:'CHAIBUR',n:11,starts:0},{word:'ETAGERE',familyCode:'MEURAN',n:16,starts:16},{word:'ETAGERE',familyCode:'MEUBIB',n:4,starts:4},{word:'METAL',familyCode:'DECLUM',n:10,starts:0},{word:'METAL',familyCode:'MEURAN',n:5,starts:0},{word:'CHAISE',familyCode:'CHAIBUR',n:20,starts:20}];
+  const out=familyScores([{id:'a',designation:'Bureau chêne 120X60CM'},{id:'b',designation:'ETAGERE METAL'},{id:'c',designation:'CHAISE DE BUREAU'},{id:'d',designation:'XYZ'}],stats,{MEUBUR:'MEUBLE BUREAU'});
+  assert.equal(out.a[0].code,'MEUBUR');assert.equal(out.a[0].label,'MEUBLE BUREAU');assert.ok(out.a[0].share>80);
+  assert.equal(out.b[0].code,'MEURAN');assert.equal(out.c[0].code,'CHAIBUR');assert.deepEqual(out.d,[]);
 });

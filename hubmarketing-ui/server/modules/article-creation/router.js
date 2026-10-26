@@ -22,8 +22,25 @@ function mappedRows(raw){
     if(text(row.designation).length>DESIGNATION_MAX)throw new Error('Désignation : 69 caractères maximum.');
     if(row.sageExisting)throw new Error('Un article déjà présent dans Sage ne peut pas être recréé.');
     const articleRef=text(row.houseRef).toUpperCase();if(articleRef.length>18)throw new Error('Référence article : 18 caractères maximum.');
-    return {id,supplierRef:ref,designation:text(row.designation),familyCode:text(row.famille).toUpperCase(),barcode:text(row.barcode),priceDev:Number(row.price),quantity:Number(row.qty),articleRef};
+    return {id,supplierRef:ref,designation:text(row.designation),familyCode:text(row.famille).toUpperCase(),barcode:text(row.barcode),priceDev:Number(row.price),quantity:Number(row.qty),articleRef,infosLibres:infosLibres(row)};
   });
+}
+// Informations libres de la fiche article transmises au pont (noms Sage exacts, « NB COLIS » avec espace finale).
+// Liste fermée : stocks Normandie et Magenta exclus. CBM numérique, les autres en texte.
+export const ARTICLE_LIBRES=[
+  {key:'libre_douane',sage:'DOUANE',max:10},{key:'libre_taxe',sage:'TAXE',max:10},{key:'libre_uniteColis',sage:'UNITE PAR COLIS',max:10},
+  {key:'libre_nbColis',sage:'NB COLIS ',max:69},{key:'libre_cbm',sage:'CBM',number:true},{key:'libre_longueur',sage:'Longueur',max:69},
+  {key:'libre_profondeur',sage:'Profondeur Largeur',max:69},{key:'libre_hauteur',sage:'Hauteur',max:69},{key:'libre_montage',sage:'Temps de montage',max:69},
+  {key:'libre_coloris',sage:'Coloris',max:69},
+];
+function infosLibres(row){
+  const out={};
+  for(const l of ARTICLE_LIBRES){
+    const v=text(row[l.key]);if(!v)continue;
+    if(l.number){const n=Number(v.replace(/\s/g,'').replace(',','.'));if(!Number.isFinite(n)||n<0)throw new Error(l.sage.trim()+' : nombre positif attendu.');out[l.sage]=String(n);}
+    else{if(v.length>l.max)throw new Error(l.sage.trim()+' : '+l.max+' caractères maximum.');out[l.sage]=v;}
+  }
+  return out;
 }
 // Désignations Sage : majuscules sans accents, 69 caractères maximum (AR_Design), comme le catalogue existant.
 export const DESIGNATION_MAX=69;
@@ -33,6 +50,21 @@ const SUGGEST_PROMPT=['Tu nommes des articles pour le catalogue Sage 100 de Hous
   'Reprends le style des exemples de la base : type de produit en premier, puis caractéristiques utiles (matière, couleur, usage), puis dimensions au format 60X40X75CM.',
   'Ne recopie pas les codes fournisseurs, n’invente ni marque ni caractéristique absente des informations fournies, n’ajoute pas de multiple de colisage (M12…) s’il n’est pas fourni.',
   'Réponds uniquement par un objet JSON : {"<id>":["DESIGNATION 1","DESIGNATION 2","DESIGNATION 3"]}.'].join(' ');
+// Familles proposées d'après le catalogue : pour chaque mot de la désignation, familles des articles qui le contiennent.
+// Le premier mot (type de produit : BUREAU, ETAGERE…) pèse triple ; un article qui commence par ce mot compte double.
+const STOP_WORDS=new Set(['DE','DU','DES','LA','LE','LES','ET','EN','AU','AUX','POUR','AVEC','SANS','PAR','SUR','UNE','UN','CM','MM','MM','LOT','SET']);
+export function designationWords(designation){return normalizeDesignation(designation).split(/[^A-Z]+/).filter(w=>w.length>=3&&!STOP_WORDS.has(w)).slice(0,4);}
+export function familyScores(lines,stats,labels={}){
+  const byWord=new Map();for(const s of stats){(byWord.get(s.word)||byWord.set(s.word,[]).get(s.word)).push(s);}
+  const out={};
+  for(const l of lines){
+    const scores=new Map();
+    designationWords(l.designation).forEach((w,i)=>{for(const s of byWord.get(w)||[]){const code=text(s.familyCode).toUpperCase();if(!code)continue;scores.set(code,(scores.get(code)||0)+(Number(s.n)+Number(s.starts||0))*(i===0?3:1));}});
+    const total=[...scores.values()].reduce((a,b)=>a+b,0);
+    out[l.id]=[...scores].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([code,score])=>({code,label:labels[code]||'',share:Math.round(score/total*100)}));
+  }
+  return out;
+}
 export function parseSuggestions(answer,ids){
   const raw=String(answer||'').replace(/```(?:json)?/gi,''),start=raw.indexOf('{'),end=raw.lastIndexOf('}');
   let data;try{data=JSON.parse(raw.slice(start,end+1));}catch{throw Object.assign(new Error('Réponse de l’assistant illisible. Réessayez.'),{status:502});}
@@ -53,8 +85,18 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
   router.post('/lookup',route(async(req,res)=>{
     const db=database(req.body.database),refs=[...new Set((Array.isArray(req.body.refs)?req.body.refs:[]).map(r=>text(r).toUpperCase()).filter(r=>r&&r.length<=64))];
     if(!refs.length||refs.length>500)throw new Error('Entre 1 et 500 références fournisseurs.');
-    const matches={};for(const row of await sql().lookup(db,refs))(matches[text(row.supplierRef).toUpperCase()]||=[]).push({...row,principal:!!row.principal,dormant:!!row.dormant,priceDev:row.priceDev==null?null:Number(row.priceDev)});
+    const matches={};for(const row of await sql().lookup(db,refs))(matches[text(row.supplierRef).toUpperCase()]||=[]).push({...Object.fromEntries(Object.entries(row).filter(([k])=>!k.startsWith('libre_'))),principal:!!row.principal,dormant:!!row.dormant,priceDev:row.priceDev==null?null:Number(row.priceDev),
+      // Informations libres de l'article existant : CBM numérique (0 = non renseigné), textes rognés.
+      libres:Object.fromEntries(ARTICLE_LIBRES.map(l=>[l.key,l.number?(Number(row[l.key])?String(Number(row[l.key])):''):text(row[l.key])]))});
     res.json({ok:true,database:db,checked:refs.length,matches});
+  }));
+  router.post('/suggest-families',route(async(req,res)=>{
+    const db=database(req.body.database);
+    const lines=(Array.isArray(req.body.lines)?req.body.lines:[]).slice(0,200).map(l=>({id:text(l.id).slice(0,40),designation:text(l.designation).slice(0,120)})).filter(l=>l.id&&designationWords(l.designation).length);
+    if(!lines.length)return res.json({ok:true,database:db,suggestions:{}});
+    const words=[...new Set(lines.flatMap(l=>designationWords(l.designation)))].slice(0,120);
+    const {stats,labels}=await sql().familyStats(db,words);
+    res.json({ok:true,database:db,suggestions:familyScores(lines,stats,labels)});
   }));
   router.post('/suggest',route(async(req,res)=>{
     const db=database(req.body.database);
@@ -109,7 +151,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     if(!supplierCtNum||!familyCode||!deviseCode)throw new Error('Fournisseur, famille ou devise USD indisponible dans HOUSE_TEST.');
     // Référence demandée = prochaine + 1 (un numéro sauté) : prouve que le pont conserve la référence du brouillon.
     const requestedRef=String(Number(boot.nextArRef)+1);
-    const input={database:db,supplierCtNum,deviseCode,lines:[{id:'integration-test',supplierRef:'HI-TEST-'+id.replaceAll('-','').slice(0,8).toUpperCase(),designation:'TEST MODULE ARTICLES Étagère – '+id.slice(0,8),familyCode,barcode:'',quantity:1,priceDev:13.37,articleRef:requestedRef}]};
+    const input={database:db,supplierCtNum,deviseCode,lines:[{id:'integration-test',supplierRef:'HI-TEST-'+id.replaceAll('-','').slice(0,8).toUpperCase(),designation:'TEST MODULE ARTICLES Étagère – '+id.slice(0,8),familyCode,barcode:'',quantity:1,priceDev:13.37,articleRef:requestedRef,infosLibres:{'DOUANE':'94036090','NB COLIS ':'2','CBM':'0.125','Coloris':'TEST BLANC'}}]};
     const prepared=await call({...input,operation:'prepare'});if(!prepared.ok||prepared.lines.some(l=>!l.isNew))throw new Error(prepared.error||'Préparation de test refusée.');
     if(prepared.lines[0].articleRef!==requestedRef)throw new Error('Référence demandée '+requestedRef+' non conservée par le pont : '+prepared.lines[0].articleRef);
     const payload={...input,operation:'execute',requestId:id,lines:prepared.lines};

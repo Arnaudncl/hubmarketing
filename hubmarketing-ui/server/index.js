@@ -25,7 +25,7 @@ import { createArrivalsSelectionRouter } from './modules/arrivals-selection/rout
 import { createCampaignsRouter } from './modules/campaigns/router.js';
 import { canAccessApp, effectiveApplications } from './modules/campaigns/applications.js';
 import { appsFor, createTicketStore } from './modules/portal/apps.js';
-import { createArticlePreparationRouter, articleIdentity } from './modules/article-creation/router.js';
+import { createArticlePreparationRouter, articleIdentity, ARTICLE_LIBRES } from './modules/article-creation/router.js';
 import { createNativeArticleClient } from './modules/article-creation/native-client.js';
 import { createSageSalesClient } from './modules/sales/client.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
@@ -2372,13 +2372,28 @@ const articleSage = {
       SELECT LTRIM(RTRIM(af.AF_RefFourniss)) AS supplierRef, LTRIM(RTRIM(af.CT_Num)) AS supplierCtNum, LTRIM(RTRIM(ct.CT_Intitule)) AS supplierName,
         af.AF_Principal AS principal, af.AF_PrixDev AS priceDev, LTRIM(RTRIM(dv.D_CodeISO)) AS currency,
         LTRIM(RTRIM(a.AR_Ref)) AS articleRef, LTRIM(RTRIM(a.AR_Design)) AS designation, LTRIM(RTRIM(a.FA_CodeFamille)) AS familyCode,
-        LTRIM(RTRIM(COALESCE(NULLIF(a.AR_CodeBarre, ''), af.AF_CodeBarre))) AS barcode, a.AR_Sommeil AS dormant
+        LTRIM(RTRIM(COALESCE(NULLIF(a.AR_CodeBarre, ''), af.AF_CodeBarre))) AS barcode, a.AR_Sommeil AS dormant,
+        ${ARTICLE_LIBRES.map((l) => `a.${quoteSqlIdent(l.sage)} AS ${quoteSqlIdent(l.key)}`).join(', ')}
       FROM ${TABLE_ART_SUPPLIERS} af
       JOIN ${TABLE_PRODUCTS} a ON a.AR_Ref = af.AR_Ref
       LEFT JOIN ${TABLE_SUPPLIERS} ct ON ct.CT_Num = af.CT_Num
       LEFT JOIN P_DEVISE dv ON dv.cbIndice = af.AF_Devise
       WHERE UPPER(LTRIM(RTRIM(af.AF_RefFourniss))) IN (${names.join(',')})
       ORDER BY af.AF_Principal DESC, a.AR_Ref`)).recordset;
+  },
+  // Familles des articles actifs contenant chaque mot (mot entier) ; « starts » : désignations qui commencent par ce mot.
+  async familyStats(database, words) {
+    const req = await articleSqlRequest(database);
+    const values = words.map((w, i) => { req.input(`w${i}`, w); return `(@w${i})`; });
+    const result = await req.query(`
+      SELECT w.word, LTRIM(RTRIM(a.FA_CodeFamille)) AS familyCode, COUNT(*) AS n,
+        SUM(CASE WHEN a.AR_Design LIKE w.word + ' %' OR a.AR_Design = w.word THEN 1 ELSE 0 END) AS starts
+      FROM (VALUES ${values.join(',')}) w(word)
+      JOIN ${TABLE_PRODUCTS} a ON ' ' + a.AR_Design + ' ' LIKE '% ' + w.word + ' %'
+      WHERE a.AR_Sommeil = 0 AND a.FA_CodeFamille <> ''
+      GROUP BY w.word, a.FA_CodeFamille;
+      SELECT LTRIM(RTRIM(FA_CodeFamille)) AS code, LTRIM(RTRIM(FA_Intitule)) AS label FROM ${TABLE_FAMILIES} WHERE FA_Type = 0;`);
+    return { stats: result.recordsets[0], labels: Object.fromEntries(result.recordsets[1].map((f) => [f.code, f.label])) };
   },
   // Exemples de désignations récentes par famille : l’assistant reprend le style de la base.
   async examples(database, families) {

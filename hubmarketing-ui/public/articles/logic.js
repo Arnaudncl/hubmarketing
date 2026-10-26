@@ -15,9 +15,25 @@ export function localSuggestions(row) {
   const core=strip(base);
   return [...new Set([[core,mat,dims],[core,dims],[core,mat]].map(parts=>normalizeDesignation(parts.filter(Boolean).join(' '))).filter(s=>s.length>2))].slice(0,3);
 }
+// Informations libres Sage de la fiche article (cbSysLibre, F_ARTICLE), hors stocks Normandie et Magenta.
+// sage : nom exact dans Sage (« NB COLIS » comporte une espace finale) ; max : longueur de la colonne ; CBM est numérique.
+export const LIBRES = [
+  {key:'libre_douane',sage:'DOUANE',label:'Douane',max:10,hint:/douane|hs\s*code|customs/i},
+  {key:'libre_taxe',sage:'TAXE',label:'Taxe',max:10,hint:/^\s*taxe?s?\s*$|tax\b/i},
+  {key:'libre_uniteColis',sage:'UNITE PAR COLIS',label:'Unité par colis',max:10,hint:/unit[ée]s?\s*par\s*colis|pcs\s*\/\s*ctn|qty\s*\/\s*ctn|per\s*carton|inner|pcb/i},
+  {key:'libre_nbColis',sage:'NB COLIS ',label:'Nb colis',max:69,hint:/nb\s*colis|nbre?\s*colis|\bctns?\b|cartons?/i},
+  {key:'libre_cbm',sage:'CBM',label:'CBM',number:true,hint:/\bcbm\b|\bm3\b|volume/i},
+  {key:'libre_longueur',sage:'Longueur',label:'Longueur',max:69,hint:/longueur|length/i},
+  {key:'libre_profondeur',sage:'Profondeur Largeur',label:'Profondeur largeur',max:69,hint:/profondeur|largeur|width|depth/i},
+  {key:'libre_hauteur',sage:'Hauteur',label:'Hauteur',max:69,hint:/hauteur|height/i},
+  {key:'libre_montage',sage:'Temps de montage',label:'Temps de montage',max:69,hint:/montage|assembly/i},
+  {key:'libre_coloris',sage:'Coloris',label:'Coloris',max:69,hint:/coloris|colou?r|couleur/i},
+];
 export function newArticle(data = {}) {
-  return {id:Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),houseRef:'',ref:'',designation:'',original:'',famille:'',barcode:'',dimensions:'',matiere:'',qty:'',price:'',page:'',validated:false,...data};
+  return {id:Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),houseRef:'',ref:'',designation:'',original:'',famille:'',barcode:'',dimensions:'',matiere:'',qty:'',price:'',page:'',...Object.fromEntries(LIBRES.map(l=>[l.key,''])),validated:false,...data};
 }
+// Total des lignes (quantité × prix unitaire), arrondi au centime, pour le rapprochement avec le total de la proforma.
+export const linesTotal = rows => Math.round(rows.reduce((s,r)=>s+(Number(r.qty)||0)*(Number(r.price)||0),0)*100)/100;
 export function referenceAt(start,index) {
   const n=Number(start);
   return Number.isSafeInteger(n)&&n>0&&Number.isSafeInteger(n+index)?String(n+index):'';
@@ -35,17 +51,20 @@ export function articleErrors(row,rows) {
   if(!row.famille.trim()) errors.push('Famille Sage obligatoire');
   if(row.qty===''||!Number.isFinite(Number(row.qty))||Number(row.qty)<=0) errors.push('Quantité strictement positive obligatoire');
   if(row.price===''||!Number.isFinite(Number(row.price))||Number(row.price)<0) errors.push('Prix positif ou nul obligatoire');
+  for(const l of LIBRES){const v=String(row[l.key]??'').trim();if(!v)continue;if(l.number?!Number.isFinite(Number(v.replace(',','.'))):v.length>l.max)errors.push(l.label+(l.number?' : nombre attendu':` : ${l.max} caractères maximum`));}
   return errors;
 }
+const libreValue=(r,l)=>{const v=String(r[l.key]??'').trim();return l.number&&v?Number(v.replace(',','.')):v;};
 export function exportValues(rows) {
-  return rows.map(r=>[r.houseRef,r.ref,r.designation,r.famille,r.barcode,Number(r.price),Number(r.qty),r.original,r.dimensions,r.matiere,Math.round(Number(r.qty)*Number(r.price)*100)/100,r.page,'Validé']);
+  return rows.map(r=>[r.houseRef,r.ref,r.designation,r.famille,r.barcode,Number(r.price),Number(r.qty),r.original,r.dimensions,r.matiere,Math.round(Number(r.qty)*Number(r.price)*100)/100,r.page,'Validé',...LIBRES.map(l=>libreValue(r,l))]);
 }
+HEADINGS.push(...LIBRES.map(l=>l.sage.trim()));
 // Brouillon complet (validé ou non) : ces en-têtes sont reconnus à la réimport pour remplir le mapping automatiquement.
-export const DRAFT_HEADINGS = ['Réf. article','Réf. fournisseur','Désignation française','Désignation fournisseur','Famille Sage','Code-barres','Dimensions','Matière','Qté','PU USD','Page PDF','Statut'];
-export const DRAFT_KEYS = ['houseRef','ref','designation','original','famille','barcode','dimensions','matiere','qty','price','page'];
+export const DRAFT_HEADINGS = ['Réf. article','Réf. fournisseur','Désignation française','Désignation fournisseur','Famille Sage','Code-barres','Dimensions','Matière','Qté','PU USD','Page PDF','Statut',...LIBRES.map(l=>l.sage.trim())];
+export const DRAFT_KEYS = ['houseRef','ref','designation','original','famille','barcode','dimensions','matiere','qty','price','page',null,...LIBRES.map(l=>l.key)];
 export function draftValues(rows) {
   const num=v=>v===''||v==null||!Number.isFinite(Number(v))?'':Number(v);
-  return rows.map(r=>[r.houseRef,r.ref,r.designation,r.original,r.famille,r.barcode,r.dimensions,r.matiere,num(r.qty),num(r.price),r.page,r.sageCreated?'Créé dans Sage':r.validated&&!articleErrors(r,rows).length?'Validé':'À valider']);
+  return rows.map(r=>[r.houseRef,r.ref,r.designation,r.original,r.famille,r.barcode,r.dimensions,r.matiere,num(r.qty),num(r.price),r.page,r.sageCreated?'Créé dans Sage':r.sageExisting?'Déjà dans Sage':r.validated&&!articleErrors(r,rows).length?'Validé':'À valider',...LIBRES.map(l=>libreValue(r,l))]);
 }
 export function csvCell(value) {
   let s=String(value??'');

@@ -22,6 +22,7 @@ const server=http.createServer(async(req,res)=>{try{
     // Lectures SQL simulées : prochaine référence, référence fournisseur KD3330 déjà connue, propositions IA.
     else if(url.pathname.endsWith('/next-ref'))result={ok:true,database:url.searchParams.get('database'),nextArRef:'100001'};
     else if(url.pathname.endsWith('/lookup')){const body=await read();result={ok:true,database:body.database,checked:body.refs.length,matches:body.refs.includes('KD3330')?{KD3330:[{supplierRef:'KD3330',supplierCtNum:'40CMP',supplierName:'CMP PARIS',principal:true,priceDev:3.75,currency:'EUR',articleRef:'953051',designation:'PLANCHE A DECOUPER M8',familyCode:'ARTUST',barcode:'3664944322498',dormant:false}]}:{}};}
+    else if(url.pathname.endsWith('/suggest-families')){const body=await read();result={ok:true,database:body.database,suggestions:Object.fromEntries(body.lines.filter(l=>/bureau/i.test(l.designation)).map(l=>[l.id,[{code:'MEUBUR',label:'MEUBLE BUREAU',share:85},{code:'CHAIBUR',label:'CHAISE BUREAU',share:15}]]))};}
     else if(url.pathname.endsWith('/suggest')){const body=await read();result={ok:true,database:body.database,source:'ia',suggestions:Object.fromEntries(body.lines.map(l=>[l.id,['ETAGERE DE RANGEMENT METAL','ETAGERE METAL 5 NIVEAUX']]))};}
     if(result){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(result));return;}
   }
@@ -100,5 +101,20 @@ try{
   await page.locator('#bodyRows tr').nth(1).locator('[data-action="suggest"]').click();await page.locator('.suggestions button').first().waitFor();
   assert.equal(await page.locator('#bodyRows tr').first().locator('[data-action="suggest"]').count(),0);
   await page.locator('.suggestions button',{hasText:'ETAGERE METAL 5 NIVEAUX'}).click();assert.equal(await page.locator('[data-field="designation"]').nth(1).inputValue(),'ETAGERE METAL 5 NIVEAUX');assert.equal(await page.locator('.suggestions').count(),0);
+  // Informations libres dans le mapping et rapprochement avec le total de la proforma.
+  await page.locator('#clear').click();
+  await page.locator('#pdf').setInputFiles({name:'proforma-libres.csv',mimeType:'text/csv',buffer:Buffer.from(['Item No.;Description;PCS/CTN;CTNS;CBM;Colour;Qty;Unit Price','ZX-10;Desk;6;2;0,125;White;12;10.5','ZX-11;Side Table;4;1;0,08;Black;4;20','; TOTAL USD;;;;;;206'].join('\n'),'utf8')});
+  await page.locator('#mappingDialog').waitFor({state:'visible'});assert.match(await page.locator('.mapping-group').textContent(),/Informations libres/);
+  assert.equal(await page.locator('[data-map="libre_cbm"]').inputValue(),'4');assert.equal(await page.locator('[data-map="libre_coloris"]').inputValue(),'5');
+  assert.match(await page.locator('#mappingTotal').textContent(),/206,00 USD.*16 pièce.*total du document : 206,00 USD.*égal/);
+  await page.locator('#mappingImport').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='2');
+  assert.equal(await page.locator('[data-field="libre_cbm"]').first().inputValue(),'0.125');assert.equal(await page.locator('[data-field="libre_coloris"]').nth(1).inputValue(),'Black');
+  assert.equal(await page.locator('#proformaTotal').inputValue(),'206');assert.match(await page.locator('#totalGap').textContent(),/Égal/);
+  await page.locator('[data-field="qty"]').first().fill('11');await page.locator('[data-field="qty"]').first().press('Tab');assert.match(await page.locator('#totalGap').textContent(),/Écart -10,50 USD/);
+  // Famille proposée d'après la désignation : BUREAU → MEUBUR, appliquée d'un clic.
+  await page.locator('[data-field="designation"]').first().fill('Bureau chêne');await page.locator('[data-field="designation"]').first().press('Tab');
+  await page.locator('[data-action="pick-family"]').first().waitFor();assert.match(await page.locator('.suggestions.families').first().textContent(),/MEUBUR.*MEUBLE BUREAU · 85 %/);
+  await page.locator('[data-action="pick-family"][data-value="MEUBUR"]').click();assert.equal(await page.locator('[data-field="famille"]').first().inputValue(),'MEUBUR');assert.equal(await page.locator('.suggestions.families').count(),0);
+  await page.locator('#showLibres').uncheck();assert.equal(await page.locator('[data-field="libre_cbm"]').first().isVisible(),false);await page.locator('#showLibres').check();
   assert.deepEqual(errors,[]);console.log('PASS : PDF réel, Excel, CSV, validations, brouillons isolés HOUSE/HOUSE_TEST, rechargement, mobile et refus d’accès.');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}
