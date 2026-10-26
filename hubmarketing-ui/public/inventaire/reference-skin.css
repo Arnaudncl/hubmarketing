@@ -44,6 +44,12 @@ h3 {font-weight:700;}
 .stock-filters {display:flex;gap:8px;overflow:auto;padding:0 0 4px;scrollbar-width:none;}
 .stock-filters button {flex:none;padding:6px 12px;border:0;border-radius:8px;background:#f1f5f9;font-size:11px;font-weight:600;color:#64748b;}
 .stock-filters button.on {background:#0f172a;color:white;}
+/* Défilement à la souris : curseur « main », fondu sur le bord qui cache encore des catégories. */
+.stock-filters {cursor:grab;user-select:none;-webkit-mask-image:none;mask-image:none;}
+.stock-filters.dragging {cursor:grabbing;}
+.stock-filters.more-right {-webkit-mask-image:linear-gradient(to right,#000 85%,transparent);mask-image:linear-gradient(to right,#000 85%,transparent);}
+.stock-filters.more-left {-webkit-mask-image:linear-gradient(to left,#000 85%,transparent);mask-image:linear-gradient(to left,#000 85%,transparent);}
+.stock-filters.more-left.more-right {-webkit-mask-image:linear-gradient(to right,transparent,#000 12%,#000 88%,transparent);mask-image:linear-gradient(to right,transparent,#000 12%,#000 88%,transparent);}
 .stock-tools {display:flex;align-items:center;justify-content:space-between;gap:8px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:12px;padding:12px;font-size:11px;color:#64748b;}
 .stock-tools select {max-width:160px;background:white;border:1px solid #e2e8f0;border-radius:8px;padding:5px;font-weight:600;color:#1e293b;}
 .stock-actions {display:flex;gap:8px;margin-top:12px;align-items:center;}

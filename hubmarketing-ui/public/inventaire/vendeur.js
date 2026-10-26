@@ -516,6 +516,39 @@ view.addEventListener('change', (e) => {
     renderLabels();
   }
 });
+// Barres de filtres horizontales (catégories…) : au doigt elles défilent seules ; à la souris,
+// la molette et le glisser-déposer les font défiler (la barre de défilement est masquée, comme la maquette).
+function updateScrollHints(bar) {
+  bar.classList.toggle('more-left', bar.scrollLeft > 4);
+  bar.classList.toggle('more-right', bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 4);
+}
+view.addEventListener('wheel', (e) => {
+  const bar = e.target.closest('.stock-filters');
+  if (!bar || bar.scrollWidth <= bar.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  e.preventDefault();
+  bar.scrollLeft += e.deltaY;
+}, { passive: false });
+let dragBar = null;
+let dragFrom = 0;
+let dragStart = 0;
+let dragMoved = false;
+view.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'mouse') return;
+  const bar = e.target.closest('.stock-filters');
+  if (!bar || bar.scrollWidth <= bar.clientWidth) return;
+  dragBar = bar; dragFrom = e.clientX; dragStart = bar.scrollLeft; dragMoved = false;
+});
+window.addEventListener('pointermove', (e) => {
+  if (!dragBar) return;
+  if (Math.abs(e.clientX - dragFrom) > 5) dragMoved = true;
+  if (dragMoved) { dragBar.scrollLeft = dragStart - (e.clientX - dragFrom); dragBar.classList.add('dragging'); }
+});
+window.addEventListener('pointerup', () => { if (dragBar) dragBar.classList.remove('dragging'); dragBar = null; });
+// Un glisser ne doit pas sélectionner la catégorie sous le curseur.
+view.addEventListener('click', (e) => { if (dragMoved && e.target.closest('.stock-filters')) { e.stopPropagation(); e.preventDefault(); dragMoved = false; } }, true);
+view.addEventListener('scroll', (e) => { if (e.target.classList?.contains('stock-filters')) updateScrollHints(e.target); }, true);
+new MutationObserver(() => view.querySelectorAll('.stock-filters').forEach(updateScrollHints)).observe(view, { childList: true, subtree: true });
+
 // Loupe flottante : barre de recherche ouverte au toucher, résultats affichés dans l'onglet Stock.
 const quick = $('#quickSearch');
 const quickInput = $('#quickSearchInput');
