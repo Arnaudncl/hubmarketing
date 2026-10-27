@@ -25,6 +25,11 @@ internal static class Program
             foreach (var line in input.Lines) { line.SupplierRef = Clean(line.SupplierRef).ToUpperInvariant(); line.FamilyCode = Clean(line.FamilyCode).ToUpperInvariant(); }
             if (!Databases.Contains(input.Database)) throw new InvalidOperationException("Base non autorisée.");
             if (input.Operation == "receipt") output = ReadReceipt(input);
+            else if (input.Operation == "receipt-order")
+            {
+                var file = OrderReceiptPath(input);
+                output = File.Exists(file) ? JsonSerializer.Deserialize<OrderReceipt>(File.ReadAllText(file), Json)! : new { ok = false, database = input.Database, requestId = input.RequestId, notFound = true, error = "Aucun reçu Sage trouvé pour ce bon de commande." };
+            }
             else
             {
                 using var gate = new Mutex(false, "Global\\HouseArticleCreation_" + input.Database);
@@ -91,6 +96,8 @@ internal static class Program
                 "execute" => Execute(app, input),
                 "verify" => Verify(app, input),
                 "rollback-test" => RollbackTest(app, input),
+                "order" => Order(app, input),
+                "order-remove-test" => OrderRemoveTest(app, input),
                 _ => throw new InvalidOperationException("Opération non autorisée.")
             };
         }
@@ -147,6 +154,7 @@ internal static class Program
             if (Clean(line.Designation).Length == 0 || line.Quantity <= 0 || line.PriceDev < 0) throw new InvalidOperationException("Désignation, quantité positive et prix positif ou nul obligatoires.");
             if (Clean(line.FamilyCode).Length == 0 || !app.FactoryFamille.ExistCode(FamilleType.FamilleTypeDetail, line.FamilyCode)) throw new InvalidOperationException("Famille Sage introuvable : " + line.FamilyCode);
             if (Clean(line.Barcode).Length > 0 && !codes.Add(Clean(line.Barcode))) throw new InvalidOperationException("Code-barres en double dans la demande.");
+            if (line.Catalogue.Count > 0) _ = ResolveCatalogue(app, line.Catalogue);
             foreach (var (name, value) in line.InfosLibres)
             {
                 if (!Libres.TryGetValue(name, out var max)) throw new InvalidOperationException("Information libre non autorisée : " + name.Trim());
@@ -244,10 +252,24 @@ internal static class Program
                 art.AR_Design = line.Designation;
                 art.AR_SuiviStock = SuiviStockType.SuiviStockTypeCmup;
                 if (Clean(line.Barcode).Length > 0) art.AR_CodeBarre = line.Barcode;
-                stage = "article.InfoLibre";
-                foreach (var (name, value) in line.InfosLibres) art.InfoLibre[name] = LibreValue(name, value);
+                // Fiche en « PV TTC » comme le catalogue existant (AR_PrixTTC) ; aucun prix de vente saisi. Catalogue déduit de la famille.
+                stage = "article.PrixTTC";
+                art.AR_PrixTTC = true;
+                stage = "article.Catalogue";
+                if (line.Catalogue.Count > 0) art.Catalogue = ResolveCatalogue(app, line.Catalogue);
                 stage = "article.Write";
                 art.Write();
+                // Informations libres : renseignées sur la fiche enregistrée, puis seconde écriture (Sage refuse « Marqueur illégal » avant).
+                if (line.InfosLibres.Count > 0)
+                {
+                    foreach (var (name, value) in line.InfosLibres)
+                    {
+                        stage = "article.InfoLibre " + name.Trim();
+                        art.InfoLibre[name] = LibreValue(name, value);
+                    }
+                    stage = "article.InfoLibre.Write";
+                    art.Write();
+                }
                 receipt.Lines.Add(new Created { Id = line.Id, ArticleRef = line.ArticleRef, SupplierRef = line.SupplierRef, Designation = line.Designation, FamilyCode = line.FamilyCode, Barcode = Clean(line.Barcode), PriceDev = line.PriceDev, ArticleCreated = true });
                 Save(file, receipt);
                 art = (IBOArticle3)app.FactoryArticle.ReadReference(line.ArticleRef);
@@ -275,7 +297,9 @@ internal static class Program
         var art = (IBOArticle3)app.FactoryArticle.ReadReference(line.ArticleRef);
         var tarif = Tariffs(supplier).GetValueOrDefault(Clean(line.SupplierRef));
         var same = tarif is not null && Clean(tarif.Article.AR_Ref) == Clean(line.ArticleRef) && Clean(tarif.Devise?.D_CodeISO).ToUpperInvariant() == "USD" && Math.Abs((decimal)tarif.PrixDevise - line.PriceDev) < 0.0001m && Clean(art.AR_Design) == Clean(line.Designation) && Clean(art.Famille.FA_CodeFamille) == Clean(line.FamilyCode) && (Clean(line.Barcode).Length == 0 || Clean(art.AR_CodeBarre) == Clean(line.Barcode))
-            && line.InfosLibres.All(kv => SameLibre(kv.Key, kv.Value, art.InfoLibre[kv.Key]));
+            && line.InfosLibres.All(kv => SameLibre(kv.Key, kv.Value, art.InfoLibre[kv.Key]))
+            && art.AR_PrixTTC
+            && (line.Catalogue.Count == 0 || CataloguePath(art.Catalogue).SequenceEqual(line.Catalogue.Select(Clean), StringComparer.OrdinalIgnoreCase));
         return new Created { Id = line.Id, ArticleRef = Clean(art.AR_Ref), SupplierRef = line.SupplierRef, Designation = Clean(art.AR_Design), FamilyCode = Clean(art.Famille.FA_CodeFamille), Barcode = Clean(art.AR_CodeBarre), PriceDev = tarif is null ? 0 : (decimal)tarif.PrixDevise, ArticleCreated = true, TariffCreated = tarif is not null, Verified = same };
     }
     private static object Verify(IBSCIALApplication3 app, Input input) => new { ok = true, database = input.Database, lines = input.Lines.Select(l => ReadLine(app, Supplier(app, input), l)).ToArray() };
@@ -296,15 +320,137 @@ internal static class Program
         receipt.State = "test-removed"; Save(file, receipt);
         return new { ok = true, database = input.Database, removed = receipt.Lines.Count, absent = receipt.Lines.All(l => !app.FactoryArticle.ExistReference(l.ArticleRef)) };
     }
+    // Catalogue désigné par ses intitulés, du niveau 1 au plus fin (MEUBLE > BUREAU) : lève l'ambiguïté des intitulés répétés.
+    private static IBPProduit2 ResolveCatalogue(IBSCIALApplication3 app, List<string> path)
+    {
+        if (path.Count is < 1 or > 4) throw new InvalidOperationException("Catalogue : 1 à 4 niveaux.");
+        IBPProduitFactory2 factory = app.FactoryProduit;
+        IBPProduit2? node = null;
+        for (var level = 0; level < path.Count; level++)
+        {
+            var name = Clean(path[level]);
+            node = factory.List.Cast<IBPProduit2>().FirstOrDefault(p => string.Equals(Clean(p.CP_Intitule), name, StringComparison.OrdinalIgnoreCase) && CataloguePath(p).Count == level + 1)
+                ?? throw new InvalidOperationException("Catalogue Sage introuvable : " + string.Join(" > ", path));
+            factory = node.FactorySousCatalogue;
+        }
+        return node!;
+    }
+    private static List<string> CataloguePath(IBPProduit2? node)
+    {
+        var path = new List<string>();
+        for (var guard = 0; node is not null && guard < 6; guard++)
+        {
+            path.Insert(0, Clean(node.CP_Intitule));
+            try { node = node.CatalogueParent; } catch (COMException) { node = null; }
+        }
+        return path;
+    }
+    // Bon de commande d'achat (DO_Type 12) par le processus Objets Métiers : mêmes contrôles et numérotation que Sage.
+    private static string OrderReceiptPath(Input input)
+    {
+        if (!Guid.TryParse(input.RequestId, out var id)) throw new InvalidOperationException("Identifiant de demande invalide.");
+        Directory.CreateDirectory(ReceiptRoot);
+        return Path.Combine(ReceiptRoot, "order-" + input.Database + "-" + id.ToString("N") + ".json");
+    }
+    private static object Order(IBSCIALApplication3 app, Input input)
+    {
+        var order = input.Order ?? throw new InvalidOperationException("Bon de commande vide.");
+        var file = OrderReceiptPath(input);
+        var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(input, Json)));
+        if (File.Exists(file))
+        {
+            var previous = JsonSerializer.Deserialize<OrderReceipt>(File.ReadAllText(file), Json)!;
+            if (previous.Hash != hash) throw new InvalidOperationException("Cette demande a déjà été utilisée avec un contenu différent.");
+            return previous;
+        }
+        if (order.Lines.Count is < 1 or > 500) throw new InvalidOperationException("Entre 1 et 500 lignes de commande.");
+        if (Clean(order.Reference).Length > 17) throw new InvalidOperationException("Référence du bon : 17 caractères maximum.");
+        var supplier = Supplier(app, input);
+        var devise = Currency(app, input);
+        if (!app.FactoryDepot.ExistIntitule(order.DepotIntitule)) throw new InvalidOperationException("Dépôt Sage introuvable : " + order.DepotIntitule);
+        var depot = app.FactoryDepot.ReadIntitule(order.DepotIntitule);
+        if (!app.CptaApplication.FactoryCollaborateur.ExistNomPrenom(order.CollaborateurNom, order.CollaborateurPrenom)) throw new InvalidOperationException("Acheteur Sage introuvable.");
+        var buyer = app.CptaApplication.FactoryCollaborateur.ReadNomPrenom(order.CollaborateurNom, order.CollaborateurPrenom);
+        foreach (var line in order.Lines)
+        {
+            if (!app.FactoryArticle.ExistReference(line.ArticleRef)) throw new InvalidOperationException("Article Sage introuvable : " + line.ArticleRef);
+            if (line.Quantity <= 0 || line.PriceDev < 0) throw new InvalidOperationException("Quantité positive et prix positif ou nul obligatoires : " + line.ArticleRef);
+        }
+        var receipt = new OrderReceipt { Database = input.Database, RequestId = input.RequestId, Hash = hash, State = "processing", Uncertain = true, SupplierCtNum = input.SupplierCtNum };
+        Save(file, receipt);
+        var stage = "initialisation";
+        try
+        {
+            stage = "document"; var process = app.CreateProcess_Document(DocumentType.DocumentTypeAchatCommandeConf);
+            var doc = (IBODocumentAchat3)process.Document;
+            stage = "fournisseur"; doc.SetDefaultFournisseur(supplier);
+            stage = "devise"; doc.Devise = devise;
+            stage = "depot"; doc.DepotStockage = depot;
+            stage = "acheteur"; doc.Collaborateur = buyer;
+            if (Clean(order.Reference).Length > 0) { stage = "reference"; doc.DO_Ref = Clean(order.Reference); }
+            foreach (var line in order.Lines)
+            {
+                stage = "ligne " + line.ArticleRef;
+                var item = (IBODocumentAchatLigne3)process.AddArticle(app.FactoryArticle.ReadReference(line.ArticleRef), (double)line.Quantity);
+                item.DL_PUDevise = (double)line.PriceDev;
+            }
+            stage = "controle";
+            if (!process.CanProcess)
+            {
+                var errors = new List<string>();
+                for (var i = 1; i <= process.Errors.Count; i++) errors.Add(process.Errors[i].Text);
+                throw new InvalidOperationException(string.Join(" ; ", errors.DefaultIfEmpty("Sage refuse le bon de commande.")));
+            }
+            stage = "enregistrement"; process.Process();
+            var result = (IBODocumentAchat3)process.DocumentResult;
+            receipt.Piece = Clean(result.DO_Piece);
+            receipt.Lines = result.FactoryDocumentLigne.List.Cast<IBODocumentAchatLigne3>().Count();
+            receipt.State = "completed"; receipt.Ok = true; receipt.Uncertain = false;
+            receipt.Message = "Bon de commande " + receipt.Piece + " créé dans Sage (" + receipt.Lines + " ligne(s)).";
+        }
+        catch (Exception e) { receipt.State = "uncertain"; receipt.Error = stage + " : " + e.Message; receipt.Uncertain = true; }
+        Save(file, receipt);
+        return receipt;
+    }
+    private static object OrderRemoveTest(IBSCIALApplication3 app, Input input)
+    {
+        if (input.Database != "HOUSE_TEST") throw new InvalidOperationException("Nettoyage réservé à HOUSE_TEST.");
+        var receipt = JsonSerializer.Deserialize<OrderReceipt>(File.ReadAllText(OrderReceiptPath(input)), Json)!;
+        if (receipt.Piece.Length == 0) return new { ok = true, database = input.Database, removed = false, absent = true };
+        if (app.FactoryDocumentAchat.ExistPiece(DocumentType.DocumentTypeAchatCommandeConf, receipt.Piece))
+            ((IBODocumentAchat3)app.FactoryDocumentAchat.ReadPiece(DocumentType.DocumentTypeAchatCommandeConf, receipt.Piece)).Remove();
+        receipt.State = "test-removed"; Save(OrderReceiptPath(input), receipt);
+        return new { ok = true, database = input.Database, piece = receipt.Piece, removed = true, absent = !app.FactoryDocumentAchat.ExistPiece(DocumentType.DocumentTypeAchatCommandeConf, receipt.Piece) };
+    }
+    private static void Save(string file, OrderReceipt receipt)
+    {
+        var temp = file + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(receipt, Json));
+        File.Move(temp, file, true);
+    }
+    private sealed class OrderInput
+    {
+        public string DepotIntitule { get; set; } = ""; public string CollaborateurNom { get; set; } = ""; public string CollaborateurPrenom { get; set; } = "";
+        public string Reference { get; set; } = ""; public List<OrderLine> Lines { get; set; } = [];
+    }
+    private sealed class OrderLine { public string ArticleRef { get; set; } = ""; public decimal Quantity { get; set; } public decimal PriceDev { get; set; } }
+    private sealed class OrderReceipt
+    {
+        public bool Ok { get; set; } public string Database { get; set; } = ""; public string RequestId { get; set; } = ""; public string Hash { get; set; } = "";
+        public string State { get; set; } = ""; public bool Uncertain { get; set; } public string? Error { get; set; } public string? Message { get; set; }
+        public string SupplierCtNum { get; set; } = ""; public string Piece { get; set; } = ""; public int Lines { get; set; }
+    }
     private sealed class Input
     {
         public string Operation { get; set; } = ""; public string Database { get; set; } = ""; public string RequestId { get; set; } = "";
         public string SupplierCtNum { get; set; } = ""; public string DeviseCode { get; set; } = ""; public List<Line> Lines { get; set; } = [];
+        public OrderInput? Order { get; set; }
     }
     private sealed class Line
     {
         public string Id { get; set; } = ""; public string SupplierRef { get; set; } = ""; public string Designation { get; set; } = ""; public string FamilyCode { get; set; } = "";
         public Dictionary<string, string> InfosLibres { get; set; } = [];
+        public List<string> Catalogue { get; set; } = [];
         public string? Barcode { get; set; } public decimal PriceDev { get; set; } public decimal Quantity { get; set; } public string ArticleRef { get; set; } = "";
     }
     private sealed class Created

@@ -9,13 +9,19 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const XLSX=require('xlsx');
 const {jsPDF}=require('jspdf');
 const publicRoot=path.resolve('public');
-let nativeCreateCount=0,lastNativeResult;
+let nativeCreateCount=0,lastNativeResult,orderCount=0,lastOrderBody,lastOrderResult;
 const nativePreviews=new Map();
 const server=http.createServer(async(req,res)=>{try{
   const url=new URL(req.url,'http://localhost');
   if(url.pathname.startsWith('/api/articles/')&&!url.pathname.endsWith('/me')){
     const read=async()=>{let text='';for await(const chunk of req)text+=chunk;return JSON.parse(text||'{}');};let result;
-    if(url.pathname.endsWith('/bootstrap'))result={ok:true,database:url.searchParams.get('database'),nextArRef:'100001',fournisseurs:[{code:'F001',label:'Fournisseur test'}],familles:[{code:'ARTUST',label:'Famille test'}],devises:[{code:'USD',label:'Dollar US'}]};
+    // Bon de commande et catalogue simulés (avant /prepare et /execute des articles).
+    if(url.pathname.endsWith('/order-options'))result={ok:true,database:url.searchParams.get('database'),depots:[{no:2,label:'NORMANDIE'}],buyers:[{no:1,nom:'Mimsy',prenom:'DALY'}],defaultDepot:2,defaultBuyer:1,catalogues:[{catalogue1:'ART DE TABLE',catalogue2:'USTENSILES'},{catalogue1:'MEUBLE',catalogue2:'BUREAU'}]};
+    else if(url.pathname.endsWith('/family-catalogues')){const body=await read();result={ok:true,database:body.database,catalogues:Object.fromEntries(body.families.filter(f=>f==='ARTUST'||f==='MEUBUR').map(f=>[f,f==='ARTUST'?{path:['ART DE TABLE','USTENSILES'],share:99}:{path:['MEUBLE','BUREAU'],share:100}]))};}
+    else if(url.pathname.endsWith('/order/prepare')){const body=await read();lastOrderBody=body;result={ok:true,orderId:'11111111-1111-4111-8111-111111111111',database:body.database,supplierCtNum:body.supplierCtNum,reference:body.reference,depot:{no:2,label:'NORMANDIE'},buyer:{no:1,nom:'Mimsy',prenom:'DALY'},lines:body.lines,total:body.lines.reduce((t,l)=>t+l.qty*l.price,0)};}
+    else if(url.pathname.endsWith('/order/execute')){const body=await read();orderCount++;result=lastOrderResult={ok:true,state:'completed',database:lastOrderBody.database,orderId:body.orderId,piece:'FIBC000410',lines:lastOrderBody.lines.length,verified:true};}
+    else if(url.pathname.includes('/order/'))result=lastOrderResult;
+    else if(url.pathname.endsWith('/bootstrap'))result={ok:true,database:url.searchParams.get('database'),nextArRef:'100001',fournisseurs:[{code:'F001',label:'Fournisseur test'}],familles:[{code:'ARTUST',label:'Famille test'}],devises:[{code:'USD',label:'Dollar US'}]};
     else if(url.pathname.endsWith('/prepare')){const body=await read();result={ok:true,previewId:'preview-'+body.database,database:body.database,supplierCtNum:body.supplierCtNum,deviseCode:'USD',lines:body.rows.map((r,i)=>({id:r.id,articleRef:String(100001+i),supplierRef:r.ref,designation:r.designation,familyCode:r.famille,priceDev:r.price,isNew:true,conflict:''}))};nativePreviews.set(result.previewId,result);}
     else if(url.pathname.endsWith('/execute')){const body=await read(),preview=nativePreviews.get(body.previewId);nativeCreateCount++;result=lastNativeResult={ok:true,state:'completed',database:preview.database,requestId:body.previewId,lines:preview.lines.map(r=>({...r,verified:true}))};}
     else if(url.pathname.includes('/requests/'))result=lastNativeResult;
@@ -41,32 +47,45 @@ try{
   const page=await browser.newPage({viewport:{width:1440,height:1000},acceptDownloads:true});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
   const base='http://127.0.0.1:'+server.address().port;
+  // Navigation par étapes : un élément masqué est atteint en ouvrant la première étape qui l'affiche.
+  const go=n=>page.locator(`#steps [data-step="${n}"]`).click();
+  const show=async sel=>{const n=await page.evaluate(s=>{const sec=document.querySelector(s)?.closest('[data-steps]');return sec&&sec.hidden?Number(sec.dataset.steps.split(' ')[0]):0;},sel);if(n)await go(n);return page.locator(sel);};
+  const click=async sel=>(await show(sel)).click();
   await page.goto(base+'/articles/');await page.locator('#workspace').waitFor({state:'visible'});
   assert.equal(await page.locator('#database').inputValue(),'HOUSE_TEST');
   await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);
   const demoCount=Number(await page.locator('#count').textContent());
   await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').fill('ARTUST');await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').press('Tab');
-  await page.locator('#bodyRows tr').first().locator('[data-select]').check();await page.locator('#validateSelection').click();assert.equal(await page.locator('#validated').textContent(),'1');
-  const csvWait=page.waitForEvent('download');await page.locator('#csv').click();const csv=await csvWait;
+  await page.locator('#bodyRows tr').first().locator('[data-select]').check();await click('#validateSelection');assert.equal(await page.locator('#validated').textContent(),'1');
+  const csvWait=page.waitForEvent('download');await click('#csv');const csv=await csvWait;
   assert.match(csv.suggestedFilename(),/HOUSE_TEST/);const csvText=await fs.readFile(await csv.path(),'utf8');assert.equal(csvText.split('\r\n').length,2);assert.match(csvText,/"Base cible"/);assert.match(csvText,/HOUSE_TEST/);
-  const xlsxWait=page.waitForEvent('download');await page.locator('#xlsx').click();const xlsx=await xlsxWait;const book=XLSX.read(await fs.readFile(await xlsx.path()),{type:'buffer'});assert.equal(book.SheetNames.length,2);assert.equal(XLSX.utils.sheet_to_json(book.Sheets['Articles validés'])[0]['Base cible'],'HOUSE_TEST');
+  const xlsxWait=page.waitForEvent('download');await click('#xlsx');const xlsx=await xlsxWait;const book=XLSX.read(await fs.readFile(await xlsx.path()),{type:'buffer'});assert.equal(book.SheetNames.length,2);assert.equal(XLSX.utils.sheet_to_json(book.Sheets['Articles validés'])[0]['Base cible'],'HOUSE_TEST');
   await page.locator('#bodyRows tr').first().locator('[data-field="designation"]').fill('Armoire modifiée');await page.locator('#bodyRows tr').first().locator('[data-field="designation"]').press('Tab');assert.equal(await page.locator('#validated').textContent(),'0');
-  await page.locator('#database').selectOption('HOUSE');assert.equal(await page.locator('#count').textContent(),'0');await page.locator('#newArticle').click();assert.equal(await page.locator('#count').textContent(),'1');
+  await (await show('#database')).selectOption('HOUSE');assert.equal(await page.locator('#count').textContent(),'0');await page.locator('#newArticle').click();assert.equal(await page.locator('#count').textContent(),'1');
   await page.reload();await page.locator('#workspace').waitFor({state:'visible'});assert.equal(await page.locator('#database').inputValue(),'HOUSE_TEST');assert.equal(Number(await page.locator('#count').textContent()),demoCount);assert.equal(await page.locator('#bodyRows tr').first().locator('[data-field="designation"]').inputValue(),'Armoire modifiée');
-  await page.locator('#database').selectOption('HOUSE');assert.equal(await page.locator('#count').textContent(),'1');await page.locator('#database').selectOption('HOUSE_TEST');
-  await page.locator('#clear').click();const pdf=new jsPDF();pdf.text('CWG3024144L Storage Cabinet 29.1 x 23.5 x 144 cm $11.66',10,20);await page.locator('#pdf').setInputFiles({name:'fournisseur-test.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf.output('arraybuffer'))});await page.locator('#mappingDialog').waitFor({state:'visible'});await page.locator('#mappingAuto').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='1');
+  await (await show('#database')).selectOption('HOUSE');assert.equal(await page.locator('#count').textContent(),'1');await (await show('#database')).selectOption('HOUSE_TEST');
+  await click('#clear');const pdf=new jsPDF();pdf.text('CWG3024144L Storage Cabinet 29.1 x 23.5 x 144 cm $11.66',10,20);await page.locator('#pdf').setInputFiles({name:'fournisseur-test.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf.output('arraybuffer'))});await page.locator('#mappingDialog').waitFor({state:'visible'});await page.locator('#mappingAuto').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='1');
   assert.equal(await page.locator('[data-field="ref"]').inputValue(),'CWG3024144L');assert.equal(await page.locator('[data-field="qty"]').inputValue(),'');assert.equal(await page.locator('[data-field="price"]').inputValue(),'11.66');
-  await page.locator('#validateAll').click();assert.equal(await page.locator('#validated').textContent(),'0');
-  await page.locator('[data-field="qty"]').fill('2');await page.locator('[data-field="qty"]').press('Tab');await page.locator('[data-field="famille"]').fill('ARTUST');await page.locator('[data-field="famille"]').press('Tab');await page.locator('#validateAll').click();assert.equal(await page.locator('#validated').textContent(),'1');
-  await page.locator('#sageConnect').click();await page.locator('#sageSupplier').selectOption('F001');await page.locator('#sagePrepare').click();await page.locator('#sagePreview').waitFor({state:'visible'});assert.match(await page.locator('#sagePreviewTitle').textContent(),/HOUSE_TEST/);await page.locator('#sageConfirm').click();await page.waitForFunction(()=>document.getElementById('sageResult').textContent.includes('créé(s) et relu(s)'));assert.equal(nativeCreateCount,1);assert.equal(await page.locator('[data-field="houseRef"]').inputValue(),'100001');assert.equal(await page.locator('[data-field="designation"]').isDisabled(),true);
-  await page.reload();await page.locator('#workspace').waitFor({state:'visible'});await page.locator('#sageReceipt').click();await page.waitForFunction(()=>document.getElementById('sageResult').textContent.includes('créé(s) et relu(s)'));assert.equal(nativeCreateCount,1);
-  await page.locator('#database').selectOption('HOUSE');await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').fill('ARTUST');await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').press('Tab');await page.locator('#bodyRows tr').first().locator('[data-action="validate"]').click();await page.locator('#sageConnect').click();await page.locator('#sageSupplier').selectOption('F001');await page.locator('#sagePrepare').click();await page.locator('#sagePreview').waitFor({state:'visible'});assert.equal(await page.locator('#sageConfirm').isDisabled(),true);await page.locator('#sageConfirmDatabase').fill('HOUSE');assert.equal(await page.locator('#sageConfirm').isDisabled(),false);await page.locator('#sageCancel').click();assert.equal(nativeCreateCount,1);await page.locator('#database').selectOption('HOUSE_TEST');
+  await click('#validateAll');assert.equal(await page.locator('#validated').textContent(),'0');
+  await page.locator('[data-field="qty"]').fill('2');await page.locator('[data-field="qty"]').press('Tab');await page.locator('[data-field="famille"]').fill('ARTUST');await page.locator('[data-field="famille"]').press('Tab');await click('#validateAll');assert.equal(await page.locator('#validated').textContent(),'1');
+  await click('#sageConnect');await (await show('#sageSupplier')).selectOption('F001');await click('#sagePrepare');await page.locator('#sagePreview').waitFor({state:'visible'});assert.match(await page.locator('#sagePreviewTitle').textContent(),/HOUSE_TEST/);await page.locator('#sageConfirm').click();await page.waitForFunction(()=>document.getElementById('sageResult').textContent.includes('créé(s) et relu(s)'));assert.equal(nativeCreateCount,1);assert.equal(await page.locator('[data-field="houseRef"]').inputValue(),'100001');assert.equal(await page.locator('[data-field="designation"]').isDisabled(),true);
+  // Étapes et bon de commande : catalogue déduit de la famille, article créé commandé avec la quantité et le prix USD de la proforma.
+  assert.match(await page.locator('.catalogue-text').first().textContent(),/ART DE TABLE › USTENSILES/);assert.match(await page.locator('#steps [data-step="4"]').getAttribute('class'),/done/);
+  await go(5);assert.match(await page.locator('#steps [data-step="5"]').getAttribute('class'),/current/);assert.equal(await page.locator('#bodyRows').isVisible(),false);
+  await page.waitForFunction(()=>document.getElementById('orderRows').textContent.includes('100001'));assert.match(await page.locator('#orderRows').textContent(),/100001.*CWG3024144L.*Créé/);assert.equal(await page.locator('#orderTotal').textContent(),'23,32');
+  await page.locator('#orderReference').fill('PI-2026-01');await page.waitForFunction(()=>!document.getElementById('orderPrepare').disabled);
+  await page.locator('#orderPrepare').click();await page.locator('#orderPreview').waitFor({state:'visible'});assert.match(await page.locator('#orderPreviewInfo').textContent(),/NORMANDIE.*DALY.*1 ligne.*23,32 USD/);
+  await page.locator('#orderConfirm').click();await page.waitForFunction(()=>document.getElementById('orderResult').textContent.includes('FIBC000410'));
+  assert.equal(orderCount,1);assert.deepEqual(lastOrderBody.lines.map(l=>[l.articleRef,l.qty,l.price]),[['100001',2,11.66]]);assert.equal(lastOrderBody.depot,2);assert.equal(lastOrderBody.buyer,1);assert.equal(lastOrderBody.supplierCtNum,'F001');assert.equal(lastOrderBody.reference,'PI-2026-01');
+  assert.match(await page.locator('#steps [data-step="5"]').getAttribute('class'),/done/);assert.equal(await page.locator('#orderPrepare').isDisabled(),true);await go(2);
+  await page.reload();await page.locator('#workspace').waitFor({state:'visible'});await click('#sageReceipt');await page.waitForFunction(()=>document.getElementById('sageResult').textContent.includes('créé(s) et relu(s)'));assert.equal(nativeCreateCount,1);
+  await (await show('#database')).selectOption('HOUSE');await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').fill('ARTUST');await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').press('Tab');await page.locator('#bodyRows tr').first().locator('[data-action="validate"]').click();await click('#sageConnect');await (await show('#sageSupplier')).selectOption('F001');await click('#sagePrepare');await page.locator('#sagePreview').waitFor({state:'visible'});assert.equal(await page.locator('#sageConfirm').isDisabled(),true);await page.locator('#sageConfirmDatabase').fill('HOUSE');assert.equal(await page.locator('#sageConfirm').isDisabled(),false);await page.locator('#sageCancel').click();assert.equal(nativeCreateCount,1);await (await show('#database')).selectOption('HOUSE_TEST');
   // Mapping manuel CSV : en-tête reconnu, colonne désignation choisie à la main, numérotation +1 de la base.
-  await page.locator('#clear').click();await page.locator('#pdf').setInputFiles({name:'proforma.csv',mimeType:'text/csv',buffer:Buffer.from(['Ref;Libellé;Qté;Prix','ABC-12;Bureau chêne;3;10,5','ABC-13;Chaise;2;4',''].join('\n'),'utf8')});await page.locator('#mappingDialog').waitFor({state:'visible'});
+  await click('#clear');await page.locator('#pdf').setInputFiles({name:'proforma.csv',mimeType:'text/csv',buffer:Buffer.from(['Ref;Libellé;Qté;Prix','ABC-12;Bureau chêne;3;10,5','ABC-13;Chaise;2;4',''].join('\n'),'utf8')});await page.locator('#mappingDialog').waitFor({state:'visible'});
   assert.match(await page.locator('#mappingCount').textContent(),/2 article/);await page.locator('[data-map="designation"]').selectOption('1');await page.locator('#mappingImport').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='2');
   assert.equal(await page.locator('[data-field="ref"]').first().inputValue(),'ABC-12');assert.equal(await page.locator('[data-field="designation"]').first().inputValue(),'Bureau chêne');assert.equal(await page.locator('[data-field="price"]').first().inputValue(),'10.5');
   assert.deepEqual(await page.locator('[data-field="houseRef"]').evaluateAll(e=>e.map(i=>i.value)),['100001','100002']);
-  await page.locator('[data-field="houseRef"]').first().fill('200');await page.locator('[data-field="houseRef"]').first().press('Tab');await page.locator('#sageConnect').click();await page.waitForFunction(()=>document.querySelectorAll('[data-field="houseRef"]')[1]?.value==='100001');
+  await page.locator('[data-field="houseRef"]').first().fill('200');await page.locator('[data-field="houseRef"]').first().press('Tab');await click('#sageConnect');await page.waitForFunction(()=>document.querySelectorAll('[data-field="houseRef"]')[1]?.value==='100001');
   assert.deepEqual(await page.locator('[data-field="houseRef"]').evaluateAll(e=>e.map(i=>i.value)),['200','100001']);
   assert.ok(!(await page.content()).includes('HOUSE-0'));
   // Insertion à un endroit précis et déplacement (boutons et glisser-déposer) ; la numérotation suit l'ordre.
@@ -80,9 +99,9 @@ try{
   // Excel du brouillon sans validation, puis réimport : colonnes reconnues, contenu identique, lignes sans référence conservées.
   assert.equal(await page.locator('#validated').textContent(),'0');assert.equal(await page.locator('#xlsx').isDisabled(),true);
   await page.locator('[data-field="designation"]').nth(2).fill('Ligne insérée');await page.locator('[data-field="designation"]').nth(2).press('Tab');
-  const draftWait=page.waitForEvent('download');await page.locator('#xlsxDraft').click();const draftFile=await draftWait;assert.match(draftFile.suggestedFilename(),/HOUSE_TEST_brouillon\.xlsx$/);
+  const draftWait=page.waitForEvent('download');await click('#xlsxDraft');const draftFile=await draftWait;assert.match(draftFile.suggestedFilename(),/HOUSE_TEST_brouillon\.xlsx$/);
   const draftPath=await draftFile.path(),draftBook=XLSX.read(await fs.readFile(draftPath));assert.equal(XLSX.utils.sheet_to_json(draftBook.Sheets['Brouillon']).length,3);
-  await page.locator('#clear').click();assert.equal(await page.locator('#count').textContent(),'0');
+  await click('#clear');assert.equal(await page.locator('#count').textContent(),'0');
   await page.locator('#pdf').setInputFiles({name:'brouillon.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:await fs.readFile(draftPath)});await page.locator('#mappingDialog').waitFor({state:'visible'});
   assert.match(await page.locator('#mappingInfo').textContent(),/Brouillon Excel du module reconnu/);assert.match(await page.locator('#mappingCount').textContent(),/3 article/);await page.locator('#mappingImport').click();
   assert.deepEqual(await refs(),['ABC-13','ABC-12','']);assert.deepEqual(await page.locator('[data-field="designation"]').evaluateAll(e=>e.map(i=>i.value)),['Chaise','Bureau chêne','Ligne insérée']);assert.equal(await page.locator('[data-field="price"]').first().inputValue(),'4');
@@ -92,7 +111,7 @@ try{
   await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:'tmp/articles-check/mobile.png',fullPage:true});
   const denied=await browser.newPage();await denied.route('**/api/articles/me',r=>r.fulfill({status:403,contentType:'application/json',body:JSON.stringify({error:'Accès refusé'})}));await denied.goto(base+'/articles/');await denied.getByText('Accès refusé').waitFor();assert.equal(await denied.locator('#workspace').isVisible(),false);
   // Référence fournisseur déjà dans Sage : informations reprises, champs verrouillés, non envoyée à la création ; propositions de désignations.
-  await page.locator('#clear').click();await page.locator('#newArticle').click();await page.locator('#newArticle').click();
+  await click('#clear');await page.locator('#newArticle').click();await page.locator('#newArticle').click();
   await page.locator('[data-field="ref"]').first().fill('KD3330');await page.locator('[data-field="ref"]').first().press('Tab');
   await page.waitForFunction(()=>document.querySelector('[data-field="houseRef"]').value==='953051');
   assert.equal(await page.locator('[data-field="designation"]').first().inputValue(),'PLANCHE A DECOUPER M8');assert.equal(await page.locator('[data-field="famille"]').first().inputValue(),'ARTUST');assert.equal(await page.locator('[data-field="designation"]').first().isDisabled(),true);
@@ -102,7 +121,7 @@ try{
   assert.equal(await page.locator('#bodyRows tr').first().locator('[data-action="suggest"]').count(),0);
   await page.locator('.suggestions button',{hasText:'ETAGERE METAL 5 NIVEAUX'}).click();assert.equal(await page.locator('[data-field="designation"]').nth(1).inputValue(),'ETAGERE METAL 5 NIVEAUX');assert.equal(await page.locator('.suggestions').count(),0);
   // Informations libres dans le mapping et rapprochement avec le total de la proforma.
-  await page.locator('#clear').click();
+  await click('#clear');
   await page.locator('#pdf').setInputFiles({name:'proforma-libres.csv',mimeType:'text/csv',buffer:Buffer.from(['Item No.;Description;PCS/CTN;CTNS;CBM;Colour;Qty;Unit Price','ZX-10;Desk;6;2;0,125;White;12;10.5','ZX-11;Side Table;4;1;0,08;Black;4;20','; TOTAL USD;;;;;;206'].join('\n'),'utf8')});
   await page.locator('#mappingDialog').waitFor({state:'visible'});assert.match(await page.locator('.mapping-group').textContent(),/Informations libres/);
   assert.equal(await page.locator('[data-map="libre_cbm"]').inputValue(),'4');assert.equal(await page.locator('[data-map="libre_coloris"]').inputValue(),'5');

@@ -192,3 +192,32 @@ test('propositions : « Import manuel » n’est pas une description',()=>{
   assert.deepEqual(localSuggestions({original:'Article à identifier',designation:'',dimensions:'',matiere:''}),[]);
   assert.deepEqual(localSuggestions({original:'Import manuel',designation:'Bureau',dimensions:'',matiere:''}),['BUREAU']);
 });
+import {mergePrepared} from './router.js';
+test('préparation : les informations libres et le catalogue ne sont plus perdus entre prévisualisation et création',async t=>{
+  const merged=mergePrepared([{id:'a',infosLibres:{'NB COLIS ':'2'},catalogue:['MEUBLE','BUREAU'],articleRef:'1'}],[{id:'a',articleRef:'953060',isNew:true,conflict:''}]);
+  assert.deepEqual(merged[0].infosLibres,{'NB COLIS ':'2'});assert.deepEqual(merged[0].catalogue,['MEUBLE','BUREAU']);assert.equal(merged[0].articleRef,'953060');
+  const {call,payload,state}=await apiFixture(t);
+  const prepared=await call('/prepare',{...payload,rows:[{...payload.rows[0],libre_coloris:'Blanc',catalogue:['MEUBLE','BUREAU']}]});
+  await call('/execute',{previewId:prepared.body.previewId,confirmDatabase:'HOUSE_TEST'});
+  const sent=state.calls.find(c=>c.operation==='execute').lines[0];assert.deepEqual(sent.infosLibres,{'Coloris':'Blanc'});assert.deepEqual(sent.catalogue,['MEUBLE','BUREAU']);
+});
+test('bon de commande : contrôles, confirmation de la base, consultation sans envoi et envoi unique',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'house-order-'));const calls=[];
+  const nativeClient=async input=>{calls.push(input);if(input.operation==='order'){await new Promise(r=>setTimeout(r,30));return {ok:true,state:'completed',database:input.database,requestId:input.requestId,piece:'FIBC000410',lines:input.order.lines.length};}return {ok:false,notFound:true,database:input.database};};
+  const sage={orderOptions:async()=>({depots:[{no:2,label:'NORMANDIE'}],buyers:[{no:1,nom:'Mimsy',prenom:'DALY'}],defaultDepot:2,defaultBuyer:1,catalogues:[]}),orderCheck:async(db,piece)=>({doType:12,supplierCtNum:'40TOE',lines:1,quantity:12,depot:2,buyer:1,reference:'PI-1'}),familyCatalogues:async()=>[{familyCode:'MEUBUR',catalogue1:'MEUBLE',catalogue2:'BUREAU',n:33,total:33}]};
+  const app=express();app.use(express.json());app.use(createArticlePreparationRouter({identify:()=>({who:{username:'a',permissions:new Set(['admin'])}}),dataDir:dir,nativeClient,sage}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+  t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});});
+  const call=async(route,body)=>{const res=await fetch('http://127.0.0.1:'+server.address().port+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:res.status,body:await res.json()};};
+  assert.deepEqual((await call('/family-catalogues',{database:'HOUSE',families:['meubur']})).body.catalogues.MEUBUR,{path:['MEUBLE','BUREAU'],share:100});
+  const order={database:'HOUSE_TEST',supplierCtNum:'40toe',depot:2,buyer:1,reference:'PI-1',lines:[{articleRef:'953051',qty:12,price:3.75}]};
+  assert.equal((await call('/order/prepare',{...order,buyer:9})).status,400);assert.equal((await call('/order/prepare',{...order,lines:[{articleRef:'953051',qty:0,price:1}]})).status,400);
+  assert.equal((await call('/order/prepare',{...order,lines:[order.lines[0],order.lines[0]]})).status,400);assert.equal((await call('/order/prepare',{...order,reference:'X'.repeat(18)})).status,400);
+  const prepared=await call('/order/prepare',order);assert.equal(prepared.body.supplierCtNum,'40TOE');assert.equal(prepared.body.total,45);
+  const id=prepared.body.orderId;
+  assert.equal((await call('/order/'+id)).body.state,'prepared');assert.equal(calls.length,0,'consultation sans envoi');
+  assert.equal((await call('/order/execute',{orderId:id,confirmDatabase:'HOUSE'})).status,400);assert.equal(calls.length,0);
+  const results=await Promise.all([call('/order/execute',{orderId:id,confirmDatabase:'HOUSE_TEST'}),call('/order/execute',{orderId:id,confirmDatabase:'HOUSE_TEST'})]);
+  assert.ok(results.every(r=>r.body.piece==='FIBC000410'&&r.body.verified));assert.equal(calls.filter(c=>c.operation==='order').length,1);
+  const sent=calls.find(c=>c.operation==='order');assert.deepEqual(sent.order,{depotIntitule:'NORMANDIE',collaborateurNom:'Mimsy',collaborateurPrenom:'DALY',reference:'PI-1',lines:[{articleRef:'953051',quantity:12,priceDev:3.75}]});assert.equal(sent.deviseCode,'USD');
+  assert.equal((await call('/order/'+id)).body.piece,'FIBC000410');assert.equal(calls.filter(c=>c.operation==='order').length,1);
+});

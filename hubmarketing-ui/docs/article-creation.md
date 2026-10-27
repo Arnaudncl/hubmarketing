@@ -4,6 +4,12 @@ Application autonome : `http://House/articles/`, via sa tuile du portail et le s
 
 ## Utilisation
 
+Le module se suit en cinq étapes affichées en haut de page (étape ouverte surlignée, étapes terminées cochées, prochaine étape « À faire ») : 1 Import, 2 Fiches, 3 Vérification Sage, 4 Création, 5 Bon de commande.
+
+- Les articles sont créés en « PV TTC » (indicateur Sage AR_PrixTTC), sans prix de vente saisi, comme le catalogue existant.
+- Le catalogue Sage est déduit de la famille : catalogue le plus fréquent des articles de cette famille dans la base (MEUBUR → MEUBLE › BUREAU). Il reste modifiable ligne par ligne ; un article déjà présent garde son catalogue Sage.
+- Étape 5 : bon de commande d’achat Sage (type 12, numérotation habituelle FIBC…) pour toutes les lignes présentes dans Sage, créées ou déjà existantes, avec la quantité et le prix USD de la proforma. Fournisseur, dépôt (par défaut celui du dernier bon de commande) et acheteur choisis dans les listes Sage. Création par les Objets Métiers, confirmation saisie de HOUSE, reçu persistant, aucun renvoi automatique ; « Consulter le dernier bon de commande » lit le reçu sans rien envoyer. Le bon est relu en SQL (type, fournisseur, lignes, quantité).
+
 1. HOUSE_TEST est sélectionnée à chaque ouverture. Chaque base conserve son propre brouillon.
 2. Créer les fiches ou importer un document fournisseur (PDF contenant du texte, Excel ou CSV). L’import ouvre le **mapping manuel** : choisir la ligne d’en-tête puis, pour chaque champ (référence fournisseur, désignations, famille, code-barres, dimensions, matière, quantité, prix USD), la colonne du document ou « Ignorer ». L’aperçu surligne les colonnes associées et compte les articles importés. Le mapping est mémorisé par compte pour les documents ayant les mêmes en-têtes. Pour un PDF, « Détection automatique » reste disponible. Les CSV sont lus en UTF-8, sinon en Windows-1252 ; les décimales françaises (10,5) sont acceptées.
 3. Les références article sont numériques, sans préfixe : à l’ouverture et à chaque changement de base, le module lit la base choisie et numérote les fiches à partir de la plus grande référence numérique existante + 1, puis +1 par ligne, dans l’ordre du tableau. Une référence saisie à la main est conservée ; vidée, elle reprend la numérotation. Les anciens brouillons HOUSE-000001 sont renumérotés automatiquement.
