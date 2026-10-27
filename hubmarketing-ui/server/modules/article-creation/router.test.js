@@ -221,3 +221,42 @@ test('bon de commande : contrôles, confirmation de la base, consultation sans e
   const sent=calls.find(c=>c.operation==='order');assert.deepEqual(sent.order,{depotIntitule:'NORMANDIE',collaborateurNom:'Mimsy',collaborateurPrenom:'DALY',reference:'PI-1',lines:[{articleRef:'953051',quantity:12,priceDev:3.75}]});assert.equal(sent.deviseCode,'USD');
   assert.equal((await call('/order/'+id)).body.piece,'FIBC000410');assert.equal(calls.filter(c=>c.operation==='order').length,1);
 });
+test('jauge Sage : avancement réel du pont par compte et par base, effacé en fin d’opération',async t=>{
+  let release;const gate=new Promise(r=>{release=r;});
+  const nativeClient=async(input,{onProgress}={})=>{onProgress({percent:40,label:'Lecture des références article 1000/2500'});onProgress({percent:30,label:'retour arrière ignoré'});await gate;return {ok:true,database:input.database,fournisseurs:[],familles:[],devises:[]};};
+  const user={username:'a',permissions:new Set(['admin'])};
+  const app=express();app.use(express.json());app.use(createArticlePreparationRouter({identify:()=>({who:user}),nativeClient}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+  t.after(()=>{server.closeAllConnections();return new Promise(r=>server.close(r));});
+  const url=route=>'http://127.0.0.1:'+server.address().port+route;
+  const pending=fetch(url('/bootstrap?database=HOUSE_TEST'));await new Promise(r=>setTimeout(r,50));
+  const during=await (await fetch(url('/progress?database=HOUSE_TEST'))).json();
+  assert.equal(during.progress.percent,40);assert.equal(during.progress.operation,'bootstrap');assert.match(during.progress.label,/Lecture des références/);
+  assert.equal((await (await fetch(url('/progress?database=HOUSE'))).json()).progress,null);
+  release();assert.equal((await pending).status,200);
+  assert.equal((await (await fetch(url('/progress?database=HOUSE_TEST'))).json()).progress,null);
+  assert.equal((await fetch(url('/progress?database=AUTRE'))).status,400);
+});
+import {lineAmountGap,amountCheck} from '../../../public/articles/logic.js';
+
+test('proforma : total sans libellé sous la colonne Montant et rapprochement ligne à ligne',()=>{
+  const grid=sheetGrid([['REMARKS: if total order quantity less than 1x40HQ, the price will be re-check, valid 30 days'],['Factory Code No.','Title','Order qty','UNIT PRICE','AMOUNT USD','TOTAL CTN'],['CWG3024144L','Storage Cabinet',30,11.66,349.8,30],['J-CWG3430146','Storage Cabinet',0,15.4,0,0],['','','','',349.8,'']]);
+  const header=guessHeaderRow(grid),map=guessMapping(grid,header);assert.equal(header,1);assert.equal(map.amount,4);assert.equal(map.price,3);assert.equal(map.original,1);
+  assert.equal(documentTotal(grid,header,map),349.8);
+  const lines=applyMapping(grid,{headerRow:header,map});assert.deepEqual(lines.map(l=>l.amount),[349.8,0]);
+  assert.equal(amountCheck(lines).gaps.length,0);
+  lines[1].qty=30;assert.equal(lineAmountGap(lines[1]),462);assert.deepEqual(amountCheck(lines).gaps.map(l=>l.ref),['J-CWG3430146']);
+  const extra=newArticle({ref:'AJOUT',qty:2,price:5});assert.equal(lineAmountGap(extra),null);assert.deepEqual(amountCheck([...lines,extra]).outside.map(l=>l.ref),['AJOUT']);
+  assert.equal(documentTotal(sheetGrid([['Ref','Qty','Price','Amount'],['A1',2,3,6],['B2',1,4,4]]),0,{ref:0,amount:3}),10);
+  assert.equal(documentTotal(sheetGrid([['Ref','Qty','Price'],['A1',2,3],['','Total USD','1 234,50']]),0,{}),1234.5);
+});
+test('historique : créations relues du compte et de la base, lignes reprises pour un bon de commande',async t=>{
+  const {call,payload,user}=await apiFixture(t);
+  assert.deepEqual((await call('/history?database=HOUSE_TEST')).body.history,[]);
+  const prepared=await call('/prepare',payload);await call('/execute',{previewId:prepared.body.previewId,confirmDatabase:'HOUSE_TEST'});
+  const list=(await call('/history?database=HOUSE_TEST')).body.history;
+  assert.equal(list.length,1);assert.equal(list[0].count,1);assert.equal(list[0].supplierCtNum,'F001');assert.deepEqual(list[0].orders,[]);
+  assert.deepEqual((await call('/history?database=HOUSE')).body.history,[]);
+  const detail=(await call('/history/'+list[0].id)).body;
+  assert.deepEqual(detail.lines.map(l=>[l.articleRef,l.ref,l.qty,l.price,l.status]),[['100001','FOURN-001',1,0,'Créé']]);
+  user.username='b';assert.equal((await call('/history/'+list[0].id)).status,403);assert.deepEqual((await call('/history?database=HOUSE_TEST')).body.history,[]);
+});

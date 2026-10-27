@@ -1,10 +1,11 @@
+import {startProgress} from './progress-ui.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function createNativePanel({getState,onCreated,onBootstrap=()=>{}}) {
   const el=id=>document.getElementById(id);
-  let base='',boot=null,preview=null,fingerprint='',busy=false,storage='',pendingId='',loading=null;
+  let base='',boot=null,preview=null,fingerprint='',busy=false,storage='',pendingId='',loading=null,stopProgress=null;
   const currentFingerprint=()=>JSON.stringify([getState().database,el('sageSupplier').value,getState().rows]);
   const savePending=()=>{try{localStorage.setItem(storage,JSON.stringify({pendingId,supplier:el('sageSupplier').value}));}catch{/* reçu conservé sur le serveur */}};
-  const setBusy=(value,message)=>{busy=value;el('workspace').inert=value;el('sageProgress').hidden=!value;el('sageProgress').textContent=message||'Opération Sage en cours…';};
+  const setBusy=(value,message)=>{busy=value;el('workspace').inert=value;stopProgress?.();stopProgress=value?startProgress(message||'Opération Sage en cours…',base):null;};
   const request=async(path,body)=>{
     const response=await fetch('/api/articles'+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(240000)});
     const result=await response.json().catch(()=>({ok:false,error:'Réponse Sage illisible.',uncertain:!!body}));

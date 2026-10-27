@@ -73,7 +73,7 @@ export function createArticleSql({ request, tables: { TABLE_PRODUCTS = 'F_ARTICL
     const req = await request(database);
     req.input('ref', ref);
     const rows = (await req.query(`
-      SELECT a.AR_PrixVen AS salePrice, a.AR_PrixTTC AS salePriceTtc, LTRIM(RTRIM(c1.CL_Intitule)) AS catalogue1, LTRIM(RTRIM(c2.CL_Intitule)) AS catalogue2,
+      SELECT a.AR_PrixVen AS salePrice, a.AR_PrixTTC AS salePriceTtc, a.AR_Publie AS published, LTRIM(RTRIM(c1.CL_Intitule)) AS catalogue1, LTRIM(RTRIM(c2.CL_Intitule)) AS catalogue2,
         ${ARTICLE_LIBRES.map((l) => `a.${quoteSqlIdent(l.sage)}`).join(', ')}
       FROM ${TABLE_PRODUCTS} a
       LEFT JOIN F_CATALOGUE c1 ON c1.CL_No = a.CL_No1 AND a.CL_No1 <> 0

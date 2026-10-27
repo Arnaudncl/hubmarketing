@@ -11,6 +11,9 @@ internal static class Program
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true };
     private static readonly string[] Databases = ["HOUSE_TEST", "HOUSE"];
     private static string ReceiptRoot => Environment.GetEnvironmentVariable("HOUSE_ARTICLE_RECEIPTS_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "HouseInsight", "offline-cache", "article-creation", "receipts");
+    // Avancement réel lu par le serveur sur stderr : « PROGRESS<TAB>pourcentage<TAB>libellé » (jauge du navigateur).
+    private static void Report(int percent, string label) { Console.Error.WriteLine("PROGRESS\t" + Math.Clamp(percent, 0, 100) + "\t" + label.Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ')); Console.Error.Flush(); }
+    private static int Span(int from, int to, int done, int total) => total <= 0 ? to : from + (to - from) * done / total;
     [STAThread]
     private static int Main()
     {
@@ -87,7 +90,9 @@ internal static class Program
         if (!bool.TryParse(Setting("UseWindowsAuth"), out var windows) || !windows) app.Loggable.UserPwd = Setting("UserPwd");
         try
         {
+            Report(3, "Connexion à Sage " + input.Database + "…");
             app.Open();
+            Report(12, "Base " + input.Database + " ouverte");
             if (!string.Equals(app.CompanyDatabaseName, input.Database, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("La connexion Sage ne correspond pas à la base demandée.");
             return input.Operation switch
             {
@@ -114,11 +119,16 @@ internal static class Program
     private static bool SameLibre(string name, string expected, object? actual) => Libres[name] == 0
         ? Math.Abs(Convert.ToDouble(actual ?? 0, CultureInfo.InvariantCulture) - double.Parse(expected, NumberStyles.Float, CultureInfo.InvariantCulture)) < 0.000001
         : Clean(Convert.ToString(actual, CultureInfo.InvariantCulture)) == Clean(expected);
-    private static long NextRef(IBSCIALApplication3 app)
+    private static long NextRef(IBSCIALApplication3 app, int from = 15, int to = 80)
     {
         long maximum = 0;
-        foreach (IBOArticle3 article in app.FactoryArticle.List)
+        var list = app.FactoryArticle.List;
+        int total = list.Count, done = 0;
+        foreach (IBOArticle3 article in list)
+        {
             if (long.TryParse(article.AR_Ref, NumberStyles.None, CultureInfo.InvariantCulture, out var n)) maximum = Math.Max(maximum, n);
+            if (++done % 250 == 0) Report(Span(from, to, done, total), "Lecture des références article " + done + "/" + total);
+        }
         return checked(maximum + 1);
     }
     private static object Bootstrap(IBSCIALApplication3 app, string database) => new
@@ -141,14 +151,16 @@ internal static class Program
         return app.CptaApplication.FactoryDevise.ReadCodeISO(code);
     }
     private static Dictionary<string, IBOArticleTarifFournisseur3> Tariffs(IBOFournisseur3 supplier) => supplier.FactoryFournisseurTarif.List.Cast<IBOArticleTarifFournisseur3>().GroupBy(t => Clean(t.Reference), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-    private static void Validate(IBSCIALApplication3 app, Input input)
+    private static void Validate(IBSCIALApplication3 app, Input input, int from = 12, int to = 25)
     {
         if (Clean(input.DeviseCode).ToUpperInvariant() != "USD") throw new InvalidOperationException("Ce module utilise les tarifs fournisseurs USD.");
         if (input.Lines is null || input.Lines.Count is < 1 or > 200) throw new InvalidOperationException("Entre 1 et 200 articles sont requis.");
         var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var checkedLines = 0;
         foreach (var line in input.Lines)
         {
+            Report(Span(from, to, checkedLines++, input.Lines.Count), "Contrôle des fiches " + checkedLines + "/" + input.Lines.Count + " : " + Clean(line.SupplierRef));
             if (!refs.Add(Clean(line.SupplierRef)) || Clean(line.SupplierRef).Length == 0) throw new InvalidOperationException("Référence fournisseur vide ou en double.");
             if (Clean(line.SupplierRef).Length > 18) throw new InvalidOperationException("Référence fournisseur : 18 caractères maximum.");
             if (Clean(line.Designation).Length == 0 || line.Quantity <= 0 || line.PriceDev < 0) throw new InvalidOperationException("Désignation, quantité positive et prix positif ou nul obligatoires.");
@@ -171,14 +183,17 @@ internal static class Program
     private static object Prepare(IBSCIALApplication3 app, Input input)
     {
         Validate(app, input);
+        Report(27, "Lecture des tarifs du fournisseur " + input.SupplierCtNum);
         var tariffs = Tariffs(Supplier(app, input));
-        var next = NextRef(app);
+        var next = NextRef(app, 30, 65);
         var prepared = new List<object>();
         // Requested references (draft numbering of the chosen base) are kept when free; others get max+1.
         var reserved = new HashSet<string>(input.Lines.Select(l => Clean(l.ArticleRef).ToUpperInvariant()).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var preparedCount = 0;
         foreach (var line in input.Lines)
         {
+            Report(Span(65, 99, preparedCount++, input.Lines.Count), "Vérification " + preparedCount + "/" + input.Lines.Count + " : " + Clean(line.SupplierRef));
             var supplierRef = Clean(line.SupplierRef);
             var existing = tariffs.GetValueOrDefault(supplierRef)?.Article;
             var barcodeOwner = BarcodeOwner(app, line.Barcode);
@@ -226,9 +241,10 @@ internal static class Program
             if (previous.Hash != hash) throw new InvalidOperationException("Cette demande a déjà été utilisée avec un contenu différent.");
             return previous;
         }
-        Validate(app, input);
+        Validate(app, input, 12, 20);
         var supplier = Supplier(app, input);
         var devise = Currency(app, input);
+        Report(22, "Lecture des tarifs du fournisseur " + input.SupplierCtNum);
         var tariffs = Tariffs(supplier);
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var line in input.Lines)
@@ -242,8 +258,10 @@ internal static class Program
         var stage = "initialisation";
         try
         {
+            var createdCount = 0;
             foreach (var line in input.Lines)
             {
+                Report(Span(30, 99, createdCount++, input.Lines.Count), "Création de l’article " + createdCount + "/" + input.Lines.Count + " : " + line.ArticleRef);
                 // Create() followed by Write(): never ReadReference()/update on a collision.
                 var art = (IBOArticle3)app.FactoryArticle.Create();
                 art.SetDefault();
@@ -252,9 +270,11 @@ internal static class Program
                 art.AR_Design = line.Designation;
                 art.AR_SuiviStock = SuiviStockType.SuiviStockTypeCmup;
                 if (Clean(line.Barcode).Length > 0) art.AR_CodeBarre = line.Barcode;
-                // Fiche en « PV TTC » comme le catalogue existant (AR_PrixTTC) ; aucun prix de vente saisi. Catalogue déduit de la famille.
+                // Fiche en « PV TTC » comme le catalogue existant (AR_PrixTTC) ; aucun prix de vente saisi. Publiée sur le site marchand (AR_Publie). Catalogue déduit de la famille.
                 stage = "article.PrixTTC";
                 art.AR_PrixTTC = true;
+                stage = "article.Publie";
+                art.AR_Publie = true;
                 stage = "article.Catalogue";
                 if (line.Catalogue.Count > 0) art.Catalogue = ResolveCatalogue(app, line.Catalogue);
                 stage = "article.Write";
@@ -298,7 +318,7 @@ internal static class Program
         var tarif = Tariffs(supplier).GetValueOrDefault(Clean(line.SupplierRef));
         var same = tarif is not null && Clean(tarif.Article.AR_Ref) == Clean(line.ArticleRef) && Clean(tarif.Devise?.D_CodeISO).ToUpperInvariant() == "USD" && Math.Abs((decimal)tarif.PrixDevise - line.PriceDev) < 0.0001m && Clean(art.AR_Design) == Clean(line.Designation) && Clean(art.Famille.FA_CodeFamille) == Clean(line.FamilyCode) && (Clean(line.Barcode).Length == 0 || Clean(art.AR_CodeBarre) == Clean(line.Barcode))
             && line.InfosLibres.All(kv => SameLibre(kv.Key, kv.Value, art.InfoLibre[kv.Key]))
-            && art.AR_PrixTTC
+            && art.AR_PrixTTC && art.AR_Publie
             && (line.Catalogue.Count == 0 || CataloguePath(art.Catalogue).SequenceEqual(line.Catalogue.Select(Clean), StringComparer.OrdinalIgnoreCase));
         return new Created { Id = line.Id, ArticleRef = Clean(art.AR_Ref), SupplierRef = line.SupplierRef, Designation = Clean(art.AR_Design), FamilyCode = Clean(art.Famille.FA_CodeFamille), Barcode = Clean(art.AR_CodeBarre), PriceDev = tarif is null ? 0 : (decimal)tarif.PrixDevise, ArticleCreated = true, TariffCreated = tarif is not null, Verified = same };
     }
@@ -371,8 +391,10 @@ internal static class Program
         var depot = app.FactoryDepot.ReadIntitule(order.DepotIntitule);
         if (!app.CptaApplication.FactoryCollaborateur.ExistNomPrenom(order.CollaborateurNom, order.CollaborateurPrenom)) throw new InvalidOperationException("Acheteur Sage introuvable.");
         var buyer = app.CptaApplication.FactoryCollaborateur.ReadNomPrenom(order.CollaborateurNom, order.CollaborateurPrenom);
+        var orderChecked = 0;
         foreach (var line in order.Lines)
         {
+            Report(Span(12, 30, orderChecked++, order.Lines.Count), "Contrôle des articles " + orderChecked + "/" + order.Lines.Count);
             if (!app.FactoryArticle.ExistReference(line.ArticleRef)) throw new InvalidOperationException("Article Sage introuvable : " + line.ArticleRef);
             if (line.Quantity <= 0 || line.PriceDev < 0) throw new InvalidOperationException("Quantité positive et prix positif ou nul obligatoires : " + line.ArticleRef);
         }
@@ -388,20 +410,22 @@ internal static class Program
             stage = "depot"; doc.DepotStockage = depot;
             stage = "acheteur"; doc.Collaborateur = buyer;
             if (Clean(order.Reference).Length > 0) { stage = "reference"; doc.DO_Ref = Clean(order.Reference); }
+            var orderAdded = 0;
             foreach (var line in order.Lines)
             {
+                Report(Span(30, 85, orderAdded++, order.Lines.Count), "Ligne de commande " + orderAdded + "/" + order.Lines.Count + " : " + line.ArticleRef);
                 stage = "ligne " + line.ArticleRef;
                 var item = (IBODocumentAchatLigne3)process.AddArticle(app.FactoryArticle.ReadReference(line.ArticleRef), (double)line.Quantity);
                 item.DL_PUDevise = (double)line.PriceDev;
             }
-            stage = "controle";
+            stage = "controle"; Report(88, "Contrôle du bon de commande par Sage");
             if (!process.CanProcess)
             {
                 var errors = new List<string>();
                 for (var i = 1; i <= process.Errors.Count; i++) errors.Add(process.Errors[i].Text);
                 throw new InvalidOperationException(string.Join(" ; ", errors.DefaultIfEmpty("Sage refuse le bon de commande.")));
             }
-            stage = "enregistrement"; process.Process();
+            stage = "enregistrement"; Report(94, "Enregistrement du bon de commande"); process.Process();
             var result = (IBODocumentAchat3)process.DocumentResult;
             receipt.Piece = Clean(result.DO_Piece);
             receipt.Lines = result.FactoryDocumentLigne.List.Cast<IBODocumentAchatLigne3>().Count();

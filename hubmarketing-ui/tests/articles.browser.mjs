@@ -16,7 +16,10 @@ const server=http.createServer(async(req,res)=>{try{
   if(url.pathname.startsWith('/api/articles/')&&!url.pathname.endsWith('/me')){
     const read=async()=>{let text='';for await(const chunk of req)text+=chunk;return JSON.parse(text||'{}');};let result;
     // Bon de commande et catalogue simulés (avant /prepare et /execute des articles).
-    if(url.pathname.endsWith('/order-options'))result={ok:true,database:url.searchParams.get('database'),depots:[{no:2,label:'NORMANDIE'}],buyers:[{no:1,nom:'Mimsy',prenom:'DALY'}],defaultDepot:2,defaultBuyer:1,catalogues:[{catalogue1:'ART DE TABLE',catalogue2:'USTENSILES'},{catalogue1:'MEUBLE',catalogue2:'BUREAU'}]};
+    if(url.pathname.endsWith('/history'))result={ok:true,database:url.searchParams.get('database'),history:[{id:'hist-1',createdAt:'2026-10-26T09:00:00Z',supplierCtNum:'F001',count:2,total:120,orders:[{piece:'FIBC000399',orderId:'o-1'}]}]};
+    else if(url.pathname.includes('/history/'))result={ok:true,id:'hist-1',database:'HOUSE_TEST',supplierCtNum:'F001',createdAt:'2026-10-26T09:00:00Z',lines:[{id:'a',articleRef:'953070',ref:'KD1',designation:'TABLE',qty:5,price:12,status:'Créé'},{id:'b',articleRef:'953071',ref:'KD2',designation:'CHAISE',qty:3,price:20,status:'Créé'}]};
+    else if(url.pathname.endsWith('/progress'))result={ok:true,database:url.searchParams.get('database'),progress:{operation:'execute',percent:60,label:'Création de l’article 3/5 : 100003'}};
+    else if(url.pathname.endsWith('/order-options'))result={ok:true,database:url.searchParams.get('database'),depots:[{no:2,label:'NORMANDIE'}],buyers:[{no:1,nom:'Mimsy',prenom:'DALY'}],defaultDepot:2,defaultBuyer:1,catalogues:[{catalogue1:'ART DE TABLE',catalogue2:'USTENSILES'},{catalogue1:'MEUBLE',catalogue2:'BUREAU'}]};
     else if(url.pathname.endsWith('/family-catalogues')){const body=await read();result={ok:true,database:body.database,catalogues:Object.fromEntries(body.families.filter(f=>f==='ARTUST'||f==='MEUBUR').map(f=>[f,f==='ARTUST'?{path:['ART DE TABLE','USTENSILES'],share:99}:{path:['MEUBLE','BUREAU'],share:100}]))};}
     else if(url.pathname.endsWith('/order/prepare')){const body=await read();lastOrderBody=body;result={ok:true,orderId:'11111111-1111-4111-8111-111111111111',database:body.database,supplierCtNum:body.supplierCtNum,reference:body.reference,depot:{no:2,label:'NORMANDIE'},buyer:{no:1,nom:'Mimsy',prenom:'DALY'},lines:body.lines,total:body.lines.reduce((t,l)=>t+l.qty*l.price,0)};}
     else if(url.pathname.endsWith('/order/execute')){const body=await read();orderCount++;result=lastOrderResult={ok:true,state:'completed',database:lastOrderBody.database,orderId:body.orderId,piece:'FIBC000410',lines:lastOrderBody.lines.length,verified:true};}
@@ -51,6 +54,8 @@ try{
   const go=n=>page.locator(`#steps [data-step="${n}"]`).click();
   const show=async sel=>{const n=await page.evaluate(s=>{const sec=document.querySelector(s)?.closest('[data-steps]');return sec&&sec.hidden?Number(sec.dataset.steps.split(' ')[0]):0;},sel);if(n)await go(n);return page.locator(sel);};
   const click=async sel=>(await show(sel)).click();
+  // Saisie d’un champ du tableau réappliquée tant qu’un rendu asynchrone (lecture Sage simulée) remplace l’élément visé.
+  const setField=(field,index,value)=>page.waitForFunction(([field,index,value])=>{const i=document.querySelectorAll('[data-field="'+field+'"]')[index];if(!i)return false;if(i.value!==value){i.value=value;i.dispatchEvent(new Event('change',{bubbles:true}));return false;}return true;},[field,index,value],{polling:100});
   await page.goto(base+'/articles/');await page.locator('#workspace').waitFor({state:'visible'});
   assert.equal(await page.locator('#database').inputValue(),'HOUSE_TEST');
   await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);
@@ -77,15 +82,25 @@ try{
   await page.locator('#orderPrepare').click();await page.locator('#orderPreview').waitFor({state:'visible'});assert.match(await page.locator('#orderPreviewInfo').textContent(),/NORMANDIE.*DALY.*1 ligne.*23,32 USD/);
   await page.locator('#orderConfirm').click();await page.waitForFunction(()=>document.getElementById('orderResult').textContent.includes('FIBC000410'));
   assert.equal(orderCount,1);assert.deepEqual(lastOrderBody.lines.map(l=>[l.articleRef,l.qty,l.price]),[['100001',2,11.66]]);assert.equal(lastOrderBody.depot,2);assert.equal(lastOrderBody.buyer,1);assert.equal(lastOrderBody.supplierCtNum,'F001');assert.equal(lastOrderBody.reference,'PI-2026-01');
-  assert.match(await page.locator('#steps [data-step="5"]').getAttribute('class'),/done/);assert.equal(await page.locator('#orderPrepare').isDisabled(),true);await go(2);
+  assert.match(await page.locator('#steps [data-step="5"]').getAttribute('class'),/done/);assert.equal(await page.locator('#orderPrepare').isDisabled(),true);
+  // Historique : un bon de commande depuis une création précédente, même si le brouillon a déjà le sien.
+  await page.locator('#orderSource option[value="hist-1"]').waitFor({state:'attached'});await page.locator('#orderSource').selectOption('hist-1');
+  await page.waitForFunction(()=>document.getElementById('orderRows').textContent.includes('953070'));assert.match(await page.locator('#orderState').textContent(),/2 ligne.*Déjà commandé.*FIBC000399/);
+  await page.waitForFunction(()=>!document.getElementById('orderPrepare').disabled);await page.locator('#orderPrepare').click();await page.locator('#orderPreview').waitFor({state:'visible'});await page.locator('#orderConfirm').click();
+  await page.waitForFunction(()=>document.getElementById('orderResult').textContent.includes('FIBC000410')&&!document.getElementById('sageProgress').checkVisibility());
+  assert.equal(orderCount,2);assert.equal(lastOrderBody.sourceId,'hist-1');assert.deepEqual(lastOrderBody.lines.map(l=>[l.articleRef,l.qty]),[['953070',5],['953071',3]]);
+  await page.locator('#orderSource').selectOption('');await go(2);
   await page.reload();await page.locator('#workspace').waitFor({state:'visible'});await click('#sageReceipt');await page.waitForFunction(()=>document.getElementById('sageResult').textContent.includes('créé(s) et relu(s)'));assert.equal(nativeCreateCount,1);
-  await (await show('#database')).selectOption('HOUSE');await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').fill('ARTUST');await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').press('Tab');await page.locator('#bodyRows tr').first().locator('[data-action="validate"]').click();await click('#sageConnect');await (await show('#sageSupplier')).selectOption('F001');await click('#sagePrepare');await page.locator('#sagePreview').waitFor({state:'visible'});assert.equal(await page.locator('#sageConfirm').isDisabled(),true);await page.locator('#sageConfirmDatabase').fill('HOUSE');assert.equal(await page.locator('#sageConfirm').isDisabled(),false);await page.locator('#sageCancel').click();assert.equal(nativeCreateCount,1);await (await show('#database')).selectOption('HOUSE_TEST');
+  await (await show('#database')).selectOption('HOUSE');await page.locator('#loadDemo').click();await page.waitForFunction(()=>Number(document.getElementById('count').textContent)>10);
+  // Le bon de commande HOUSE_TEST n’est jamais repris dans le brouillon HOUSE.
+  assert.equal(await page.evaluate(()=>{const k=Object.keys(localStorage).find(k=>k.startsWith('house:article-creation:v1:')&&k.endsWith(':HOUSE'));return JSON.parse(localStorage.getItem(k)).lastOrder;}),null);
+ await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').fill('ARTUST');await page.locator('#bodyRows tr').first().locator('[data-field="famille"]').press('Tab');await page.locator('#bodyRows tr').first().locator('[data-action="validate"]').click();await click('#sageConnect');await (await show('#sageSupplier')).selectOption('F001');await click('#sagePrepare');await page.locator('#sagePreview').waitFor({state:'visible'});assert.equal(await page.locator('#sageConfirm').isDisabled(),true);await page.locator('#sageConfirmDatabase').fill('HOUSE');assert.equal(await page.locator('#sageConfirm').isDisabled(),false);await page.locator('#sageCancel').click();assert.equal(nativeCreateCount,1);await (await show('#database')).selectOption('HOUSE_TEST');
   // Mapping manuel CSV : en-tête reconnu, colonne désignation choisie à la main, numérotation +1 de la base.
   await click('#clear');await page.locator('#pdf').setInputFiles({name:'proforma.csv',mimeType:'text/csv',buffer:Buffer.from(['Ref;Libellé;Qté;Prix','ABC-12;Bureau chêne;3;10,5','ABC-13;Chaise;2;4',''].join('\n'),'utf8')});await page.locator('#mappingDialog').waitFor({state:'visible'});
   assert.match(await page.locator('#mappingCount').textContent(),/2 article/);await page.locator('[data-map="designation"]').selectOption('1');await page.locator('#mappingImport').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='2');
   assert.equal(await page.locator('[data-field="ref"]').first().inputValue(),'ABC-12');assert.equal(await page.locator('[data-field="designation"]').first().inputValue(),'Bureau chêne');assert.equal(await page.locator('[data-field="price"]').first().inputValue(),'10.5');
   assert.deepEqual(await page.locator('[data-field="houseRef"]').evaluateAll(e=>e.map(i=>i.value)),['100001','100002']);
-  await page.locator('[data-field="houseRef"]').first().fill('200');await page.locator('[data-field="houseRef"]').first().press('Tab');await click('#sageConnect');await page.waitForFunction(()=>document.querySelectorAll('[data-field="houseRef"]')[1]?.value==='100001');
+   await page.locator('[data-field="houseRef"]').first().fill('200');await page.locator('[data-field="houseRef"]').first().press('Tab');await click('#sageConnect');await page.waitForFunction(()=>document.querySelectorAll('[data-field="houseRef"]')[1]?.value==='100001');
   assert.deepEqual(await page.locator('[data-field="houseRef"]').evaluateAll(e=>e.map(i=>i.value)),['200','100001']);
   assert.ok(!(await page.content()).includes('HOUSE-0'));
   // Insertion à un endroit précis et déplacement (boutons et glisser-déposer) ; la numérotation suit l'ordre.
@@ -129,11 +144,27 @@ try{
   await page.locator('#mappingImport').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='2');
   assert.equal(await page.locator('[data-field="libre_cbm"]').first().inputValue(),'0.125');assert.equal(await page.locator('[data-field="libre_coloris"]').nth(1).inputValue(),'Black');
   assert.equal(await page.locator('#proformaTotal').inputValue(),'206');assert.match(await page.locator('#totalGap').textContent(),/Égal/);
-  await page.locator('[data-field="qty"]').first().fill('11');await page.locator('[data-field="qty"]').first().press('Tab');assert.match(await page.locator('#totalGap').textContent(),/Écart -10,50 USD/);
+   await setField('qty',0,'11');await page.waitForFunction(()=>/Écart -10,50 USD/.test(document.getElementById('totalGap').textContent));
   // Famille proposée d'après la désignation : BUREAU → MEUBUR, appliquée d'un clic.
   await page.locator('[data-field="designation"]').first().fill('Bureau chêne');await page.locator('[data-field="designation"]').first().press('Tab');
   await page.locator('[data-action="pick-family"]').first().waitFor();assert.match(await page.locator('.suggestions.families').first().textContent(),/MEUBUR.*MEUBLE BUREAU · 85 %/);
   await page.locator('[data-action="pick-family"][data-value="MEUBUR"]').click();assert.equal(await page.locator('[data-field="famille"]').first().inputValue(),'MEUBUR');assert.equal(await page.locator('.suggestions.families').count(),0);
   await page.locator('#showLibres').uncheck();assert.equal(await page.locator('[data-field="libre_cbm"]').first().isVisible(),false);await page.locator('#showLibres').check();
+  // Proforma GDX : total sans libellé sous la colonne AMOUNT USD et rapprochement ligne à ligne (quantité 0 passée à 30 = +462).
+  await page.locator('#statusFilter').selectOption('all');await page.locator('#search').fill('');await click('#clear');
+  await page.locator('#pdf').setInputFiles({name:'gdx.csv',mimeType:'text/csv',buffer:Buffer.from(['REMARKS: 1. FOB XIAMEN PRICE FOR FCL, if total order quantity less than 1x40HQ the price will be re-check;;;;','Factory Code No.;Title;Order qty;UNIT PRICE;AMOUNT USD','CWG3024144L;Storage Cabinet;30;11.66;349.8','J-CWG3430146;Storage Cabinet;0;15.4;0',';;;;349.8'].join(String.fromCharCode(10)),'utf8')});
+  await page.locator('#mappingDialog').waitFor({state:'visible'});assert.equal(await page.locator('[data-map="amount"]').inputValue(),'4');
+  assert.match(await page.locator('#mappingTotal').textContent(),/349,80 USD.*total du document : 349,80 USD.*égal/);
+  await page.locator('#mappingImport').click();await page.waitForFunction(()=>document.getElementById('count').textContent==='2');
+  assert.equal(await page.locator('#proformaTotal').inputValue(),'349.8');assert.equal(await page.locator('#lineGaps').isVisible(),false);
+   await setField('qty',1,'30');
+  assert.match(await page.locator('#totalGap').textContent(),/Écart \+462,00 USD/);assert.match(await page.locator('#lineGaps').textContent(),/1 ligne.*J-CWG3430146 \(\+462,00\)/);
+  assert.match(await page.locator('.amount-gap').textContent(),/Proforma 0,00 · écart \+462,00/);
+  await page.locator('#showGaps').click();assert.equal(await page.locator('#bodyRows tr').count(),1);assert.equal(await page.locator('#statusFilter').inputValue(),'amount');
+  // Jauge Sage : pourcentage réel lu sur /progress, libellé de l’étape et durée, masquée en fin d’opération.
+  await page.evaluate(async()=>{const {startProgress}=await import('/articles/progress-ui.js');window.stopGauge=startProgress('Création réelle dans HOUSE_TEST','HOUSE_TEST');});
+  await page.waitForFunction(()=>document.querySelector('#sageProgress .gauge')?.getAttribute('aria-valuenow')==='60');
+  assert.match(await page.locator('#sageProgress').textContent(),/Création réelle dans HOUSE_TEST.*60 %.*Création de l’article 3\/5/);await page.waitForTimeout(800);await page.screenshot({path:'tmp/articles-check/gauge.png'});
+  await page.evaluate(()=>window.stopGauge());assert.equal(await page.locator('#sageProgress').isVisible(),false);
   assert.deepEqual(errors,[]);console.log('PASS : PDF réel, Excel, CSV, validations, brouillons isolés HOUSE/HOUSE_TEST, rechargement, mobile et refus d’accès.');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

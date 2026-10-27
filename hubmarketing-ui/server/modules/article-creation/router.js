@@ -75,12 +75,20 @@ export function parseSuggestions(answer,ids){
   return out;
 }
 export function createArticlePreparationRouter({identify,dataDir,nativeClient,sage,suggest,log=()=>{}}){
-  const router=express.Router(),active=new Map();
-  const call=async input=>{if(!nativeClient)throw new Error('Adaptateur Sage natif non configuré.');const out=await nativeClient(input);if(out.database&&out.database!==input.database)throw new Error('Base retournée par Sage incorrecte.');return out;};
+  const router=express.Router(),active=new Map(),progress=new Map();
+  // Avancement de la dernière opération Sage du compte sur la base (jauge du navigateur, lue par /progress).
+  const call=async(input,who)=>{
+    if(!nativeClient)throw new Error('Adaptateur Sage natif non configuré.');
+    const key=who&&who.username+'|'+input.database,startedAt=Date.now();
+    if(key)progress.set(key,{operation:input.operation,percent:0,label:'Démarrage du pont Sage…',startedAt});
+    try{const out=await nativeClient(input,{onProgress:p=>{const current=key&&progress.get(key);if(current?.startedAt===startedAt&&p.percent>=current.percent)progress.set(key,{operation:input.operation,startedAt,percent:p.percent,label:p.label});}});if(out.database&&out.database!==input.database)throw new Error('Base retournée par Sage incorrecte.');return out;}
+    finally{if(key&&progress.get(key)?.startedAt===startedAt)progress.delete(key);}
+  };
   const root=dataDir&&path.join(dataDir,'requests');
   const write=entry=>{if(!root)throw new Error('Stockage des demandes Sage indisponible.');fs.mkdirSync(root,{recursive:true});const file=path.join(root,entry.id+'.json');fs.writeFileSync(file+'.tmp',JSON.stringify(entry));fs.renameSync(file+'.tmp',file);};
   const read=(id,who)=>{if(!/^[0-9a-f-]{36}$/i.test(text(id))||!root)throw Object.assign(new Error('Demande introuvable.'),{status:404});const file=path.join(root,id+'.json');let entry;try{entry=JSON.parse(fs.readFileSync(file,'utf8'));}catch{throw Object.assign(new Error('Demande introuvable.'),{status:404});}if(entry.owner!==who.username)throw Object.assign(new Error('Demande non autorisée pour ce compte.'),{status:403});return entry;};
   const route=handler=>async(req,res)=>{const who=articleIdentity(identify,req,res);if(!who)return;try{if(req.method==='POST'&&req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)throw Object.assign(new Error('Origine de la demande non autorisée.'),{status:403});await handler(req,res,who);}catch(e){res.status(e.status||e.statusCode||400).json({ok:false,error:e.message,uncertain:!!e.uncertain});}};
+  router.get('/progress',route(async(req,res,who)=>{const db=database(req.query.database);res.json({ok:true,database:db,progress:progress.get(who.username+'|'+db)||null});}));
   router.get('/me',route(async(_req,res,who)=>res.json({username:who.username,displayName:who.displayName||'',databases:DATABASES,defaultDatabase:'HOUSE_TEST',mode:nativeClient?'native':'preparation'})));
   // Lectures SQL de la base choisie : prochaine référence, références fournisseurs déjà connues, propositions de désignations.
   const sql=()=>{if(!sage)throw Object.assign(new Error('Lecture Sage indisponible sur ce serveur.'),{status:503});return sage;};
@@ -107,6 +115,15 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     const rows=families.length?await sql().familyCatalogues(db,families):[];
     res.json({ok:true,database:db,catalogues:Object.fromEntries(rows.map(r=>[text(r.familyCode).toUpperCase(),{path:[r.catalogue1,r.catalogue2].map(text).filter(Boolean),share:Math.round(Number(r.n)/Number(r.total)*100)}]))});
   }));
+  // Historique des créations du compte dans la base : articles créés et relus, avec les bons de commande déjà passés depuis chacune.
+  const entries=(who,db)=>root&&fs.existsSync(root)?fs.readdirSync(root).filter(f=>f.endsWith('.json')).flatMap(f=>{try{const e=JSON.parse(fs.readFileSync(path.join(root,f),'utf8'));return e.owner===who.username&&e.database===db?[e]:[];}catch{return [];}}):[];
+  const createdLines=entry=>{const byId=new Map(entry.lines.map(l=>[l.id,l]));return (entry.result?.lines||[]).filter(l=>l.verified&&byId.has(l.id)).map(l=>{const src=byId.get(l.id);return {id:l.id,articleRef:text(l.articleRef),ref:text(src.supplierRef),designation:text(l.designation||src.designation),qty:Number(src.quantity)||0,price:Number(src.priceDev)||0,status:'Créé'};});};
+  router.get('/history',route(async(req,res,who)=>{
+    const db=database(req.query.database),all=entries(who,db),orders=all.filter(e=>e.kind==='order'&&e.sourceId&&e.result?.piece);
+    const history=all.filter(e=>e.kind!=='order'&&createdLines(e).length).sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))).slice(0,20).map(e=>{const lines=createdLines(e);return {id:e.id,createdAt:e.createdAt,supplierCtNum:e.supplierCtNum,count:lines.length,total:Math.round(lines.reduce((s,l)=>s+l.qty*l.price,0)*100)/100,orders:orders.filter(o=>o.sourceId===e.id).map(o=>({piece:o.result.piece,orderId:o.id,createdAt:o.createdAt}))};});
+    res.json({ok:true,database:db,history});
+  }));
+  router.get('/history/:id',route(async(req,res,who)=>{const entry=read(req.params.id,who);if(entry.kind==='order')throw Object.assign(new Error('Demande introuvable.'),{status:404});res.json({ok:true,id:entry.id,database:entry.database,supplierCtNum:entry.supplierCtNum,createdAt:entry.createdAt,lines:createdLines(entry)});}));
   router.get('/order-options',route(async(req,res)=>{const db=database(req.query.database);res.json({ok:true,database:db,...await sql().orderOptions(db)});}));
   // Bon de commande d'achat : prévisualisation conservée côté serveur (10 min), confirmation de la base, reçu, aucun renvoi automatique.
   router.post('/order/prepare',route(async(req,res,who)=>{
@@ -118,7 +135,9 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     const lines=raw.map(l=>({articleRef:text(l.articleRef).toUpperCase(),quantity:Number(l.qty),priceDev:Number(l.price),designation:text(l.designation),supplierRef:text(l.ref).toUpperCase()}));
     if(lines.some(l=>!l.articleRef||!(l.quantity>0)||!Number.isFinite(l.priceDev)||l.priceDev<0))throw new Error('Chaque ligne doit avoir une référence Sage, une quantité positive et un prix valide.');
     if(new Set(lines.map(l=>l.articleRef)).size!==lines.length)throw new Error('Article en double dans le bon de commande.');
-    const entry={id:randomUUID(),kind:'order',owner:who.username,database:db,supplierCtNum,deviseCode:'USD',reference,depot,buyer,createdAt:new Date().toISOString(),state:'prepared',lines};write(entry);
+    // Bon issu de l'historique : la création d'origine doit appartenir au compte et à la même base.
+    const sourceId=text(req.body.sourceId);if(sourceId){const source=read(sourceId,who);if(source.kind==='order'||source.database!==db)throw new Error('Création d’origine introuvable dans cette base.');}
+    const entry={id:randomUUID(),kind:'order',owner:who.username,database:db,supplierCtNum,deviseCode:'USD',reference,depot,buyer,createdAt:new Date().toISOString(),state:'prepared',lines,...(sourceId?{sourceId}:{})};write(entry);
     res.json({ok:true,orderId:entry.id,database:db,supplierCtNum,reference,depot,buyer,lines,total:Math.round(lines.reduce((s,l)=>s+l.quantity*l.priceDev,0)*100)/100});
   }));
   // Consultation d'un bon de commande : résultat conservé ou reçu du pont ; n'envoie jamais rien à Sage.
@@ -139,7 +158,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
       if(entry.state!=='prepared'){const receipt=await call({operation:'receipt-order',database:entry.database,requestId:entry.id});return receipt.notFound?{ok:false,uncertain:true,database:entry.database,orderId:entry.id,error:'Envoi précédent à vérifier dans Sage. Aucun nouvel envoi automatique.'}:receipt;}
       entry.state='sending';write(entry);
       try{
-        const result=await call({operation:'order',database:entry.database,requestId:entry.id,supplierCtNum:entry.supplierCtNum,deviseCode:entry.deviseCode,order:{depotIntitule:entry.depot.label,collaborateurNom:entry.buyer.nom,collaborateurPrenom:entry.buyer.prenom,reference:entry.reference,lines:entry.lines.map(({articleRef,quantity,priceDev})=>({articleRef,quantity,priceDev}))}});
+        const result=await call({operation:'order',database:entry.database,requestId:entry.id,supplierCtNum:entry.supplierCtNum,deviseCode:entry.deviseCode,order:{depotIntitule:entry.depot.label,collaborateurNom:entry.buyer.nom,collaborateurPrenom:entry.buyer.prenom,reference:entry.reference,lines:entry.lines.map(({articleRef,quantity,priceDev})=>({articleRef,quantity,priceDev}))}},who);
         // Relecture SQL indépendante : type 12, fournisseur, nombre de lignes et quantité totale.
         if(result.ok&&result.piece&&sage){const check=await sage.orderCheck(entry.database,result.piece);result.check=check;result.verified=!!check&&Number(check.doType)===12&&check.supplierCtNum===entry.supplierCtNum&&Number(check.lines)===entry.lines.length&&Math.abs(Number(check.quantity)-entry.lines.reduce((s,l)=>s+l.quantity,0))<1e-6;}
         result.orderId=entry.id;entry.result=result;entry.state=result.ok?'completed':result.uncertain?'uncertain':'failed';write(entry);
@@ -159,7 +178,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     const answer=await suggest({system:SUGGEST_PROMPT,user:JSON.stringify({exemples:exemples.map(e=>e.designation),articles:lines})});
     res.json({ok:true,database:db,source:'ia',suggestions:parseSuggestions(answer,lines.map(l=>l.id))});
   }));
-  router.get('/bootstrap',route(async(req,res)=>{const db=database(req.query.database);const out=await call({operation:'bootstrap',database:db});res.status(out.ok?200:503).json(out);}));
+  router.get('/bootstrap',route(async(req,res,who)=>{const db=database(req.query.database);const out=await call({operation:'bootstrap',database:db},who);res.status(out.ok?200:503).json(out);}));
   router.post('/prepare',route(async(req,res,who)=>{
     const db=database(req.body.database),supplierCtNum=text(req.body.supplierCtNum).toUpperCase(),deviseCode=text(req.body.deviseCode).toUpperCase();
     if(!supplierCtNum||!deviseCode)throw new Error('Choisissez le fournisseur et la devise Sage.');
@@ -169,7 +188,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
       const previous=JSON.parse(fs.readFileSync(path.join(root,file),'utf8'));
       if(previous.database===db&&previous.supplierCtNum===supplierCtNum&&['sending','uncertain'].includes(previous.state)&&previous.lines.some(l=>lines.some(next=>next.supplierRef.toUpperCase()===l.supplierRef.toUpperCase())))throw Object.assign(new Error('Une demande précédente sur ces références doit être vérifiée dans Sage avant une nouvelle création.'),{status:409});
     }
-    const result=await call({operation:'prepare',database:db,supplierCtNum,deviseCode,lines});
+    const result=await call({operation:'prepare',database:db,supplierCtNum,deviseCode,lines},who);
     if(!result.ok)return res.status(400).json(result);
     if(!Array.isArray(result.lines)||result.lines.length!==lines.length||result.lines.some((l,i)=>l.id!==lines[i].id))throw new Error('Prévisualisation Sage incohérente.');
     // Le pont ne renvoie que la référence attribuée et les contrôles : le reste de la ligne (informations libres, PV TTC, catalogue) vient du serveur.
@@ -189,7 +208,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
         return receipt;
       }
       entry.state='sending';write(entry);
-      try{const result=await call({operation:'execute',database:entry.database,requestId:entry.id,supplierCtNum:entry.supplierCtNum,deviseCode:entry.deviseCode,lines:entry.lines});entry.result=result;entry.state=result.ok?'completed':result.uncertain?'uncertain':'failed';write(entry);log({user:who.displayName||who.username,action:`Création articles ${entry.database} : ${result.lines?.filter(l=>l.verified).length||0} relus, état ${entry.state}`,requestId:entry.id});return result;}
+      try{const result=await call({operation:'execute',database:entry.database,requestId:entry.id,supplierCtNum:entry.supplierCtNum,deviseCode:entry.deviseCode,lines:entry.lines},who);entry.result=result;entry.state=result.ok?'completed':result.uncertain?'uncertain':'failed';write(entry);log({user:who.displayName||who.username,action:`Création articles ${entry.database} : ${result.lines?.filter(l=>l.verified).length||0} relus, état ${entry.state}`,requestId:entry.id});return result;}
       catch(e){entry.state='uncertain';write(entry);throw Object.assign(e,{uncertain:true});}
     };
     if(!active.has(entry.id))active.set(entry.id,execute().finally(()=>active.delete(entry.id)));
@@ -217,7 +236,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
         // Relecture SQL indépendante du pont : informations libres, PV TTC et catalogue réellement enregistrés.
         stored=await sage.articleCheck(db,result.lines[0].articleRef);
         const expected={'DOUANE':'94036090','NB COLIS ':'2','Coloris':'TEST BLANC'};
-        if(!stored||Object.entries(expected).some(([k,v])=>text(stored[k])!==v)||Math.abs(Number(stored.CBM)-0.125)>1e-6||!stored.salePriceTtc||[stored.catalogue1,stored.catalogue2].filter(Boolean).join(' > ')!==catalogue.join(' > '))throw new Error('Informations libres, PV TTC ou catalogue non enregistrés dans Sage : '+JSON.stringify(stored));
+        if(!stored||Object.entries(expected).some(([k,v])=>text(stored[k])!==v)||Math.abs(Number(stored.CBM)-0.125)>1e-6||!stored.salePriceTtc||!stored.published||[stored.catalogue1,stored.catalogue2].filter(Boolean).join(' > ')!==catalogue.join(' > '))throw new Error('Informations libres, PV TTC ou catalogue non enregistrés dans Sage : '+JSON.stringify(stored));
         // Bon de commande réel sur l'article technique, relu en SQL puis supprimé avant l'article.
         const opts=await sage.orderOptions(db),depot=opts.depots.find(d=>d.no===opts.defaultDepot)||opts.depots[0],buyer=opts.buyers.find(b=>b.no===opts.defaultBuyer)||opts.buyers[0];
         if(!depot||!buyer)throw new Error('Dépôt ou acheteur indisponible dans HOUSE_TEST.');
@@ -231,7 +250,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     if(orderCleanup&&(!orderCleanup.ok||!orderCleanup.absent))throw new Error(orderCleanup.error||'Suppression du bon de commande de test à contrôler dans HOUSE_TEST.');
     if(!cleanup.ok||!cleanup.absent)throw new Error(cleanup.error||'Nettoyage du test à contrôler dans HOUSE_TEST.');
     res.json({ok:true,database:db,requestId:id,requestedRef,articleRef:result.lines[0].articleRef,requestedRefKept:result.lines[0].articleRef===requestedRef,created:true,verified:true,replaySameReference:true,
-      libresPvCatalogue:stored?{libres:Object.fromEntries(Object.keys(libres).map(k=>[k.trim(),stored[k]])),salePrice:Number(stored.salePrice),ttc:!!stored.salePriceTtc,catalogue:[stored.catalogue1,stored.catalogue2].filter(Boolean).join(' > ')}:null,
+      libresPvCatalogue:stored?{libres:Object.fromEntries(Object.keys(libres).map(k=>[k.trim(),stored[k]])),salePrice:Number(stored.salePrice),ttc:!!stored.salePriceTtc,published:!!stored.published,catalogue:[stored.catalogue1,stored.catalogue2].filter(Boolean).join(' > ')}:null,
       order:orderCheck?{piece:order.piece,doType:orderCheck.doType,lines:orderCheck.lines,quantity:Number(orderCheck.quantity),removed:!!orderCleanup?.absent}:null,removed:true});
   }));
   return router;

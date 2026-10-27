@@ -35,10 +35,21 @@ export const LIBRES = [
   {key:'libre_coloris',sage:'Coloris',label:'Coloris',max:69,hint:/coloris|colou?r|couleur/i},
 ];
 export function newArticle(data = {}) {
-  return {id:Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),houseRef:'',ref:'',designation:'',original:'',famille:'',barcode:'',dimensions:'',matiere:'',qty:'',price:'',page:'',...Object.fromEntries(LIBRES.map(l=>[l.key,''])),validated:false,...data};
+  return {id:Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),houseRef:'',ref:'',designation:'',original:'',famille:'',barcode:'',dimensions:'',matiere:'',qty:'',price:'',amount:'',page:'',...Object.fromEntries(LIBRES.map(l=>[l.key,''])),validated:false,...data};
 }
 // Total des lignes (quantité × prix unitaire), arrondi au centime, pour le rapprochement avec le total de la proforma.
 export const linesTotal = rows => Math.round(rows.reduce((s,r)=>s+(Number(r.qty)||0)*(Number(r.price)||0),0)*100)/100;
+// Rapprochement ligne à ligne avec la proforma : quantité × prix unitaire face au montant de la ligne du document (au centime).
+export function lineAmountGap(row) {
+  const amount=row.amount;
+  if(amount===''||amount==null||!Number.isFinite(Number(amount)))return null;
+  return Math.round(((Number(row.qty)||0)*(Number(row.price)||0)-Number(amount))*100)/100;
+}
+// gaps : calcul différent du montant proforma ; outside : lignes sans montant proforma (ajoutées à la main) alors que le document en fournit.
+export function amountCheck(rows) {
+  const known=rows.filter(r=>lineAmountGap(r)!==null);
+  return {gaps:known.filter(r=>lineAmountGap(r)!==0),outside:known.length?rows.filter(r=>lineAmountGap(r)===null):[],known:known.length};
+}
 export function referenceAt(start,index) {
   const n=Number(start);
   return Number.isSafeInteger(n)&&n>0&&Number.isSafeInteger(n+index)?String(n+index):'';
@@ -65,11 +76,11 @@ export function exportValues(rows) {
 }
 HEADINGS.push(...LIBRES.map(l=>l.sage.trim()));
 // Brouillon complet (validé ou non) : ces en-têtes sont reconnus à la réimport pour remplir le mapping automatiquement.
-export const DRAFT_HEADINGS = ['Réf. article','Réf. fournisseur','Désignation française','Désignation fournisseur','Famille Sage','Code-barres','Dimensions','Matière','Qté','PU USD','Page PDF','Statut',...LIBRES.map(l=>l.sage.trim())];
-export const DRAFT_KEYS = ['houseRef','ref','designation','original','famille','barcode','dimensions','matiere','qty','price','page',null,...LIBRES.map(l=>l.key)];
+export const DRAFT_HEADINGS = ['Réf. article','Réf. fournisseur','Désignation française','Désignation fournisseur','Famille Sage','Code-barres','Dimensions','Matière','Qté','PU USD','Page PDF','Statut',...LIBRES.map(l=>l.sage.trim()),'Montant proforma USD'];
+export const DRAFT_KEYS = ['houseRef','ref','designation','original','famille','barcode','dimensions','matiere','qty','price','page',null,...LIBRES.map(l=>l.key),'amount'];
 export function draftValues(rows) {
   const num=v=>v===''||v==null||!Number.isFinite(Number(v))?'':Number(v);
-  return rows.map(r=>[r.houseRef,r.ref,r.designation,r.original,r.famille,r.barcode,r.dimensions,r.matiere,num(r.qty),num(r.price),r.page,r.sageCreated?'Créé dans Sage':r.sageExisting?'Déjà dans Sage':r.validated&&!articleErrors(r,rows).length?'Validé':'À valider',...LIBRES.map(l=>libreValue(r,l))]);
+  return rows.map(r=>[r.houseRef,r.ref,r.designation,r.original,r.famille,r.barcode,r.dimensions,r.matiere,num(r.qty),num(r.price),r.page,r.sageCreated?'Créé dans Sage':r.sageExisting?'Déjà dans Sage':r.validated&&!articleErrors(r,rows).length?'Validé':'À valider',...LIBRES.map(l=>libreValue(r,l)),num(r.amount)]);
 }
 export function csvCell(value) {
   let s=String(value??'');
