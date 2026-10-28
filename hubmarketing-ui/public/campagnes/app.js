@@ -899,9 +899,9 @@ function renderProducts() {
       ${filter === 'suggest' ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-lightbulb"></i><div class="grow">Produits en surstock (ventes 3 mois inférieures à la moitié du stock), classés par valeur de stock immobilisée. Bons candidats à remiser.</div></div>' : ''}
       ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">Produits en stock sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois, du moins vendu au plus vendu.</div></div>` : ''}
       <div class="table-wrap"><table class="tbl"><thead><tr>
-        <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
+        <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th class="num">CMUP HT</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
       </tr></thead><tbody>
-      ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked || readOnly, promoRef(p))).join('') : '<tr><td colspan="8" class="empty">Aucun produit ne correspond.</td></tr>'}
+      ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked || readOnly, promoRef(p))).join('') : '<tr><td colspan="9" class="empty">Aucun produit ne correspond.</td></tr>'}
       </tbody></table></div>
       ${rows.length > shown.length ? `<div class="more"><button class="btn soft sm" data-action="more">Afficher plus (${int(rows.length - shown.length)} restants)</button></div>` : ''}
     </div>`;
@@ -940,6 +940,12 @@ function kpi(color, icon, label, value, hint = '', valueClass = '', small = fals
   return `<div class="kpi">${inner}</div>`;
 }
 
+// Coût unitaire HT : CMUP du stock, à défaut prix d'achat Sage (même règle que le calcul des marges).
+function costCell(p) {
+  if (!(p.costHt > 0)) return '<td class="num muted">coût inconnu</td>';
+  return `<td class="num">${money(p.costHt)}${p.costSource === 'cmup' ? '' : '<div class="psub">prix d’achat</div>'}</td>`;
+}
+
 const depotDetail = (p) => DEPOTS.map((d) => `<span class="dep">${d.label} ${p.stockByDepot[d.key] || 0}</span>`).join(' ');
 
 function rotationCell(m) {
@@ -957,6 +963,7 @@ function catalogRow(p, isSel, locked, promo) {
     <td><div class="prow">${rowThumb(p.ref)}<div><div class="pname">${esc(p.name)}${promoBadge}</div><div class="psub">${esc(p.ref)}${p.supplier ? ` · ${esc(p.supplier)}` : ''}</div></div></div></td>
     <td>${p.family ? `<span class="chip">${esc(p.family)}</span>` : ''}</td>
     <td class="num">${money(p.priceTtc)}</td>
+    ${costCell(p)}
     <td><div><b>${int(p.stock)} u.</b> ${m.status === 'rupture' ? '<span class="badge red"><i class="fa-solid fa-triangle-exclamation"></i> Risque</span>' : ''}</div><div class="psub" title="Stock par dépôt">${depotDetail(p)}</div></td>
     <td>${rotationCell(m)}</td>
     <td class="num"><b style="color:#4f46e5">${int(m.sales3m)}</b></td>
@@ -1074,12 +1081,12 @@ function renderDecision() {
         </div>
       </div>
       <div class="table-wrap"><table class="tbl"><thead><tr>
-        ${sortTh('name', 'Produit')}${sortTh('priceTtc', 'Prix actuel TTC', true)}${sortTh('stock', 'Stock')}${sortTh('sales3m', 'Ventes 3 m', true)}${sortTh('rotation', 'Rotation')}${sortTh('marginPct', 'Marge init.', true)}
+        ${sortTh('name', 'Produit')}${sortTh('priceTtc', 'Prix actuel TTC', true)}${sortTh('costHt', 'CMUP HT', true)}${sortTh('stock', 'Stock')}${sortTh('sales3m', 'Ventes 3 m', true)}${sortTh('rotation', 'Rotation')}${sortTh('marginPct', 'Marge init.', true)}
         ${sortTh('remisePct', 'Remise', true)}${sortTh('discountedTtc', 'Prix remisé TTC', true)}${sortTh('discountedMarginPct', 'Marge remisée', true)}<th class="num">Action</th>
       </tr></thead><tbody>
-        ${shownLines.map((l) => decisionRow(l, rights)).join('') || `<tr><td colspan="10" class="empty">${lines.length ? 'Aucun produit ne correspond à la recherche.' : 'Aucun produit.'}</td></tr>`}
+        ${shownLines.map((l) => decisionRow(l, rights)).join('') || `<tr><td colspan="11" class="empty">${lines.length ? 'Aucun produit ne correspond à la recherche.' : 'Aucun produit.'}</td></tr>`}
       </tbody>
-      ${known.length ? `<tfoot><tr><td>Total</td><td></td><td>${int(known.reduce((a, l) => a + l.m.stock, 0))} u.</td><td class="num">${int(known.reduce((a, l) => a + l.m.sales3m, 0))}</td><td></td><td></td><td></td>
+      ${known.length ? `<tfoot><tr><td>Total</td><td></td><td></td><td>${int(known.reduce((a, l) => a + l.m.stock, 0))} u.</td><td class="num">${int(known.reduce((a, l) => a + l.m.sales3m, 0))}</td><td></td><td></td><td></td>
         <td class="num">${money(totals.potentialTtc)}</td><td class="num">${pct(totals.avgDiscountedMarginPct)}</td><td></td></tr></tfoot>` : ''}
       </table></div>
     </div>
@@ -1098,6 +1105,7 @@ const DECISION_SORT = {
   remisePct: (l) => l.item.remisePct,
   discountedTtc: (l) => l.m?.discountedTtc,
   discountedMarginPct: (l) => l.m?.discountedMarginPct,
+  costHt: (l) => (l.product?.costHt > 0 ? l.product.costHt : null),
 };
 function filterSortDecision(lines) {
   const { q, sortKey, sortDir } = state.decision;
@@ -1126,13 +1134,14 @@ function sortTh(key, label, num = false) {
 
 function decisionRow({ item, product: p, m }, rights) {
   if (!p) {
-    return `<tr><td><div class="pname">${esc(item.name || item.ref)}</div><div class="psub">${esc(item.ref)} · introuvable dans Sage</div></td><td colspan="8"></td>
+    return `<tr><td><div class="pname">${esc(item.name || item.ref)}</div><div class="psub">${esc(item.ref)} · introuvable dans Sage</div></td><td colspan="9"></td>
       <td class="num">${!rights.remove ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>`}</td></tr>`;
   }
   const alert = m.marginAlert && item.remisePct > 0;
   return `<tr>
     <td><div class="prow">${rowThumb(p.ref)}<div><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.taxKnown ? ` · TGC ${int(p.taxRate)} %` : ' · <span class="bad-t">TGC inconnue</span>'}</div></div></div></td>
     <td class="num">${money(p.priceTtc)}</td>
+    ${costCell(p)}
     <td><b>${int(p.stock)} u.</b><div class="psub">${depotDetail(p)}</div></td>
     <td class="num">${int(m.sales3m)}</td>
     <td>${rotationCell(m)}</td>
