@@ -144,9 +144,9 @@ export function computeAdditionReview(add, {
 }
 
 // Décisions de la direction (key -> 'apply' | 'skip' | 'manual').
+//  - 'manual' (entrée faite à la main dans Sage) est possible sur toute ligne, malgré les alertes.
 //  - Ligne Sage : 'apply' par défaut sans alerte ; avec alerte, décision obligatoire (validation refusée sinon).
-//  - Ligne à gamme : 'manual' (saisie faite dans Sage) ou 'skip' ; sans décision, elle reste en attente.
-//  - Ligne sans PU HT : seulement 'skip' ; sinon elle reste en attente jusqu'à ce que le PU HT soit renseigné.
+//  - Ligne à gamme ou sans PU HT : 'manual' ou 'skip' ; sans décision, elle reste en attente.
 export function planAdditions(review, decisions = {}) {
   const apply = [];
   const manual = [];
@@ -157,7 +157,7 @@ export function planAdditions(review, decisions = {}) {
     const d = decisions[r.key] || (r.mode === 'sage' && !r.needsDecision ? 'apply' : '');
     if (d === 'skip') skip.push(r);
     else if (r.mode === 'sage' && d === 'apply') apply.push(r);
-    else if (r.mode === 'manual' && d === 'manual') manual.push(r);
+    else if (d === 'manual') manual.push(r);
     else if (r.mode === 'sage') undecided.push(r.key);
   }
   if (undecided.length) {

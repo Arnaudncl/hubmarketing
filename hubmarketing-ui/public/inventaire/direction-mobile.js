@@ -6,7 +6,7 @@
 // Mêmes contrôles et même API que le back office bureau (/inventaire/direction).
 import { icon } from './vendor/icons.js';
 import { api, esc, fmtF, fmtQty, signed, frDate, frDateTime, toast, modal, confirmBox } from './common.js';
-import { createAdditionDecisions, decisionButtons, modeLabel, controlText, validateAddition, rejectAddition } from './additions-ui.js';
+import { createAdditionDecisions, decisionButtons, modeLabel, controlText, validateAddition, rejectAddition, needsSageService, sageUnavailableText } from './additions-ui.js';
 
 const DOC_TYPES = { '0-3': 'BL', '0-6': 'Facture', '0-7': 'Facture compta.', '3-30': 'Ticket caisse', '1-12': 'Commande', '1-13': 'BL achat', '1-16': 'Facture achat', '1-17': 'Facture achat' };
 
@@ -114,7 +114,7 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
         <div><span>Valeur au PU HT</span><b>${fmtF(totals.value)}</b></div>
         <div><span>Sans PU HT</span><b class="${totals.noPu ? 'neg' : ''}">${totals.noPu}</b></div>
       </div>
-      ${editable && can('inventory.validate') && !sageOk ? `<div class="inv-alert">${icon('alert-triangle', 18)}<div><b>Entrée Sage indisponible pour ${esc(add.database)}</b><p>${esc(rv.sage?.error || 'Service injoignable.')} Les coloris et les lignes ignorées restent traitables.</p></div></div>` : ''}
+      ${editable && can('inventory.validate') && !sageOk && needsSageService(rv) ? `<div class="inv-alert">${icon('alert-triangle', 18)}<div><b>Ajout automatique impossible sur ${esc(add.database)}</b><p>${esc(sageUnavailableText(add.database))}</p></div></div>` : ''}
       ${totals.noPu ? `<div class="inv-alert">${icon('alert-triangle', 18)}<div><b>${totals.noPu} article(s) sans PU HT</b><p>Renseignez le prix d'achat dans la fiche article Sage puis actualisez, ou ignorez la ligne.</p></div></div>` : ''}
       <button class="btn soft sm" data-dir="add-refresh" style="align-self:flex-end">${icon('history', 14)} Actualiser</button>
       ${rv.rows.map((r) => addLineCard(r, editable)).join('')}

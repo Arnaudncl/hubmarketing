@@ -68,6 +68,7 @@ test('sans PU HT : ligne bloquée, seulement « ignorer » ; PU HT renseigné de
   assert.equal(blocked.totals.noPu, 1);
   assert.ok(planAdditions(blocked, { A: 'apply' }).error);
   assert.equal(planAdditions(blocked, { A: 'skip' }).skip.length, 1);
+  assert.equal(planAdditions(blocked, { A: 'manual' }).manual.length, 1); // ajouté à la main malgré l'alerte
   const fixed = computeAdditionReview(add, ctx('A', act));
   assert.equal(fixed.rows[0].mode, 'sage');
   assert.equal(planAdditions(fixed).apply.length, 1);
@@ -94,6 +95,8 @@ test('plan : alerte non tranchée refusée ; statut après traitement', () => {
   const refused = planAdditions(review);
   assert.deepEqual(refused.undecided, ['A']);
   assert.equal(planAdditions(review, { A: 'skip' }).apply.length, 1);
+  const manualA = planAdditions(review, { A: 'manual' });
+  assert.deepEqual([manualA.manual.map((r) => r.key), manualA.apply.map((r) => r.key)], [['A'], ['B']]);
   const lines = add.lines.map((l) => ({ ...l }));
   assert.equal(statusAfterAdditions(lines), 'submitted');
   lines[0].done = { how: 'sage', ok: false, error: 'x' };

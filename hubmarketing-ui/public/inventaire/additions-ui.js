@@ -1,16 +1,20 @@
 // Ajouts de quantité côté direction : règles d'affichage et de validation partagées par l'onglet Direction
 // de la page Magasin (direction-mobile.js) et le back office bureau (direction.js).
-//  - Ligne « sage »    : Appliquer (entrée de stock par SageStockApi) ou Ignorer ; décision obligatoire si alerte.
+//  - Ligne « sage »    : Appliquer (entrée de stock par SageStockApi), Saisi dans Sage ou Ignorer ; décision obligatoire si alerte.
 //  - Ligne « manual »  : article à gamme, entrée à saisir dans Sage par coloris puis « Saisi dans Sage », ou Ignorer.
-//  - Ligne « blocked » : sans PU HT ; Ignorer, ou renseigner le prix d'achat dans Sage puis Actualiser.
+//  - Ligne « blocked » : sans PU HT ; Saisi dans Sage, Ignorer, ou renseigner le prix d'achat dans Sage puis Actualiser.
+// « Saisi dans Sage » permet d'ajouter malgré les alertes : la direction fait l'entrée elle-même dans Sage.
 import { api, esc, fmtF, fmtQty, frDate, modal, confirmBox, toast } from './common.js';
 
 export const ADD_STATUS_TONE = { submitted: 'amber', partial: 'amber', validated: 'green', rejected: 'red', cancelled: '' };
 const CHOICES = {
-  sage: [['apply', 'Appliquer'], ['skip', 'Ignorer']],
+  sage: [['apply', 'Appliquer'], ['manual', 'Saisi dans Sage'], ['skip', 'Ignorer']],
   manual: [['manual', 'Saisi dans Sage'], ['skip', 'Ignorer']],
-  blocked: [['skip', 'Ignorer']],
+  blocked: [['manual', 'Saisi dans Sage'], ['skip', 'Ignorer']],
 };
+// Le service d'ajustement n'est nécessaire que pour les lignes « Appliquer » encore possibles.
+export const needsSageService = (review) => review.rows.some((r) => r.mode === 'sage');
+export const sageUnavailableText = (database) => `Sur ${database}, House Insight ne peut pas ajouter le stock dans Sage tout seul : faites l’entrée dans Sage puis choisissez « Saisi dans Sage », ou « Ignorer ».`;
 
 export function createAdditionDecisions() {
   let decisions = {};

@@ -6,7 +6,7 @@
 import {
   api, esc, fmtF, fmtInt, fmtQty, signed, frDate, frDateTime, toast, ensureSession, logout, modal, confirmBox, $,
 } from './common.js';
-import { ADD_STATUS_TONE, createAdditionDecisions, decisionButtons, modeLabel, controlText, validateAddition, rejectAddition } from './additions-ui.js';
+import { ADD_STATUS_TONE, createAdditionDecisions, decisionButtons, modeLabel, controlText, validateAddition, rejectAddition, needsSageService, sageUnavailableText } from './additions-ui.js';
 
 const state = {
   me: null,
@@ -128,7 +128,7 @@ function renderAddReview() {
       <div class="kpi ${und ? 'warn' : ''}"><span>Alertes à trancher</span><b>${fmtInt(und)}</b></div>
     </div>
     ${!reportingEnabled ? '<div class="card warn small">Base de reporting indisponible : contrôle achats/ventes non fait.</div>' : ''}
-    ${editable && can('inventory.validate') && !sageOk ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> Entrée Sage indisponible pour ${esc(add.database)} : ${esc(rv.sage?.error || 'service injoignable.')} Les coloris et les lignes ignorées restent traitables.</div>` : ''}
+    ${editable && can('inventory.validate') && !sageOk && needsSageService(rv) ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> <b>Ajout automatique impossible sur ${esc(add.database)}</b> : ${esc(sageUnavailableText(add.database))}</div>` : ''}
     ${totals.noPu ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> <b>${totals.noPu} article(s) sans PU HT</b> : renseignez le prix d'achat dans la fiche article Sage puis actualisez, ou ignorez la ligne.</div>` : ''}
     ${totals.manual ? `<div class="card small"><i class="fa-solid fa-palette"></i> ${totals.manual} article(s) à gamme : saisissez l'entrée de stock dans Sage sur le bon coloris, puis choisissez « Saisi dans Sage ».</div>` : ''}
     <div class="tbl-wrap"><table class="tbl"><thead><tr>

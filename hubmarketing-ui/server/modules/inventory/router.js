@@ -88,13 +88,17 @@ export function createInventoryRouter({
   // Base explicite (ajouts de quantité) : '' = base lue par House Insight, avec la base de session administrateur.
   const mainDatabase = () => String(readDatabase() || '').trim().toUpperCase();
   const addDatabases = () => [...new Set([mainDatabase(), ...databases.map((d) => String(d).trim().toUpperCase())].filter(Boolean))];
-  const pickDatabase = (raw) => { const d = String(raw || '').trim().toUpperCase() || mainDatabase(); return addDatabases().includes(d) ? d : null; };
+  // Choix de la base réservé à l'administrateur ; les autres comptes travaillent sur la base principale (HOUSE).
+  const databasesFor = (req) => (req.invUser.permissions.has('admin') ? addDatabases() : [mainDatabase()]);
+  const pickDatabase = (raw, req) => { const d = String(raw || '').trim().toUpperCase() || mainDatabase(); return databasesFor(req).includes(d) ? d : null; };
   const runOn = (db) => (db && runQueryOn ? (sql, p) => runQueryOn(db, sql, p) : runQuery);
   // Achats et ventes : HOUSE_REPORTING pour la base principale, la base elle-même sinon (connexion en anglais pour les dates).
   const reportingOn = (db) => (!db || db === mainDatabase() ? (isReportingEnabled() ? runReportingQuery : null)
     : runQueryOn ? (sql, p) => runQueryOn(db, sql, p, { reporting: true }) : null);
   const stockApiFor = (db) => (sageApiFor ? sageApiFor(db) : db === mainDatabase() ? sageApi : null);
-  const badDatabase = (res) => res.status(400).json({ error: `Base Sage non autorisée (choix possibles : ${addDatabases().join(', ')}).` });
+  const badDatabase = (res, req) => res.status(400).json({ error: req.invUser.permissions.has('admin')
+    ? `Base Sage non autorisée (choix possibles : ${addDatabases().join(', ')}).`
+    : `Seul l’administrateur peut choisir une autre base que ${mainDatabase()}.` });
 
   // ── Référentiels Sage ──────────────────────────────────────────────────────
   const depots = (db = '') => cached(`depots:${db || `${readDatabase()}:${scopedDatabase()}`}`, async () => {
@@ -203,7 +207,7 @@ export function createInventoryRouter({
         username: u.username, displayName: u.displayName || '', roleLabel: u.roleLabel,
         applications: effectiveApplications(u),
         permissions: [...u.permissions].filter((p) => can(req, p)).filter((p) => p.startsWith('inventory.') || p === 'sales.create' || p === 'admin' || p === 'labels.print'),
-        depots: (await depots()).map((d) => d.name), addDatabases: addDatabases(), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
+        depots: (await depots()).map((d) => d.name), addDatabases: databasesFor(req), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
       });
     } catch (e) { fail(res, e, 'Lecture des dépôts Sage impossible'); }
   });
@@ -435,8 +439,8 @@ export function createInventoryRouter({
     try {
       const code = String(req.query.code || '').trim().toUpperCase().slice(0, 64);
       if (!code) return res.status(400).json({ error: 'Référence ou code-barres manquant.' });
-      const db = pickDatabase(req.query.database);
-      if (!db) return badDatabase(res);
+      const db = pickDatabase(req.query.database, req);
+      if (!db) return badDatabase(res, req);
       const depot = await depotByName(req.query.depot, db) || (await depots(db))[0];
       if (!depot) return res.status(400).json({ error: `Aucun dépôt magasin dans ${db}.` });
       let article = await findArticle(code, db);
@@ -466,8 +470,8 @@ export function createInventoryRouter({
     try {
       const q = cleanText(req.query.q, 60);
       if (q.length < 2) return res.json({ rows: [] });
-      const db = pickDatabase(req.query.database);
-      if (!db) return badDatabase(res);
+      const db = pickDatabase(req.query.database, req);
+      if (!db) return badDatabase(res, req);
       const depot = await depotByName(req.query.depot, db) || (await depots(db))[0];
       if (!depot) return res.status(400).json({ error: `Aucun dépôt magasin dans ${db}.` });
       const words = q.split(/\s+/).filter(Boolean).slice(0, 5);
@@ -516,8 +520,8 @@ export function createInventoryRouter({
 
   router.post('/additions', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
     try {
-      const db = pickDatabase(req.body?.database);
-      if (!db) return badDatabase(res);
+      const db = pickDatabase(req.body?.database, req);
+      if (!db) return badDatabase(res, req);
       const depot = await depotByName(req.body?.depot, db);
       if (!depot) return res.status(400).json({ error: 'Choisissez un dépôt.' });
       const parsed = sanitizeAdditionLines(req.body?.lines);
@@ -581,7 +585,7 @@ export function createInventoryRouter({
   // Service d'ajustement de la base de l'ajout : il doit écrire dans cette base, sinon validation bloquée.
   const additionSageStatus = async (db) => {
     const api = stockApiFor(db);
-    if (!api) return { ok: false, database: db, error: `Aucun service d’ajustement Sage pour ${db} (SAGE_STOCK_API_URL_${db.replace(/\W/g, '_')}).` };
+    if (!api) return { ok: false, database: db, error: `Sur ${db}, House Insight ne peut pas ajouter le stock dans Sage tout seul.` };
     const s = await api.status().catch((e) => ({ ok: false, error: e.message }));
     const mismatch = !!(s.ok && s.database && s.database.toUpperCase() !== db);
     return { ...s, expected: db, mismatch, error: mismatch ? `Le service d’ajustement écrit dans ${s.database}, pas dans ${db}.` : s.error || '' };
