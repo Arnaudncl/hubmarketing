@@ -48,10 +48,11 @@ test('périodes de surstock : couverture au-delà de la durée visée', () => {
   assert.equal(m.targetMonths, 12);
 });
 
-test('non / peu vendus : ventes 12 mois, stock présent depuis 6 mois au moins', () => {
-  assert.equal(slowStatus({ stock: 10, sales12: 0, lastReceipt: '2026-01-01' }, 0, today), 'unsold');
-  assert.equal(slowStatus({ stock: 50, sales12: 3, lastReceipt: '2025-12-01' }, 0, today), 'slow');
-  assert.equal(slowStatus({ stock: 10, sales12: 0, lastReceipt: '2026-08-01' }, 0, today), ''); // nouveauté
+test('non / peu vendus : ventes 3 mois, stock présent depuis 3 mois au moins', () => {
+  assert.equal(slowStatus({ stock: 10, sales12: 40, lastReceipt: '2026-01-01' }, 0, today), 'unsold');
+  assert.equal(slowStatus({ stock: 1696, sales12: 300, lastReceipt: '2025-12-01' }, 79, today), 'slow'); // 4,7 % vendus en 3 mois
+  assert.equal(slowStatus({ stock: 50, sales12: 3, lastReceipt: '2025-12-01' }, 8, today), ''); // 16 % vendus
+  assert.equal(slowStatus({ stock: 10, sales12: 0, lastReceipt: '2026-09-01' }, 0, today), ''); // nouveauté
   assert.equal(slowStatus({ stock: 10, sales12: 0, lastReceipt: '' }, 0, today), 'unsold'); // réception plus ancienne que 24 mois
 });
 

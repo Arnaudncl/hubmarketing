@@ -22,11 +22,11 @@ export const SALES_WINDOW_DAYS = 90;
 export const SLOW_RATIO = 0.1;
 // Archipel : un import couvre plusieurs mois. Avec l'historique (ventes 12 mois, dernière réception) :
 // surstock = couverture (stock ÷ ventes mensuelles) au-delà de la durée visée pour la catégorie ;
-// un arrivage de moins de RECENT_MONTHS n'est pas encore jugé ; « non / peu vendu » ne concerne que le
-// stock présent depuis au moins SLOW_AGE_MONTHS.
+// un arrivage de moins de RECENT_MONTHS n'est pas encore jugé ; « non / peu vendu » (ventes 3 mois) ne
+// concerne que le stock présent depuis au moins SLOW_AGE_MONTHS.
 export const DEFAULT_COVERAGE_MONTHS = 12;
 export const RECENT_MONTHS = 3;
-export const SLOW_AGE_MONTHS = 6;
+export const SLOW_AGE_MONTHS = 3;
 // Périodes de surstock selon la couverture (stock ÷ ventes mensuelles sur 12 mois), en mois ;
 // aucune vente sur 12 mois = plus de 5 ans. « Moins d'1 an » : catégories visées à moins de 12 mois.
 export const SURSTOCK_LEVELS = [
@@ -256,17 +256,16 @@ export function suggestProducts(products, salesByRef, { exclude = new Set(), lim
     .slice(0, limit);
 }
 
-// Écoulement d'un produit en stock : 'unsold' (aucune vente), 'slow' (< SLOW_RATIO du stock vendu), '' sinon.
-// Avec l'historique : ventes 12 mois, et seulement pour un stock présent depuis SLOW_AGE_MONTHS ou plus
-// (une nouveauté qui vient d'arriver n'est pas un invendu). Sans historique : ventes 3 mois.
+// Écoulement d'un produit en stock sur les 3 derniers mois : 'unsold' (aucune vente), 'slow' (< SLOW_RATIO
+// du stock vendu), '' sinon. Avec l'historique, un stock arrivé depuis moins de SLOW_AGE_MONTHS n'est pas
+// jugé (une nouveauté qui vient d'arriver n'est pas un invendu).
 export function slowStatus(product, sales3m = 0, today = new Date()) {
   const stock = Math.max(0, num(product?.stock));
   if (!(stock > 0)) return '';
-  let sales = Math.max(0, num(sales3m));
+  const sales = Math.max(0, num(sales3m));
   if (hasHistory(product)) {
     const age = monthsSince(product.lastReceipt, today);
     if (age !== null && age < SLOW_AGE_MONTHS) return '';
-    sales = Math.max(0, product.sales12);
   }
   if (sales <= 0) return 'unsold';
   return sales / stock < SLOW_RATIO ? 'slow' : '';

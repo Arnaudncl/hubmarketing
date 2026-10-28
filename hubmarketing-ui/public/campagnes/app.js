@@ -835,6 +835,9 @@ function renderProducts() {
   const levelCount = SURSTOCK_LEVELS.map((l) => [...levelCache.values()].filter((v) => v === l.level).length);
   const families = [...new Set(all.map((p) => p.family).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
   const { q, family, filter, limit, category, sub, level } = state.catalog;
+  // 'priority' = surstock ET non / peu vendus sur 3 mois (les deux indicateurs se combinent)
+  const has = (key) => filter === key || (filter === 'priority' && (key === 'surstock' || key === 'slow'));
+  const priority = withStock.filter((p) => statusCache.get(p.ref) === 'surstock' && slowCache.get(p.ref)).length;
 
   let rows;
   if (filter === 'suggest') {
@@ -850,14 +853,18 @@ function renderProducts() {
       if (needle && !`${p.ref} ${p.name} ${p.family} ${p.category} ${p.subCategory} ${p.supplier}`.toLowerCase().includes(needle)) return false;
       if (filter === 'stock' && p.stock <= 0) return false;
       if (['surstock', 'ok', 'rupture', 'recent'].includes(filter) && (p.stock <= 0 || statusCache.get(p.ref) !== filter)) return false;
-      if (filter === 'slow' && !slowCache.get(p.ref)) return false;
-      if (filter === 'surstock' && level && levelCache.get(p.ref) !== level) return false;
+      if (filter === 'priority' && (p.stock <= 0 || statusCache.get(p.ref) !== 'surstock')) return false;
+      if (has('slow') && !slowCache.get(p.ref)) return false;
+      if (has('surstock') && level && levelCache.get(p.ref) !== level) return false;
       return true;
     });
-    if (filter === 'slow') {
+    if (filter === 'priority') {
+      // Les moins vendus sur 3 mois d'abord, puis le surstock le plus long, puis la plus forte valeur immobilisée.
+      rows.sort((a, b) => (salesOf(a.ref) - salesOf(b.ref)) || ((levelCache.get(b.ref) || 0) - (levelCache.get(a.ref) || 0))
+        || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
+    } else if (filter === 'slow') {
       // Les moins vendus d'abord, puis la plus forte valeur de stock immobilisée.
-      const sold = (p) => (Number.isFinite(p.sales12) ? p.sales12 : salesOf(p.ref));
-      rows.sort((a, b) => (sold(a) - sold(b)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
+      rows.sort((a, b) => (salesOf(a.ref) - salesOf(b.ref)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
     } else if (filter === 'surstock' && state.stockAge?.ok) {
       // Du plus critique au plus léger, puis la plus forte valeur de stock immobilisée.
       rows.sort((a, b) => ((levelCache.get(b.ref) || 0) - (levelCache.get(a.ref) || 0)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
@@ -886,7 +893,7 @@ function renderProducts() {
       ? `Tout décocher${scope ? ` « ${esc(scope)} »` : ''} (${int(selInRows)})`
       : `Tout cocher${scope ? ` « ${esc(scope)} »` : ''} (${int(eligible.length)})`;
   const bulkTitle = `Coche ou décoche tous les produits correspondant aux filtres (catégorie, famille, recherche, statut)${inPromo ? ` — ${inPromo} produit(s) déjà en promotion sur la période exclus` : ''}`;
-  const kf = (key) => `data-action="kpi-filter" data-filter="${key}" aria-pressed="${filter === key}"`;
+  const kf = (key) => `data-action="kpi-filter" data-filter="${key}" aria-pressed="${key === 'priority' ? filter === key : has(key)}"`;
   const catChip = category
     ? `<span class="chip on">${esc(category)}${sub ? ` › ${esc(sub)}` : ''} <button class="chip-x" data-action="cat-clear" title="Retirer le filtre catégorie" aria-label="Retirer le filtre catégorie">×</button></span>`
     : '';
@@ -897,9 +904,7 @@ function renderProducts() {
     ? kpi('purple', 'fa-basket-shopping', 'Sélection libre', `${int(selected.size)} produit(s)`, 'Campagne à créer', '', true)
     : kpi('purple', 'fa-calendar-days', 'Période active', esc(c.name), `${frDate(c.startDate)} → ${frDate(c.endDate)}`, '', true);
   const history = !!state.stockAge?.ok;
-  const slowHint = history
-    ? `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % vendus en 12 mois (stock de plus de ${SLOW_AGE_MONTHS} mois)`
-    : `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % du stock écoulé`;
+  const slowHint = `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % du stock vendu${history ? ` (stock de plus de ${SLOW_AGE_MONTHS} mois)` : ''}`;
   const surstockHint = history ? SURSTOCK_LEVELS.map((l, i) => [l, levelCount[i]]).filter(([l, n]) => l.level !== 1 || n > 0).map(([l, n]) => `${int(n)} ${l.label}`).join(' · ') : 'Ventes 3 mois < 0,5 × stock';
 
   $('#tab-products').innerHTML = `${head}
@@ -909,7 +914,8 @@ function renderProducts() {
       ${kpi('blue', 'fa-box-open', 'Références en stock', int(withStock.length), 'Normandie + Magenta + Expo MA', '', false, kf('stock'))}
       ${kpi('red', 'fa-triangle-exclamation', 'Alertes rupture', int(ruptures), 'Ventes 3 mois > 1,2 × stock', 'bad-t', false, kf('rupture'))}
       ${kpi('amber', 'fa-rotate', 'Produits en surstock', int(surstock), surstockHint, '', false, kf('surstock'))}
-      ${kpi('slate', 'fa-snowflake', history ? 'Non / peu vendus' : 'Non / peu vendus (3 mois)', int(unsold + slow), slowHint, '', false, kf('slow'))}
+      ${kpi('slate', 'fa-snowflake', 'Non / peu vendus (3 mois)', int(unsold + slow), slowHint, '', false, kf('slow'))}
+      ${kpi('red', 'fa-fire', 'À déstocker en priorité', int(priority), 'En surstock et non / peu vendus sur 3 mois', priority ? 'bad-t' : '', false, kf('priority'))}
       ${lastKpi}
     </div>
     ${slowCategoriesCard(all)}
@@ -920,7 +926,7 @@ function renderProducts() {
           <input type="search" class="field sm" style="width:260px" placeholder="Référence, désignation, fournisseur" value="${esc(q)}" data-input="catalog-q" aria-label="Rechercher un produit">
           <select class="field sm" data-input="catalog-family" aria-label="Famille"><option value="">Toutes les familles</option>${families.map((f) => `<option ${f === family ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select>
           <select class="field sm" data-input="catalog-filter" aria-label="Filtre">
-            ${[['all', 'Tous les produits'], ['stock', 'En stock'], ['suggest', 'Propositions (surstock)'], ['surstock', 'Surstock'], ['slow', 'Non / peu vendus'], ['recent', 'Arrivages récents'], ['ok', 'Équilibré'], ['rupture', 'Rupture'], ['selected', 'Sélectionnés']]
+            ${[['all', 'Tous les produits'], ['stock', 'En stock'], ['suggest', 'Propositions (surstock)'], ['surstock', 'Surstock'], ['slow', 'Non / peu vendus (3 mois)'], ['priority', 'Surstock + non / peu vendus'], ['recent', 'Arrivages récents'], ['ok', 'Équilibré'], ['rupture', 'Rupture'], ['selected', 'Sélectionnés']]
               .map(([v, l]) => `<option value="${v}" ${v === filter ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
           <button class="btn soft sm" data-action="toggle-all" ${bulkDisabled ? 'disabled' : ''} title="${esc(bulkTitle)}"><i class="fa-solid fa-${allRowsSelected ? 'square-minus' : 'square-check'}"></i> ${bulkLabel}</button>
@@ -929,9 +935,10 @@ function renderProducts() {
       ${pw.ready && inPromo ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-tags"></i><div class="grow">${int(inPromo)} produit(s) de cette liste sont déjà en promotion dans Sage entre le ${frDate(c.startDate)} et le ${frDate(c.endDate)} : « Tout cocher » les ignore (badge <span class="badge amber">En promo</span>).</div></div>` : ''}
       ${pw.error ? `<div class="notice error" style="margin:16px 20px 0"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Impossible de vérifier les promotions Sage en cours sur la période : ${esc(pw.error)}. « Tout cocher » est désactivé. <button class="btn soft sm" data-action="reload-promo-window">Réessayer</button></div></div>` : ''}
       ${filter === 'suggest' ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-lightbulb"></i><div class="grow">Produits en surstock (ventes 3 mois inférieures à la moitié du stock), classés par valeur de stock immobilisée. Bons candidats à remiser.</div></div>' : ''}
-      ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">${history ? `Produits en stock depuis au moins ${SLOW_AGE_MONTHS} mois, sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 12 derniers mois` : `Produits en stock sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois`}, du moins vendu au plus vendu.</div></div>` : ''}
+      ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">Produits en stock${history ? ` depuis au moins ${SLOW_AGE_MONTHS} mois` : ''}, sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois, du moins vendu au plus vendu. Cliquez aussi sur « Produits en surstock » pour ne garder que ceux en surstock.</div></div>` : ''}
+      ${filter === 'priority' ? `<div class="notice error" style="margin:16px 20px 0"><i class="fa-solid fa-fire"></i><div class="grow"><b>À déstocker en priorité</b> : produits en surstock <b>et</b> sans vente ou presque sur les 3 derniers mois${history ? ` (stock de plus de ${SLOW_AGE_MONTHS} mois)` : ''}. Triés du moins vendu au plus vendu, puis du surstock le plus long. Cliquez sur un des deux indicateurs pour retirer ce critère.</div></div>` : ''}
       ${filter === 'surstock' && history ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-hourglass-half"></i><div class="grow">Stock qui couvre plus de mois de ventes (12 derniers mois) que la durée visée pour sa catégorie. Les arrivages récents ne sont pas comptés. Durées réglées par l’administrateur (onglet Administration). Période selon la couverture : 1 à 2 ans, 2 à 3 ans, 3 à 5 ans, plus de 5 ans (ou aucune vente sur 12 mois).</div></div>' : ''}
-      ${filter === 'surstock' && history ? `<div class="chips" style="margin:12px 20px 0">${[[0, 'Toutes les périodes', levelCount.reduce((a, b) => a + b, 0)], ...SURSTOCK_LEVELS.map((l, i) => [l.level, l.label.charAt(0).toUpperCase() + l.label.slice(1), levelCount[i]]).filter(([v, , n]) => v !== 1 || n > 0)]
+      ${has('surstock') && history ? `<div class="chips" style="margin:12px 20px 0">${[[0, 'Toutes les périodes', levelCount.reduce((a, b) => a + b, 0)], ...SURSTOCK_LEVELS.map((l, i) => [l.level, l.label.charAt(0).toUpperCase() + l.label.slice(1), levelCount[i]]).filter(([v, , n]) => v !== 1 || n > 0)]
         .map(([v, l, n]) => `<button class="chip-btn ${level === v ? 'on' : ''}" data-action="surstock-level" data-level="${v}" aria-pressed="${level === v}">${l} (${int(n)})</button>`).join('')}</div>` : ''}
       <div class="table-wrap"><table class="tbl"><thead><tr>
         <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th class="num">CMUP HT</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
@@ -959,7 +966,7 @@ function slowCategoriesCard(all) {
   const subs = category ? slowRanking(all.filter((p) => p.category === category), salesOf, (p) => p.subCategory) : [];
   return `<div class="card pad cat-card">
     <div class="cat-head">
-      <h3><i class="fa-solid fa-ranking-star" style="color:#d97706"></i> Moins bien vendus par catégorie <span class="muted small">(${state.stockAge?.ok ? `12 derniers mois, stock de plus de ${SLOW_AGE_MONTHS} mois` : "3 derniers mois"}, classés par stock immobilisé au CMUP)</span></h3>
+      <h3><i class="fa-solid fa-ranking-star" style="color:#d97706"></i> Moins bien vendus par catégorie <span class="muted small">(non ou peu vendus sur 3 mois${state.stockAge?.ok ? `, stock de plus de ${SLOW_AGE_MONTHS} mois` : ''}, classés par stock immobilisé au CMUP)</span></h3>
       ${cats.length > 8 ? `<button class="btn light sm" data-action="cat-all">${showAllCats ? 'Réduire' : `Voir les ${cats.length} catégories`}</button>` : ''}
     </div>
     <div class="cat-grid">${shownCats.map((g) => tile(g, `data-action="cat-filter" data-cat="${esc(g.key)}"`, category === g.key && !sub)).join('')}</div>
@@ -2797,8 +2804,15 @@ document.addEventListener('click', (ev) => {
   }
   else if (action === 'new-period') openPeriodModal('create');
   else if (action === 'kpi-filter') {
-    state.catalog.filter = state.catalog.filter === el.dataset.filter ? 'all' : el.dataset.filter;
-    state.catalog.level = 0;
+    const cur = state.catalog.filter; const key = el.dataset.filter;
+    const pair = { surstock: 'slow', slow: 'surstock' };
+    let next;
+    if (pair[key] && cur === 'priority') next = pair[key]; // retire ce critère, garde l'autre
+    else if (pair[key] && cur === pair[key]) next = 'priority'; // ajoute ce critère à l'autre
+    else next = cur === key ? 'all' : key;
+    const keepsLevel = ['priority', 'surstock'];
+    if (!keepsLevel.includes(next) || !keepsLevel.includes(cur)) state.catalog.level = 0;
+    state.catalog.filter = next;
     state.catalog.limit = 150; renderProducts();
   }
   else if (action === 'cat-filter') {
