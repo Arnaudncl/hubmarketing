@@ -2348,6 +2348,8 @@ app.use('/api/inventaire', createInventoryRouter({
   salesLinesTable: TABLE_SALES_LINES,
   salesFilterSql: SAGE_SALES_TODAY_BASE_FILTER,
   stockTable: TABLE_STOCK,
+  gammeTable: TABLE_ARTGAMME,
+  gamStockTable: TABLE_GAMSTOCK,
   depotNames: String(process.env.INVENTORY_DEPOTS || 'NORMANDIE,MAGENTA,EXPO MA').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
   readDatabase: () => globalSageDatabase(),
   scopedDatabase: () => scopedSageDatabase(),

@@ -2,15 +2,18 @@
 //  - Liste des inventaires à régulariser envoyés par les vendeurs.
 //  - Écran « Écarts » : chaque changement (théorique → compté, stock Sage actuel → quantité envoyée,
 //    ventes et achats, alertes) est visible et tranché AVANT le bouton « Approuver & Ajuster Sage 100 ».
+//  - Ajouts de quantité des vendeurs : contrôle achats/ventes, PU HT manquant, coloris, puis entrée de stock Sage.
 // Mêmes contrôles et même API que le back office bureau (/inventaire/direction).
 import { icon } from './vendor/icons.js';
 import { api, esc, fmtF, fmtQty, signed, frDate, frDateTime, toast, modal, confirmBox } from './common.js';
+import { createAdditionDecisions, decisionButtons, modeLabel, controlText, validateAddition, rejectAddition } from './additions-ui.js';
 
 const DOC_TYPES = { '0-3': 'BL', '0-6': 'Facture', '0-7': 'Facture compta.', '3-30': 'Ticket caisse', '1-12': 'Commande', '1-13': 'BL achat', '1-16': 'Facture achat', '1-17': 'Facture achat' };
 
 export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }) {
   const can = (p) => me.permissions.includes(p);
-  const st = { list: [], loading: false, error: '', sage: null, review: null, decisions: {}, filter: 'gaps', recount: new Set(), active: false };
+  const st = { list: [], additions: [], addReview: null, loading: false, error: '', sage: null, review: null, decisions: {}, filter: 'gaps', recount: new Set(), active: false };
+  const addDec = createAdditionDecisions();
   const sageReady = () => !!(st.sage?.ok && !st.sage.mismatch && !st.sage.scoped);
   const decisionOf = (r) => st.decisions[r.ref] || (r.needsDecision ? '' : 'apply');
   const applyRows = () => st.review.rows.filter((r) => r.pushable && decisionOf(r) === 'apply');
@@ -19,11 +22,13 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
   async function open() {
     st.active = true;
     st.review = null;
+    st.addReview = null;
     st.loading = true;
     render();
     try {
-      const [{ rows }, sage] = await Promise.all([api('/'), api('/sage-status').catch((e) => ({ ok: false, error: e.message }))]);
+      const [{ rows }, sage, additions] = await Promise.all([api('/'), api('/sage-status').catch((e) => ({ ok: false, error: e.message })), api('/additions').catch(() => ({ rows: [] }))]);
       st.list = rows;
+      st.additions = additions.rows;
       st.sage = sage;
       st.error = '';
     } catch (e) { st.error = e.message; }
@@ -32,7 +37,8 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
   }
   const close = () => { st.active = false; };
   const pending = () => st.list.filter((i) => ['submitted', 'partial'].includes(i.status));
-  const render = () => (st.review ? renderReview() : renderList());
+  const pendingAdditions = () => st.additions.filter((a) => ['submitted', 'partial'].includes(a.status));
+  const render = () => (st.addReview ? renderAddReview() : st.review ? renderReview() : renderList());
 
   // ── Liste « Inventaires à régulariser » ────────────────────────────────────
   function renderList() {
@@ -57,10 +63,86 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
           <button class="btn primary" data-dir="review" data-id="${esc(inv.id)}">${icon('search', 15)} Voir les écarts</button>
         </div>
       </article>`).join('')}
+      ${additionsSection()}
       ${counting.length ? `<h3 class="lbl" style="margin-top:10px">En cours de comptage chez les vendeurs</h3>${counting.map((inv) => `<div class="bo-mini"><span class="mono">${esc(inv.number)}</span><span class="grow ellipsis">${esc(inv.depot)} · ${esc(scopeLabel(inv))}</span><span class="mono small">${inv.counted}/${inv.lines}</span></div>`).join('')}` : ''}
       ${can('inventory.request') ? `<a class="btn soft block" href="/inventaire/direction">${icon('file-plus-2', 15)} Demander un inventaire (vue bureau)</a>` : ''}
     </section>`;
   }
+  function additionsSection() {
+    const rows = pendingAdditions();
+    return `<div class="row between" style="padding-top:4px"><h3 class="lbl" style="margin:0">Ajouts de quantité à contrôler</h3><span class="count-badge">${rows.length} en attente</span></div>
+      ${!st.loading && !rows.length ? '<p class="muted small" style="margin:0">Aucun ajout de quantité en attente.</p>' : ''}
+      ${rows.map((a) => `<article class="bo-card">
+        <div class="row wrap" style="gap:6px"><span class="mono" style="font-weight:700;font-size:12px">${esc(a.number)}</span><span class="inv-chip">Ajout (${esc(a.depot)})</span>${a.noPu ? `<span class="chip red">${a.noPu} sans PU HT</span>` : ''}${a.status === 'partial' ? '<span class="chip amber">Traité en partie</span>' : ''}</div>
+        <p class="bo-scope">${a.lines} article(s) · +${fmtQty(a.qty)}${a.gamme ? ` · ${a.gamme} à coloris` : ''}${a.comment ? ` · ${esc(a.comment)}` : ''}</p>
+        <p class="bo-meta">Saisi par : <b>${esc(a.createdBy)}</b> • ${frDateTime(a.createdAt)}</p>
+        <div class="bo-actions">
+          ${can('inventory.validate') && a.status === 'submitted' ? `<button class="btn danger" data-dir="add-reject" data-id="${esc(a.id)}">${icon('x', 15)} Rejeter</button>` : ''}
+          <button class="btn primary" data-dir="add-review" data-id="${esc(a.id)}">${icon('search', 15)} Contrôler</button>
+        </div>
+      </article>`).join('')}`;
+  }
+
+  // ── Rapport d'un ajout de quantité ─────────────────────────────────────────
+  async function openAddReview(id) {
+    if (st.addReview?.addition?.id !== id) addDec.reset();
+    view.innerHTML = '<div class="empty"><p>Contrôle en cours : stock Sage, PU HT, achats et ventes…</p></div>';
+    try {
+      st.addReview = await api(`/additions/${id}/review`);
+      if (st.active) { renderAddReview(); window.scrollTo(0, 0); }
+    } catch (e) { toast(e.message, 'err'); st.addReview = null; if (st.active) renderList(); }
+  }
+  function renderAddReview() {
+    const rv = st.addReview;
+    const { addition: add, totals } = rv;
+    const editable = ['submitted', 'partial'].includes(add.status);
+    const und = addDec.undecided(rv).length;
+    const apply = addDec.apply(rv);
+    const chosen = addDec.chosen(rv);
+    view.innerHTML = `<section class="stack review">
+      <button class="btn soft sm" data-dir="back" style="align-self:flex-start">← Validation Direction</button>
+      <div class="bo-hero">
+        <div class="row between"><span class="mono" style="font-weight:700">${esc(add.number)}</span><span class="hero-badge">${esc(add.statusLabel)}</span></div>
+        <h2 style="margin-top:6px">Ajout de quantité · ${esc(add.depot)}</h2>
+        <p>Saisi par ${esc(add.createdBy)} le ${frDateTime(add.createdAt)}${add.comment ? ` · ${esc(add.comment)}` : ''}</p>
+      </div>
+      <div class="kpi-grid">
+        <div><span>Articles</span><b>${totals.lines}</b></div>
+        <div><span>Quantité ajoutée</span><b class="pos">+${fmtQty(totals.qty)}</b></div>
+        <div><span>Valeur au PU HT</span><b>${fmtF(totals.value)}</b></div>
+        <div><span>Sans PU HT</span><b class="${totals.noPu ? 'neg' : ''}">${totals.noPu}</b></div>
+      </div>
+      ${sageBanner()}
+      ${totals.noPu ? `<div class="inv-alert">${icon('alert-triangle', 18)}<div><b>${totals.noPu} article(s) sans PU HT</b><p>Renseignez le prix d'achat dans la fiche article Sage puis actualisez, ou ignorez la ligne.</p></div></div>` : ''}
+      <button class="btn soft sm" data-dir="add-refresh" style="align-self:flex-end">${icon('history', 14)} Actualiser</button>
+      ${rv.rows.map((r) => addLineCard(r, editable)).join('')}
+      ${editable ? `<div class="dark-footer">
+        <div class="row between small"><span>Entrées Sage prêtes</span><b class="mono">${apply.length}</b></div>
+        ${und ? `<div class="row between small" style="color:#fcd34d"><span>Alertes à trancher</span><b class="mono">${und}</b></div>` : ''}
+        ${can('inventory.validate') ? `<button class="btn primary block" data-dir="add-approve" ${(apply.length && !sageReady()) || und || !chosen.length ? 'disabled' : ''}>${icon('check', 15)} Valider & Ajuster Sage 100</button>
+          <p class="footer-hint">${apply.length && !sageReady() ? 'Service d’ajustement Sage indisponible.' : und ? 'Tranchez chaque ligne en alerte (Appliquer ou Ignorer).' : !chosen.length ? 'Aucune ligne à traiter.' : 'Les lignes sans décision restent en attente.'}</p>` : '<p class="footer-hint">Validation réservée à la direction.</p>'}
+      </div>` : ''}
+    </section>`;
+  }
+  function addLineCard(r, editable) {
+    const d = addDec.of(r);
+    return `<article class="item review-line${r.mode === 'sage' && !d ? ' need' : ''}">
+      <div class="row between" style="align-items:flex-start">
+        <div class="grow"><div class="row wrap" style="gap:5px"><span class="tag">${esc(r.ref)}</span>${r.gammeLabel ? `<span class="chip blue">Coloris ${esc(r.gammeLabel)}</span>` : ''}</div><h3>${esc(r.name)}</h3><p class="muted small" style="margin:2px 0 0">${esc(r.family)}${r.note ? ` · ${esc(r.note)}` : ''}</p></div>
+        <span class="gap-badge pos">+${fmtQty(r.qty)}</span>
+      </div>
+      <div class="change-grid">
+        <div><span>À la saisie</span><b>${fmtQty(r.gammeLabel ? (r.gammeStockAtEntry ?? 0) : r.stockAtEntry)}</b></div>
+        <div><span>Sage actuel</span><b>${fmtQty(r.gammeLabel ? (r.gammeStockNow ?? 0) : r.stockNow)}</b></div>
+        <div><span>PU HT</span><b>${r.puHt > 0 ? fmtF(r.puHt) : '—'}</b></div>
+        <div class="send"><span>→ Sage</span><b>${modeLabel(r)}</b></div>
+      </div>
+      <div class="activity"><span>${esc(controlText(r, st.addReview.reportingEnabled))}</span><button class="link-btn" data-dir="docs" data-ref="${esc(r.ref)}">Voir les ventes et achats</button></div>
+      ${r.alerts.length ? `<div class="alerts">${r.alerts.map((a) => `<div class="alert-line ${a.level}">${esc(a.text)}</div>`).join('')}</div>` : ''}
+      ${editable && r.mode !== 'done' ? `<div class="line-actions">${decisionButtons(r, d, 'data-dir')}<span></span></div>` : ''}
+    </article>`;
+  }
+
   function sageBanner() {
     if (!can('inventory.validate') || !st.sage || sageReady()) return '';
     const why = st.sage.mismatch ? `le service écrit dans ${st.sage.database} alors que House Insight lit ${st.sage.readDatabase}`
@@ -217,6 +299,11 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
     if (!b) return;
     const { dir, id, ref, v } = b.dataset;
     if (dir === 'review') openReview(id);
+    else if (dir === 'add-review') openAddReview(id);
+    else if (dir === 'add-refresh') openAddReview(st.addReview.addition.id);
+    else if (dir === 'add-decide') { addDec.set(b.dataset.key, v); renderAddReview(); }
+    else if (dir === 'add-reject') rejectAddition(id).then((ok) => { if (ok) { onChange(); open(); } });
+    else if (dir === 'add-approve') validateAddition({ review: st.addReview, dec: addDec, sage: st.sage }).then((ok) => { if (ok) { onChange(); openAddReview(st.addReview.addition.id); } });
     else if (dir === 'reject') reject(id);
     else if (dir === 'back') open();
     else if (dir === 'filter') { st.filter = v; renderReview(); }

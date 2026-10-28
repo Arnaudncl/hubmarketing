@@ -13,6 +13,10 @@ import {
   lineFromArticle, applyCount, computeReview, DEFAULT_PACK_FIELD, packFieldSql, parsePack, planPush, statusAfterPush, sellerView, summary,
 } from './logic.js';
 import { createInventoryStore } from './store.js';
+import {
+  ADD_STATUS, lineKey, sanitizeAdditionLines, additionLineFromArticle, computeAdditionReview, planAdditions, statusAfterAdditions,
+  additionSellerView, additionSummary,
+} from './additions.js';
 import { SAGE_PROMOS_SQL, groupSagePromos, localYmd } from '../campaigns/sage-promos.js';
 
 const CACHE_MS = 30 * 60 * 1000;
@@ -39,10 +43,14 @@ export function createInventoryRouter({
   sageSalesApi = null,
   sageApi = null, // { status(): { ok, database, error }, push({ depot, ref, realQty, user }): { ok, error } }
   packField = DEFAULT_PACK_FIELD, // information libre Sage « unités par colis »
+  gammeTable = 'F_ARTGAMME', // coloris (énumérés de gamme)
+  gamStockTable = 'F_GAMSTOCK', // stock par coloris
+  enumRefTable = 'F_ARTENUMREF', // code-barres par coloris
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
   const store = createInventoryStore({ dataDir });
+  const addStore = createInventoryStore({ dataDir, fileName: 'additions.json', prefix: 'AJ', createdLabel: 'Ajout de quantité envoyé à la direction' });
   const validating = new Set();
   const cache = new Map();
   const cached = async (key, fn) => {
@@ -314,6 +322,268 @@ export function createInventoryRouter({
   });
 
   router.use((req,res,next) => canAccessApp(req.invUser,'inventory') ? next() : res.status(403).json({error:'Votre rôle ne donne pas accès aux inventaires.'}));
+
+  // ── Ajouts de quantité (vendeurs → rapport direction → entrée de stock Sage) ──
+  // PU HT : prix d'achat de la fiche article, à défaut celui du fournisseur principal.
+  const pricesOf = async (refs) => {
+    const out = new Map();
+    for (const part of chunks([...new Set(refs)])) {
+      if (!part.length) continue;
+      const params = {};
+      const rows = await runQuery(`
+        SELECT ${REF_SQL} AS ref, TRY_CONVERT(float, p.AR_PrixAch) AS cost,
+          (SELECT TOP 1 TRY_CONVERT(float, af.AF_PrixAch) FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref ORDER BY af.AF_Principal DESC) AS supplierCost
+        FROM F_ARTICLE p WHERE ${REF_SQL} IN (${inList(params, 'r', part)})`, params);
+      for (const r of rows || []) {
+        out.set(r.ref, num(r.cost) > 0 ? { puHt: num(r.cost), source: 'Prix d’achat article' }
+          : num(r.supplierCost) > 0 ? { puHt: num(r.supplierCost), source: 'Prix fournisseur principal' } : { puHt: 0, source: '' });
+      }
+    }
+    return out;
+  };
+  // Coloris (gamme 1) d'un article, avec le stock du dépôt par coloris.
+  const gammesOf = async (ref, depotNo) => {
+    const rows = await runQuery(`
+      SELECT TRY_CONVERT(int, ag.AG_No) AS no, LTRIM(RTRIM(CAST(ag.EG_Enumere AS NVARCHAR(60)))) AS label,
+        (SELECT SUM(TRY_CONVERT(float, gs.GS_QteSto)) FROM ${gamStockTable} gs WHERE gs.AR_Ref = ag.AR_Ref AND gs.AG_No1 = ag.AG_No AND gs.DE_No = @depotNo) AS stock
+      FROM ${gammeTable} ag
+      WHERE UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) = @ref AND ISNULL(ag.AG_Type, 0) = 0 AND LTRIM(RTRIM(ISNULL(ag.EG_Enumere, ''))) <> ''
+      ORDER BY ag.EG_Enumere`, { ref, depotNo });
+    return (rows || []).map((r) => ({ no: Number(r.no), label: r.label, stock: num(r.stock) }));
+  };
+  // Code-barres d'un coloris (énuméré de gamme) : article et coloris en un scan.
+  const findEnumBarcode = async (code) => {
+    const rows = await runQuery(`
+      SELECT TOP 1 UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, AG_No1) AS gammeNo
+      FROM ${enumRefTable} WHERE UPPER(LTRIM(RTRIM(CAST(AE_CodeBarre AS NVARCHAR(64))))) = @code`, { code }).catch(() => []);
+    return rows?.[0] || null;
+  };
+  const stockAllOf = async (refs) => {
+    const out = new Map();
+    for (const part of chunks([...new Set(refs)])) {
+      if (!part.length) continue;
+      const params = {};
+      const rows = await runQuery(`SELECT ${STOCK_REF_SQL} AS ref, SUM(TRY_CONVERT(float, AS_QteSto)) AS qty FROM ${stockTable} WHERE ${STOCK_REF_SQL} IN (${inList(params, 'r', part)}) GROUP BY ${STOCK_REF_SQL}`, params);
+      for (const r of rows || []) out.set(r.ref, num(r.qty));
+    }
+    return out;
+  };
+  const gammeStockOf = async (depotNo, lines) => {
+    // Coloris sans ligne de stock dans Sage : stock 0.
+    const out = new Map(lines.filter((l) => l.gammeNo).map((l) => [l.key, 0]));
+    const refs = [...new Set(lines.filter((l) => l.gammeNo).map((l) => l.ref))];
+    for (const part of chunks(refs)) {
+      const params = { depotNo };
+      const rows = await runQuery(`
+        SELECT ${STOCK_REF_SQL} AS ref, TRY_CONVERT(int, AG_No1) AS gammeNo, SUM(TRY_CONVERT(float, GS_QteSto)) AS qty
+        FROM ${gamStockTable} WHERE DE_No = @depotNo AND ${STOCK_REF_SQL} IN (${inList(params, 'r', part)})
+        GROUP BY ${STOCK_REF_SQL}, AG_No1`, params);
+      for (const r of rows || []) out.set(lineKey(r.ref, r.gammeNo), num(r.qty));
+    }
+    return out;
+  };
+  // Achats reçus et ventes, tous dépôts et toutes dates (contrôle achats − ventes), plus les 90 derniers jours.
+  const activityAllOf = async (refs) => {
+    const out = new Map();
+    if (!isReportingEnabled() || !refs.length) return out;
+    const qty = 'ISNULL(TRY_CONVERT(float, DL_Qte), 0)';
+    const sale = `(${salesFilterSql})`;
+    const buy = '(DO_Domaine = 1 AND DO_Type IN (13, 16, 17))';
+    for (const part of chunks([...new Set(refs)])) {
+      const params = { from90: dayOf(new Date(Date.now() - 90 * 86400000)) };
+      const rows = await runReportingQuery(`
+        SELECT ${STOCK_REF_SQL} AS ref,
+          SUM(CASE WHEN ${buy} THEN ${qty} ELSE 0 END) AS purchasesAll,
+          SUM(CASE WHEN ${sale} THEN ${qty} ELSE 0 END) AS salesAll,
+          SUM(CASE WHEN ${buy} AND DO_Date >= @from90 THEN ${qty} ELSE 0 END) AS purchases90,
+          SUM(CASE WHEN ${sale} AND DO_Date >= @from90 THEN ${qty} ELSE 0 END) AS sales90,
+          MAX(CASE WHEN ${buy} THEN DO_Date END) AS lastPurchase,
+          MAX(CASE WHEN ${sale} THEN DO_Date END) AS lastSale
+        FROM ${salesLinesTable}
+        WHERE ${STOCK_REF_SQL} IN (${inList(params, 'r', part)}) AND (${buy} OR ${sale})
+        GROUP BY ${STOCK_REF_SQL}`, params);
+      for (const r of rows || []) {
+        out.set(r.ref, {
+          purchasesAll: num(r.purchasesAll), salesAll: num(r.salesAll), purchases90: num(r.purchases90), sales90: num(r.sales90),
+          lastPurchase: dayOf(r.lastPurchase), lastSale: dayOf(r.lastSale),
+        });
+      }
+    }
+    return out;
+  };
+  const additionView = (req, add) => (isManager(req) ? { ...add, statusLabel: ADD_STATUS[add.status] } : { ...additionSellerView(add), statusLabel: ADD_STATUS[add.status] });
+
+  // Article saisi par le vendeur : désignation, coloris à choisir, présence d'un PU HT (sans le montant).
+  router.get('/additions/lookup', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
+    try {
+      const code = String(req.query.code || '').trim().toUpperCase().slice(0, 64);
+      if (!code) return res.status(400).json({ error: 'Référence ou code-barres manquant.' });
+      const depot = await depotByName(req.query.depot) || (await depots())[0];
+      if (!depot) return res.status(400).json({ error: 'Aucun dépôt magasin dans Sage.' });
+      let article = await findArticle(code);
+      let scannedGamme = null;
+      if (!article) {
+        const en = await findEnumBarcode(code);
+        if (en) { article = await findArticle(en.ref); scannedGamme = en.gammeNo; }
+      }
+      if (!article) return res.status(404).json({ error: `Article « ${code} » introuvable dans Sage.` });
+      if (!num(article.suiviStock)) return res.status(400).json({ error: `${article.ref} n’est pas suivi en stock dans Sage.` });
+      const [prices, stock, gammes] = await Promise.all([
+        pricesOf([article.ref]),
+        stockAt(depot.no, [article.ref]),
+        num(article.gamme1) > 0 ? gammesOf(article.ref, depot.no) : [],
+      ]);
+      if (num(article.gamme1) > 0 && !gammes.length) return res.status(400).json({ error: `${article.ref} est un article à gamme sans coloris dans Sage : signalez-le à la direction.` });
+      res.json({
+        ref: article.ref, name: article.name, family: article.family || '', barcode: article.barcode || '', depot: depot.name,
+        stock: stock.get(article.ref)?.qty || 0, gamme: num(article.gamme1) > 0, gammes, gammeNo: scannedGamme,
+        hasPuHt: (prices.get(article.ref)?.puHt || 0) > 0,
+      });
+    } catch (e) { fail(res, e, 'Recherche impossible'); }
+  });
+
+  router.post('/additions', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
+    try {
+      const depot = await depotByName(req.body?.depot);
+      if (!depot) return res.status(400).json({ error: 'Choisissez un dépôt.' });
+      const parsed = sanitizeAdditionLines(req.body?.lines);
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+      const by = userOf(req);
+      const at = new Date().toISOString();
+      const resolved = [];
+      for (const l of parsed.lines) {
+        const article = await findArticle(l.code);
+        if (!article) return res.status(404).json({ error: `Article « ${l.code} » introuvable dans Sage.` });
+        if (!num(article.suiviStock)) return res.status(400).json({ error: `${article.ref} n’est pas suivi en stock dans Sage.` });
+        let gamme = null;
+        if (num(article.gamme1) > 0) {
+          if (!l.gammeNo) return res.status(400).json({ error: `${article.ref} est un article à gamme : choisissez le coloris.` });
+          gamme = (await gammesOf(article.ref, depot.no)).find((g) => g.no === l.gammeNo);
+          if (!gamme) return res.status(400).json({ error: `${article.ref} : coloris inconnu dans Sage.` });
+        }
+        resolved.push({ article, gamme, qty: l.qty, note: l.note });
+      }
+      const refs = resolved.map((r) => r.article.ref);
+      const [prices, stock] = await Promise.all([pricesOf(refs), stockAt(depot.no, refs)]);
+      const lines = [];
+      for (const r of resolved) {
+        const line = additionLineFromArticle(r.article, { qty: r.qty, note: r.note, gamme: r.gamme, price: prices.get(r.article.ref), stockAtEntry: stock.get(r.article.ref)?.qty || 0, by, at });
+        const same = lines.find((x) => x.key === line.key); // même article saisi par sa référence et par son code-barres
+        if (same) same.qty += line.qty; else lines.push(line);
+      }
+      const add = addStore.create({ kind: 'addition', depot: depot.name, depotNo: depot.no, status: 'submitted', comment: cleanText(req.body?.comment, 500), lines }, by);
+      const noPu = lines.filter((l) => !(l.puHt > 0));
+      audit(req, 'ajout de quantité envoyé', add, `${add.depot} · ${lines.length} ligne(s) · +${lines.reduce((s, l) => s + l.qty, 0)}${noPu.length ? ` · ${noPu.length} sans PU HT : ${noPu.map((l) => l.ref).join(', ')}` : ''}`);
+      res.json({ ...additionSummary(add), noPuRefs: noPu.map((l) => l.ref) });
+    } catch (e) { fail(res, e, 'Envoi impossible'); }
+  });
+
+  router.get('/additions', (req, res) => {
+    const me = userOf(req);
+    const all = addStore.list();
+    res.json({ rows: (isManager(req) ? all : all.filter((a) => a.createdBy === me)).slice(0, 300).map(additionSummary) });
+  });
+
+  router.get('/additions/:id', (req, res) => {
+    const add = addStore.get(req.params.id);
+    if (!add || (!isManager(req) && add.createdBy !== userOf(req))) return res.status(404).json({ error: 'Ajout introuvable.' });
+    res.json(additionView(req, add));
+  });
+
+  const buildAdditionReview = async (add) => {
+    const refs = [...new Set(add.lines.map((l) => l.ref))];
+    const [stockNow, gammeStock, stockAll, prices, activity] = await Promise.all([
+      stockAt(add.depotNo, refs),
+      gammeStockOf(add.depotNo, add.lines).catch(() => new Map()),
+      stockAllOf(refs),
+      pricesOf(refs),
+      activityAllOf(refs).catch(() => new Map()),
+    ]);
+    return computeAdditionReview(add, { stockNow, gammeStock, stockAll, prices, activity, reportingEnabled: isReportingEnabled() });
+  };
+
+  router.get('/additions/:id/review', needManager, async (req, res) => {
+    try {
+      const add = addStore.get(req.params.id);
+      if (!add) return res.status(404).json({ error: 'Ajout introuvable.' });
+      const review = await buildAdditionReview(add);
+      res.json({ addition: { ...additionSummary(add), history: add.history || [], closedReason: add.closedReason || '' }, ...review, reportingEnabled: isReportingEnabled() });
+    } catch (e) { fail(res, e, 'Contrôle impossible'); }
+  });
+
+  router.post('/additions/:id/cancel', needManager, (req, res) => {
+    const reason = cleanText(req.body?.reason, 300);
+    const reject = !!req.body?.reject;
+    const by = userOf(req);
+    const out = addStore.update(req.params.id, (cur, { addHistory }) => {
+      if (cur.status !== 'submitted') return { error: 'Cet ajout ne peut plus être rejeté (déjà traité en partie ?).', status: 409 };
+      cur.status = reject ? 'rejected' : 'cancelled';
+      cur.closedReason = reason;
+      addHistory(by, reject ? 'Rejeté' : 'Annulé', reason);
+      return {};
+    });
+    if (out.error) return res.status(out.status || 400).json({ error: out.error });
+    audit(req, reject ? 'ajout rejeté' : 'ajout annulé', out.inv, reason);
+    res.json(additionSummary(out.inv));
+  });
+
+  // Validation : contrôles refaits sur le serveur ; une entrée de stock Sage par article sans gamme,
+  // enregistrée après chaque article (une relance ne renvoie jamais un article déjà passé).
+  router.post('/additions/:id/validate', need('inventory.validate', 'Seule la direction peut valider un ajout vers Sage.'), async (req, res) => {
+    const id = req.params.id;
+    if (validating.has(id)) return res.status(409).json({ error: 'Validation déjà en cours pour cet ajout.' });
+    validating.add(id);
+    try {
+      const scoped = scopedDatabase();
+      if (scoped) return res.status(409).json({ error: `Base Sage ${scoped} ouverte en consultation : revenez sur ${readDatabase()} pour valider.` });
+      const add = addStore.get(id);
+      if (!add) return res.status(404).json({ error: 'Ajout introuvable.' });
+      if (!['submitted', 'partial'].includes(add.status)) return res.status(409).json({ error: 'Cet ajout est déjà clos.' });
+      const review = await buildAdditionReview(add);
+      const plan = planAdditions(review, req.body?.decisions || {});
+      if (plan.error) return res.status(400).json({ error: plan.error, undecided: plan.undecided });
+      if (plan.apply.length) {
+        if (!sageApi) return res.status(503).json({ error: 'Service d’ajustement Sage non configuré (SAGE_STOCK_API_URL) : aucune modification faite.' });
+        const status = await sageApi.status().catch((e) => ({ ok: false, error: e.message }));
+        if (!status.ok) return res.status(503).json({ error: `Service d’ajustement Sage injoignable : ${status.error || 'erreur inconnue'}. Aucune modification faite.` });
+        const read = readDatabase();
+        if (read && status.database && status.database.toUpperCase() !== read.toUpperCase()) {
+          return res.status(409).json({ error: `Le service d’ajustement écrit dans ${status.database} alors que House Insight lit ${read} : validation bloquée.` });
+        }
+      }
+      const by = userOf(req);
+      const results = [];
+      const mark = (key, done) => addStore.update(id, (cur) => { const l = cur.lines.find((x) => x.key === key); if (l) l.done = done; return {}; });
+      for (const row of plan.apply) {
+        // Stock relu juste avant l'envoi : quantité envoyée = stock Sage actuel + quantité ajoutée.
+        const fresh = (await stockAt(add.depotNo, [row.ref])).get(row.ref)?.qty ?? row.stockNow;
+        const realQty = Math.round((fresh + row.qty) * 100) / 100;
+        let r;
+        try {
+          r = await sageApi.push({ depot: add.depot, ref: row.ref, realQty, user: by });
+        } catch (e) { r = { ok: false, error: e.message }; }
+        const done = { at: new Date().toISOString(), by, how: 'sage', ok: !!r.ok, stockBefore: fresh, sentQty: realQty, error: r.ok ? '' : cleanText(r.error, 300) };
+        mark(row.key, done);
+        results.push({ key: row.key, ref: row.ref, ...done });
+      }
+      for (const row of plan.manual) mark(row.key, { at: new Date().toISOString(), by, how: 'manual', ok: true });
+      for (const row of plan.skip) mark(row.key, { at: new Date().toISOString(), by, how: 'skip', ok: true });
+      const out = addStore.update(id, (cur, { addHistory }) => {
+        cur.status = statusAfterAdditions(cur.lines);
+        cur.validatedAt = new Date().toISOString();
+        cur.validatedBy = by;
+        addHistory(by, cur.status === 'validated' ? 'Traité' : 'Traité en partie',
+          `${results.filter((r) => r.ok).length}/${results.length} entrée(s) Sage · ${plan.manual.length} saisie(s) manuelle(s) · ${plan.skip.length} ignorée(s)`);
+        return {};
+      });
+      audit(req, out.inv.status === 'validated' ? 'ajout traité' : 'ajout traité en partie', out.inv, `${results.filter((r) => r.ok).length}/${results.length} entrée(s) Sage`);
+      res.json({ status: out.inv.status, statusLabel: ADD_STATUS[out.inv.status], results, manual: plan.manual.map((r) => r.key), skipped: plan.skip.map((r) => r.key) });
+    } catch (e) {
+      fail(res, e, 'Validation interrompue');
+    } finally {
+      validating.delete(id);
+    }
+  });
 
   // ── Demandes d'inventaire ──────────────────────────────────────────────────
   const scopeArticles = async ({ depotNo, scope, includeZero }) => {

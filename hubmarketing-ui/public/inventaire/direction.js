@@ -2,13 +2,17 @@
 //  - Demande d'inventaire : dépôt + catégorie(s) (familles Sage), fournisseur(s) principal(aux) ou références.
 //  - Contrôle d'un comptage : écart, stock Sage actuel, ventes et achats par référence, alertes.
 //  - Validation vers Sage (droit inventory.validate) : les lignes avec alerte doivent être tranchées une à une.
+//  - Ajouts de quantité des vendeurs (AJ-…) : rapport achats/ventes, PU HT manquant, coloris, entrée de stock Sage.
 import {
   api, esc, fmtF, fmtInt, fmtQty, signed, frDate, frDateTime, toast, ensureSession, logout, modal, confirmBox, $,
 } from './common.js';
+import { ADD_STATUS_TONE, createAdditionDecisions, decisionButtons, modeLabel, controlText, validateAddition, rejectAddition } from './additions-ui.js';
 
 const state = {
   me: null,
   list: [],
+  additions: [],
+  addReview: null,
   filter: 'todo',
   selected: null, // id de l'inventaire affiché
   review: null,
@@ -21,6 +25,7 @@ const state = {
   refData: { families: null, suppliers: null },
 };
 const main = $('#main');
+const addDec = createAdditionDecisions();
 const can = (p) => state.me?.permissions.includes(p);
 const STATUS_TONE = { open: 'blue', submitted: 'amber', validated: 'green', partial: 'amber', rejected: 'red', cancelled: '' };
 const chip = (s, label) => `<span class="chip ${STATUS_TONE[s] ?? ''}">${esc(label || s)}</span>`;
@@ -45,29 +50,113 @@ $('#statusFilter').addEventListener('click', (e) => {
 // ── Liste des inventaires ────────────────────────────────────────────────────
 async function refreshList() {
   try {
-    state.list = (await api('/')).rows;
+    const [inv, add] = await Promise.all([api('/'), api('/additions').catch(() => ({ rows: state.additions }))]);
+    state.list = inv.rows;
+    state.additions = add.rows;
   } catch (e) { toast(e.message, 'err'); }
   renderList();
 }
 function renderList() {
   const groups = { todo: ['submitted', 'partial'], open: ['open'], done: ['validated', 'rejected', 'cancelled'] };
-  const rows = state.list.filter((r) => groups[state.filter].includes(r.status));
+  // Inventaires et ajouts de quantité dans la même liste, du plus récent au plus ancien.
+  const all = [...state.list, ...state.additions].sort((a, b) => String(b.submittedAt || b.createdAt).localeCompare(String(a.submittedAt || a.createdAt)));
+  const rows = all.filter((r) => groups[state.filter].includes(r.status));
   document.querySelectorAll('#statusFilter button').forEach((b) => {
-    const n = state.list.filter((r) => groups[b.dataset.f].includes(r.status)).length;
+    const n = all.filter((r) => groups[b.dataset.f].includes(r.status)).length;
     b.textContent = `${{ todo: 'À traiter', open: 'En cours', done: 'Clos' }[b.dataset.f]}${n ? ` (${n})` : ''}`;
   });
-  $('#list').innerHTML = rows.length ? rows.map((inv) => `
+  $('#list').innerHTML = rows.length ? rows.map((inv) => (inv.kind === 'addition' ? `
+    <button class="inv${inv.id === state.selected ? ' on' : ''}" data-id="${esc(inv.id)}" data-kind="addition">
+      <div class="row between"><span class="tag">${esc(inv.number)}</span><span class="chip ${ADD_STATUS_TONE[inv.status] ?? ''}">${esc(inv.statusLabel)}</span></div>
+      <div style="font-weight:600;margin-top:4px" class="ellipsis">${esc(inv.depot)} · Ajout de quantité${inv.noPu ? ` · <span style="color:var(--red)">${inv.noPu} sans PU HT</span>` : ''}</div>
+      <div class="muted small">${inv.lines} article(s) · +${fmtQty(inv.qty)} · par ${esc(inv.createdBy)}</div>
+      <div class="muted small">${frDateTime(inv.createdAt)}</div>
+    </button>` : `
     <button class="inv${inv.id === state.selected ? ' on' : ''}" data-id="${esc(inv.id)}">
       <div class="row between"><span class="tag">${esc(inv.number)}</span>${chip(inv.status, inv.statusLabel)}</div>
       <div style="font-weight:600;margin-top:4px" class="ellipsis">${esc(inv.depot)} · ${esc(scopeLabel(inv))}</div>
       <div class="muted small">${inv.counted}/${inv.lines} compté(s)${inv.submittedBy ? ` · envoyé par ${esc(inv.submittedBy)}` : ` · ${esc(inv.createdBy)}`}</div>
       <div class="muted small">${frDateTime(inv.submittedAt || inv.createdAt)}</div>
-    </button>`).join('') : '<div class="empty small"><i class="fa-regular fa-folder-open"></i>Aucun inventaire.</div>';
+    </button>`)).join('') : '<div class="empty small"><i class="fa-regular fa-folder-open"></i>Aucun inventaire.</div>';
 }
 $('#list').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-id]');
-  if (b) openReview(b.dataset.id);
+  if (b) (b.dataset.kind === 'addition' ? openAddReview(b.dataset.id) : openReview(b.dataset.id));
 });
+
+// ── Rapport d'un ajout de quantité ───────────────────────────────────────────
+async function openAddReview(id) {
+  if (state.addReview?.addition?.id !== id) addDec.reset();
+  state.selected = id;
+  state.form = null;
+  state.review = null;
+  renderList();
+  main.innerHTML = '<div class="empty"><i class="fa-solid fa-spinner fa-spin"></i>Contrôle en cours : stock Sage, PU HT, achats et ventes…</div>';
+  try {
+    state.addReview = await api(`/additions/${id}/review`);
+    renderAddReview();
+  } catch (e) {
+    main.innerHTML = `<div class="empty"><i class="fa-solid fa-triangle-exclamation"></i>${esc(e.message)}</div>`;
+  }
+}
+function renderAddReview() {
+  const rv = state.addReview;
+  const { addition: add, totals, reportingEnabled } = rv;
+  const editable = ['submitted', 'partial'].includes(add.status);
+  const und = addDec.undecided(rv).length;
+  const apply = addDec.apply(rv);
+  const chosen = addDec.chosen(rv);
+  main.innerHTML = `<div class="stack">
+    <div class="card">
+      <div class="row between wrap" style="align-items:flex-start">
+        <div class="grow"><div class="row wrap"><span class="tag">${esc(add.number)}</span><span class="chip ${ADD_STATUS_TONE[add.status] ?? ''}">${esc(add.statusLabel)}</span></div>
+          <h2 class="title" style="margin-top:6px">${esc(add.depot)} · Ajout de quantité</h2>
+          <div class="muted small">Saisi par <b>${esc(add.createdBy)}</b> le ${frDateTime(add.createdAt)}${add.validatedAt ? ` · traité par ${esc(add.validatedBy)} le ${frDateTime(add.validatedAt)}` : ''}</div>
+          ${add.comment ? `<div class="small" style="margin-top:6px"><i class="fa-regular fa-message"></i> ${esc(add.comment)}</div>` : ''}
+          ${add.closedReason ? `<div class="small" style="margin-top:6px;color:var(--red)">Motif : ${esc(add.closedReason)}</div>` : ''}
+        </div>
+        <div class="row wrap no-print"><button class="btn soft sm" data-act="add-refresh"><i class="fa-solid fa-rotate"></i> Actualiser</button></div>
+      </div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span>Articles</span><b>${fmtInt(totals.lines)}</b></div>
+      <div class="kpi"><span>Quantité ajoutée</span><b style="color:#047857">+${fmtQty(totals.qty)}</b></div>
+      <div class="kpi"><span>Valeur au PU HT</span><b>${fmtF(totals.value)}</b></div>
+      <div class="kpi ${totals.noPu ? 'warn' : ''}"><span>Sans PU HT</span><b>${fmtInt(totals.noPu)}</b></div>
+      <div class="kpi ${und ? 'warn' : ''}"><span>Alertes à trancher</span><b>${fmtInt(und)}</b></div>
+    </div>
+    ${!reportingEnabled ? '<div class="card warn small">Base de reporting indisponible : contrôle achats/ventes non fait.</div>' : ''}
+    ${totals.noPu ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> <b>${totals.noPu} article(s) sans PU HT</b> : renseignez le prix d'achat dans la fiche article Sage puis actualisez, ou ignorez la ligne.</div>` : ''}
+    ${totals.manual ? `<div class="card small"><i class="fa-solid fa-palette"></i> ${totals.manual} article(s) à gamme : saisissez l'entrée de stock dans Sage sur le bon coloris, puis choisissez « Saisi dans Sage ».</div>` : ''}
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>Article</th><th>Coloris</th><th class="num">Ajouté</th><th class="num">Stock à la saisie</th><th class="num">Stock Sage actuel</th><th class="num">PU HT</th>
+      <th title="Achats reçus − ventes, tous dépôts, toutes dates">Contrôle achats / ventes</th><th class="num">Valeur</th><th>→ Sage</th><th>Contrôles</th><th>Décision</th>
+    </tr></thead><tbody>${rv.rows.map((r) => {
+      const d = addDec.of(r);
+      return `<tr class="${r.mode === 'sage' && !d ? 'need' : ''}">
+        <td style="min-width:200px"><button class="btn soft sm mono" style="padding:3px 7px" data-act="docs" data-ref="${esc(r.ref)}" title="Ventes et achats de l'article">${esc(r.ref)}</button>
+          <div style="margin-top:3px">${esc(r.name)}</div><div class="muted small">${esc(r.family)}${r.note ? ` · ${esc(r.note)}` : ''}</div></td>
+        <td>${r.gammeLabel ? `<span class="chip blue">${esc(r.gammeLabel)}</span>` : ''}</td>
+        <td class="num pos"><b>+${fmtQty(r.qty)}</b></td>
+        <td class="num">${fmtQty(r.gammeLabel ? (r.gammeStockAtEntry ?? 0) : r.stockAtEntry)}</td>
+        <td class="num">${fmtQty(r.gammeLabel ? (r.gammeStockNow ?? 0) : r.stockNow)}</td>
+        <td class="num">${r.puHt > 0 ? `${fmtF(r.puHt)}<div class="muted small">${esc(r.puSource)}</div>` : '<span style="color:var(--red);font-weight:600">Manquant</span>'}</td>
+        <td class="small" style="min-width:200px">${esc(controlText(r, reportingEnabled))}</td>
+        <td class="num">${r.puHt > 0 ? fmtF(r.value) : ''}</td>
+        <td class="small">${modeLabel(r)}</td>
+        <td><div class="alerts">${r.alerts.map((a) => `<div class="alert-line ${a.level}">${esc(a.text)}</div>`).join('')}</div></td>
+        <td>${editable && r.mode !== 'done' ? decisionButtons(r, d, 'data-act') : ''}</td>
+      </tr>`;
+    }).join('')}</tbody></table></div>
+    <div class="card dark row wrap between no-print">
+      <div class="small" style="color:#cbd5e1">${editable ? `<b style="color:#fff">${apply.length}</b> entrée(s) Sage prête(s)${und ? ` · <b style="color:#fcd34d">${und} alerte(s) à trancher</b>` : ''} · les lignes sans décision restent en attente` : esc(add.statusLabel)}</div>
+      <div class="row wrap">
+        ${add.status === 'submitted' && can('inventory.validate') ? '<button class="btn danger sm" data-act="add-reject"><i class="fa-solid fa-xmark"></i> Rejeter</button>' : ''}
+        ${editable && can('inventory.validate') ? `<button class="btn primary" data-act="add-validate" ${(apply.length && !sageReady()) || und || !chosen.length ? 'disabled' : ''}><i class="fa-solid fa-check-double"></i> Valider et ajuster Sage</button>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
 
 // ── Statut du service d'ajustement Sage ──────────────────────────────────────
 async function refreshSage() {
@@ -300,7 +389,7 @@ function renderTable() {
 
 // Fiche de contrôle : dernières ventes et réceptions de l'article.
 async function showDocs(ref) {
-  const r = state.review.rows.find((x) => x.ref === ref);
+  const r = state.review?.rows.find((x) => x.ref === ref);
   const m = modal({ title: `<span class="mono">${esc(ref)}</span> · ventes et achats`, wide: true, body: '<div class="empty"><i class="fa-solid fa-spinner fa-spin"></i>Chargement…</div>' });
   try {
     const { sales, purchases } = await api(`/articles/${encodeURIComponent(ref)}/documents`);
@@ -444,6 +533,10 @@ main.addEventListener('click', async (e) => {
   else if (act === 'rows') { state.rowFilter = b.dataset.v; renderReview(); }
   else if (act === 'decide') { state.decisions[b.dataset.ref] = b.dataset.v; renderReview(); }
   else if (act === 'docs') showDocs(b.dataset.ref);
+  else if (act === 'add-refresh') { await refreshSage(); openAddReview(state.selected); }
+  else if (act === 'add-decide') { addDec.set(b.dataset.key, b.dataset.v); renderAddReview(); }
+  else if (act === 'add-reject') { if (await rejectAddition(state.selected)) { await refreshList(); openAddReview(state.selected); } }
+  else if (act === 'add-validate') { if (await validateAddition({ review: state.addReview, dec: addDec, sage: state.sage })) { await refreshList(); openAddReview(state.selected); } }
   else if (act === 'validate') doValidate();
   else if (act === 'recount') doRecount();
   else if (act === 'cancel') doClose(false);
@@ -481,8 +574,8 @@ main.addEventListener('change', (e) => {
   if (!can('inventory.request')) $('#btnNew').hidden = true;
   refreshSage();
   await refreshList();
-  const first = state.list.find((r) => ['submitted', 'partial'].includes(r.status));
-  if (first) openReview(first.id);
+  const first = [...state.list, ...state.additions].find((r) => ['submitted', 'partial'].includes(r.status));
+  if (first) (first.kind === 'addition' ? openAddReview(first.id) : openReview(first.id));
   else if (can('inventory.request')) openForm();
   else main.innerHTML = '<div class="empty"><i class="fa-regular fa-circle-check"></i>Aucun inventaire à valider.</div>';
 })();

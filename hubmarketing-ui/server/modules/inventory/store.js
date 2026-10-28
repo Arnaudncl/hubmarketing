@@ -1,4 +1,5 @@
-// Inventaires magasin : fichier JSON partagé sur le serveur central (<dataDir>/inventaire/inventories.json).
+// Inventaires magasin : fichier JSON partagé sur le serveur central (<dataDir>/inventaire/inventories.json ;
+// additions.json pour les ajouts de quantité, numérotés AJ-…).
 // Écritures atomiques (fichier temporaire puis renommage) et sérialisées : plusieurs vendeurs comptent en même temps.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,9 +8,9 @@ import process from 'node:process';
 
 const HISTORY_MAX = 200;
 
-export function createInventoryStore({ dataDir }) {
+export function createInventoryStore({ dataDir, fileName = 'inventories.json', prefix = 'INV', createdLabel = null }) {
   const dir = path.join(dataDir, 'inventaire');
-  const file = path.join(dir, 'inventories.json');
+  const file = path.join(dir, fileName);
   const read = () => {
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -45,13 +46,13 @@ export function createInventoryStore({ dataDir }) {
         const year = new Date().getFullYear();
         const inv = {
           id: crypto.randomUUID(),
-          number: `INV-${year}-${String(data.seq).padStart(4, '0')}`,
+          number: `${prefix}-${year}-${String(data.seq).padStart(4, '0')}`,
           createdAt: new Date().toISOString(),
           createdBy: by,
           status: 'open',
           ...fields,
         };
-        addHistory(inv, by, fields.scope?.type === 'free' ? 'Comptage libre ouvert' : 'Demande créée', `${inv.lines?.length || 0} article(s)`);
+        addHistory(inv, by, createdLabel || (fields.scope?.type === 'free' ? 'Comptage libre ouvert' : 'Demande créée'), `${inv.lines?.length || 0} article(s)`);
         data.items.unshift(inv);
         return inv;
       });

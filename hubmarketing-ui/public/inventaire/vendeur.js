@@ -13,6 +13,7 @@ import {
 
 const LABELS_KEY = 'inventaire:labels:v1';
 const LABELS_OPT_KEY = 'inventaire:labels-opt:v1';
+const ADDITION_KEY = 'inventaire:addition:v1'; // brouillon d'ajout de quantité (non envoyé)
 const MAX_LINES_SHOWN = 200;
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* stockage indisponible */ } };
@@ -27,6 +28,8 @@ const state = {
   current: null, // inventaire ouvert au comptage
   filter: 'todo',
   lineQuery: '',
+  adding: null, // écran « Ajout de quantité » ouvert (brouillon : { depot, comment, lines })
+  additions: [], // ajouts envoyés par le vendeur (suivi)
   labels: load(LABELS_KEY, []),
   labelOpt: { formatId: 'gondole', mode: 'sheet', ...load(LABELS_OPT_KEY, {}) },
 };
@@ -55,7 +58,7 @@ function setTab(tab) {
 }
 document.querySelector('.bottomnav').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tab]');
-  if (b) { if (b.dataset.tab === 'inventaires' && state.tab === 'inventaires') state.current = null; setTab(b.dataset.tab); }
+  if (b) { if (b.dataset.tab === 'inventaires' && state.tab === 'inventaires') { state.current = null; state.adding = null; } setTab(b.dataset.tab); }
 });
 $('#btnLogout').addEventListener('click', logout);
 $('#btnLabels').addEventListener('click', () => setTab('etiquettes'));
@@ -66,7 +69,7 @@ $('#btnSeller').addEventListener('click', () => { setTab('vente'); view.querySel
 function render() {
   if (state.tab === 'stock') renderStock();
   else if (state.tab === 'vente') salesTab?.render();
-  else if (state.tab === 'inventaires') (state.current ? renderCount() : renderInventories());
+  else if (state.tab === 'inventaires') (state.adding ? renderAddition() : state.current ? renderCount() : renderInventories());
   else if (state.tab === 'etiquettes') renderLabels();
   else if (state.tab === 'direction') directionTab?.render();
   else renderHistory();
@@ -79,7 +82,9 @@ function updateBadges() {
   $('#inventoryAlertBadge').hidden = !open;
   $('#inventoryAlertBadge').textContent = open;
   $('#btnInventory').classList.toggle('has-alert', open > 0);
-  const toValidate = state.list.rows.filter((r) => ['submitted', 'partial'].includes(r.status)).length;
+  const isDirection = state.me?.permissions.some((p) => ['inventory.request', 'inventory.validate'].includes(p));
+  const toValidate = state.list.rows.filter((r) => ['submitted', 'partial'].includes(r.status)).length
+    + (isDirection ? state.additions.filter((r) => ['submitted', 'partial'].includes(r.status)).length : 0);
   $('#directionBadge').hidden = !toValidate;
   $('#directionBadge').textContent = toValidate;
   const n = state.labels.reduce((s, l) => s + (Number(l.qty) || 0), 0);
@@ -153,12 +158,13 @@ async function refreshList() {
   if (state.me?.applications?.inventory === false) return;
   state.list.loading = true;
   try {
-    const { rows } = await api('/');
+    const [{ rows }, additions] = await Promise.all([api('/'), api('/additions').catch(() => ({ rows: state.additions }))]);
     state.list.rows = rows;
+    state.additions = additions.rows;
     state.list.error = '';
   } catch (e) { state.list.error = e.message; }
   state.list.loading = false;
-  if ((state.tab === 'inventaires' && !state.current) || state.tab === 'suivi') render();
+  if ((state.tab === 'inventaires' && !state.current && !state.adding) || state.tab === 'suivi') render();
   else updateBadges();
 }
 // En-tête « Saisie d'Inventaire » de la maquette (badge : la direction valide avant Sage).
@@ -181,8 +187,137 @@ function renderInventories() {
         ${state.me.permissions.includes('inventory.count') ? `<button class="btn amber block" style="margin-top:10px" data-act="open-inv" data-id="${esc(inv.id)}">${icon('qr-code', 16)} ${inv.counted ? 'Reprendre le comptage' : 'Commencer le comptage'}</button>` : ''}
       </div></div>`;
     }).join('')}
-    ${state.me.permissions.includes('inventory.count') ? `<button class="btn soft block" data-act="free">${icon('file-plus-2', 15)} Comptage libre d’un rayon</button>` : ''}
+    ${state.me.permissions.includes('inventory.count') ? `<button class="btn soft block" data-act="free">${icon('file-plus-2', 15)} Comptage libre d’un rayon</button>
+      <button class="btn soft block" data-act="add-open">${icon('boxes', 15)} Ajout de quantité sur une référence${load(ADDITION_KEY, null)?.lines?.length ? ' (brouillon en cours)' : ''}</button>` : ''}
   </section>`;
+}
+
+// ── Ajout de quantité (rapport à la direction, aucune écriture Sage ici) ─────
+// Le vendeur saisit la référence ou scanne, choisit le coloris d'un article à gamme et la quantité.
+// Article sans PU HT : alerte immédiate, la ligne part quand même à la direction, qui la traite.
+function openAddition() {
+  const draft = load(ADDITION_KEY, null);
+  state.adding = { depot: state.me.depots[0] || '', comment: '', lines: [], ...draft };
+  if (!state.me.depots.includes(state.adding.depot)) state.adding.depot = state.me.depots[0] || '';
+  state.current = null;
+  if (state.tab !== 'inventaires') setTab('inventaires'); else render();
+}
+const saveAddition = () => save(ADDITION_KEY, state.adding);
+function renderAddition() {
+  const a = state.adding;
+  const qty = a.lines.reduce((s, l) => s + l.qty, 0);
+  const noPu = a.lines.filter((l) => l.noPu).length;
+  view.innerHTML = `<section class="stack">
+    <button class="btn soft sm" data-act="add-back" style="align-self:flex-start">← Inventaire</button>
+    <div class="row between"><h2 class="title">${icon('boxes', 20)}Ajout de quantité</h2><span class="req-badge">Validation Direction requise</span></div>
+    <div class="inv-alert request">${icon('alert-triangle', 20)}<div class="grow">
+      <b>Rapport à la direction</b>
+      <p>Saisissez ou scannez la référence, choisissez le coloris pour un article à gamme, puis la quantité trouvée en plus. La direction contrôle les achats et les ventes avant de modifier le stock Sage.</p>
+    </div></div>
+    <div class="depot-card"><label for="addDepot">Dépôt :</label><select id="addDepot">${state.me.depots.map((d) => `<option ${d === a.depot ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></div>
+    <div class="row">
+      <div class="search">${icon('search', 19)}<input id="addCode" class="field" placeholder="Référence article ou code-barres" autocomplete="off" autocapitalize="characters" enterkeyhint="go" aria-label="Référence article ou code-barres"></div>
+      <button class="btn amber square" data-act="add-scan" aria-label="Scanner avec la caméra">${icon('qr-code', 22)}</button>
+    </div>
+    ${a.lines.length ? a.lines.map((l, i) => `<article class="item${l.noPu ? ' recount' : ''}">
+      <div class="row between" style="align-items:flex-start;gap:8px">
+        <div class="grow">
+          <div class="row wrap" style="gap:5px"><span class="tag">${esc(l.ref)}</span>${l.gammeLabel ? `<span class="chip blue">Coloris ${esc(l.gammeLabel)}</span>` : ''}${l.noPu ? '<span class="chip red">Sans PU HT · alerte direction</span>' : ''}</div>
+          <h3>${esc(l.name)}</h3>
+        </div>
+        <span class="gap-badge pos">+${fmtQty(l.qty)}</span>
+      </div>
+      <div class="row between" style="margin-top:8px">
+        <button class="icon-mini" data-act="add-del" data-i="${i}" aria-label="Retirer ${esc(l.ref)}">${icon('trash-2', 14)}</button>
+        <div class="qty"><button data-act="add-step" data-i="${i}" data-step="-1" aria-label="Moins">−</button><input type="number" inputmode="numeric" min="1" step="1" value="${l.qty}" data-act="add-set" data-i="${i}" aria-label="Quantité ajoutée pour ${esc(l.ref)}"><button data-act="add-step" data-i="${i}" data-step="1" aria-label="Plus">+</button></div>
+      </div>
+    </article>`).join('') : `<div class="empty">${icon('boxes', 28)}<p>Aucun article. Saisissez une référence puis Entrée, ou scannez.</p></div>`}
+    <div class="dark-footer">
+      <div class="row between small"><span>Articles / quantité ajoutée :</span><b class="mono">${a.lines.length} / +${fmtQty(qty)}</b></div>
+      ${noPu ? `<div class="row between small" style="color:#fcd34d"><span>Sans PU HT (alerte direction)</span><b class="mono">${noPu}</b></div>` : ''}
+      <input id="addComment" class="field" placeholder="Commentaire (ex. carton retrouvé en réserve)" value="${esc(a.comment)}" aria-label="Commentaire pour la direction">
+      <button class="btn amber block" data-act="add-submit" ${a.lines.length ? '' : 'disabled'}>${icon('send', 16)} Envoyer le rapport à la Direction</button>
+    </div>
+  </section>`;
+  const input = $('#addCode');
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = input.value.trim();
+    input.value = '';
+    if (code) askAddition(code);
+  });
+  $('#addDepot').addEventListener('change', (e) => { a.depot = e.target.value; saveAddition(); });
+  $('#addComment').addEventListener('input', (e) => { a.comment = e.target.value; saveAddition(); });
+  if (!matchMedia('(pointer:coarse)').matches) input.focus();
+}
+// Fenêtre de saisie : article lu dans Sage, coloris obligatoire pour un article à gamme, quantité.
+async function askAddition(code, { fromCamera = false } = {}) {
+  const a = state.adding;
+  let info;
+  try { info = await api(`/additions/lookup?code=${encodeURIComponent(code)}&depot=${encodeURIComponent(a.depot)}`); } catch (e) { beep(false); toast(e.message, 'err'); return; }
+  beep(true);
+  const st = { qty: 1, gammeNo: info.gammeNo || (info.gammes.length === 1 ? info.gammes[0].no : null) };
+  const m = modal({
+    title: `<span class="mono">${esc(info.ref)}</span> · quantité ajoutée`,
+    body: `<p style="margin:0 0 4px;font-weight:700">${esc(info.name)}</p>
+      <p class="muted small" style="margin:0 0 12px">${esc(info.family)}${info.family ? ' · ' : ''}Stock ${esc(info.depot)} : <b>${fmtQty(info.stock)}</b></p>
+      ${info.hasPuHt ? '' : `<div class="inv-alert" style="margin-bottom:12px;border-color:#fecdd3;background:#fff1f2;color:#9f1239">${icon('alert-triangle', 18)}<div><b>Pas de PU HT dans Sage</b><p>Vous pouvez l'ajouter : la ligne est envoyée en alerte à la direction, qui renseignera le prix avant toute modification du stock.</p></div></div>`}
+      ${info.gamme ? `<label class="lbl" for="addGamme">Coloris <span style="color:var(--red)">*</span></label>
+        <select id="addGamme" class="field"><option value="">Choisir le coloris…</option>${info.gammes.map((g) => `<option value="${g.no}" ${g.no === st.gammeNo ? 'selected' : ''}>${esc(g.label)} · stock ${fmtQty(g.stock)}</option>`).join('')}</select>` : ''}
+      <label class="lbl" for="addQty" style="margin-top:12px">Quantité à ajouter</label>
+      <div class="qty big-qty" style="margin:6px 0 4px">
+        <button type="button" data-step="-1" aria-label="Moins">−</button>
+        <input id="addQty" type="number" inputmode="numeric" min="1" step="1" value="1" aria-label="Quantité">
+        <button type="button" data-step="1" aria-label="Plus">+</button>
+      </div>`,
+    foot: '<button class="btn soft" data-close>Annuler</button><button class="btn primary" data-ok>Ajouter à la liste</button>',
+  });
+  const qtyInput = m.el.querySelector('#addQty');
+  const gammeSel = m.el.querySelector('#addGamme');
+  qtyInput.addEventListener('input', () => { st.qty = Math.max(1, Math.round(Number(qtyInput.value) || 1)); });
+  gammeSel?.addEventListener('change', () => { st.gammeNo = Number(gammeSel.value) || null; });
+  m.el.addEventListener('click', (e) => {
+    const step = e.target.closest('[data-step]');
+    if (step) { st.qty = Math.max(1, st.qty + Number(step.dataset.step)); qtyInput.value = st.qty; }
+  });
+  const submit = () => {
+    if (info.gamme && !st.gammeNo) { toast('Choisissez le coloris.', 'err'); gammeSel?.focus(); return; }
+    const gamme = info.gammes.find((g) => g.no === st.gammeNo);
+    const same = a.lines.find((l) => l.ref === info.ref && (l.gammeNo || null) === (st.gammeNo || null));
+    if (same) same.qty += st.qty;
+    else a.lines.push({ code: info.ref, ref: info.ref, name: info.name, gammeNo: st.gammeNo || null, gammeLabel: gamme?.label || '', qty: st.qty, noPu: !info.hasPuHt });
+    saveAddition();
+    m.close();
+    toast(info.hasPuHt ? `${info.ref}${gamme ? ` ${gamme.label}` : ''} : +${st.qty}` : `${info.ref} sans PU HT : la direction sera alertée.`, info.hasPuHt ? 'ok' : 'err');
+    renderAddition();
+    if (fromCamera) document.querySelector('[data-act="add-scan"]')?.click();
+  };
+  qtyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+  m.el.querySelector('[data-ok]').addEventListener('click', submit);
+  setTimeout(() => { if (info.gamme && !st.gammeNo) gammeSel.focus(); else { qtyInput.focus(); qtyInput.select(); } }, 30);
+}
+async function submitAddition() {
+  const a = state.adding;
+  const qty = a.lines.reduce((s, l) => s + l.qty, 0);
+  const noPu = a.lines.filter((l) => l.noPu);
+  const ok = await confirmBox({
+    title: 'Envoyer le rapport à la direction',
+    html: `<p style="margin-top:0">Dépôt <b>${esc(a.depot)}</b> · ${a.lines.length} article(s) · <b>+${fmtQty(qty)}</b> unité(s).</p>
+      ${noPu.length ? `<div class="card warn small"><b>${noPu.length} article(s) sans PU HT</b> (${esc(noPu.map((l) => l.ref).join(', '))}) : signalés en alerte à la direction.</div>` : ''}
+      <p class="small muted">Le stock Sage n'est modifié qu'après le contrôle et la validation de la direction.</p>`,
+    okLabel: `${icon('send', 15)} Envoyer`,
+    okClass: 'amber',
+  });
+  if (!ok) return;
+  try {
+    const out = await api('/additions', { method: 'POST', body: { depot: a.depot, comment: a.comment, lines: a.lines.map((l) => ({ code: l.code, gammeNo: l.gammeNo, qty: l.qty })) } });
+    save(ADDITION_KEY, null);
+    state.adding = null;
+    toast(out.noPuRefs?.length ? `${out.number} envoyé · ${out.noPuRefs.length} article(s) sans PU HT signalé(s) à la direction.` : `${out.number} envoyé à la direction.`);
+    await refreshList();
+    setTab('suivi');
+  } catch (e) { toast(e.message, 'err'); }
 }
 async function openInventory(id) {
   try {
@@ -525,10 +660,41 @@ function historyCard(inv) {
     <div class="doc-right"><b class="mono">${inv.counted}/${inv.lines} Articles</b><span class="chip ${tone}">${icon(ic, 12)} ${esc(label)}</span></div>
   </article>`;
 }
+const ADD_HISTORY_STATUS = {
+  submitted: ['amber', 'clock', 'Attente Direction'],
+  partial: ['amber', 'clock', 'Traité en partie'],
+  validated: ['green', 'check-circle-2', 'Traité par la Direction'],
+  rejected: ['red', 'x', 'Rejeté par la Direction'],
+  cancelled: ['', 'x', 'Annulé'],
+};
+function additionCard(add) {
+  const [tone, ic, label] = ADD_HISTORY_STATUS[add.status] || ['', 'clock', add.statusLabel];
+  return `<article class="doc-card" data-act="add-detail" data-id="${esc(add.id)}" role="button" tabindex="0">
+    <div class="grow">
+      <div class="row wrap" style="gap:6px"><span class="mono doc-ref">${esc(add.number)}</span><span class="chip">Ajout (${esc(add.depot)})</span>${add.noPu ? `<span class="chip red">${add.noPu} sans PU HT</span>` : ''}</div>
+      <p class="doc-object">Ajout de quantité · ${add.lines} article(s)${add.comment ? ` · ${esc(add.comment)}` : ''}</p>
+      <p class="doc-meta">${icon('user', 12)} Vendeur : ${esc(add.createdBy)} • ${frDateTime(add.validatedAt || add.createdAt)}</p>
+    </div>
+    <div class="doc-right"><b class="mono">+${fmtQty(add.qty)}</b><span class="chip ${tone}">${icon(ic, 12)} ${esc(label)}</span></div>
+  </article>`;
+}
+async function showAddition(id) {
+  try {
+    const add = await api(`/additions/${id}`);
+    const how = { sage: 'Stock Sage ajusté', manual: 'Saisi dans Sage', skip: 'Ignoré' };
+    modal({
+      title: `<span class="mono">${esc(add.number)}</span> · ${esc(add.statusLabel)}`,
+      body: `${add.closedReason ? `<div class="card warn small" style="margin-bottom:10px">Motif : ${esc(add.closedReason)}</div>` : ''}
+        ${add.lines.map((l) => `<div class="doc-row"><span class="mono">${esc(l.ref)}</span><span class="ellipsis">${esc(l.name)}${l.gammeLabel ? ` · ${esc(l.gammeLabel)}` : ''}</span><b class="mono">+${fmtQty(l.qty)}</b>
+          <span class="small">${l.done && (l.done.how !== 'sage' || l.done.ok) ? esc(how[l.done.how]) : l.noPu ? '<span style="color:var(--red)">Sans PU HT</span>' : 'En attente'}</span></div>`).join('')}`,
+    });
+  } catch (e) { toast(e.message, 'err'); }
+}
 function renderHistory() {
   const rows = state.list.rows;
   view.innerHTML = '<section class="stack"><h2 class="title">' + icon('file-check-2',20) + 'Suivi Docs</h2>' +
     (salesTab ? '<h3 class="lbl">Devis et bons de commande</h3><div id="saleHistory" class="stack"><p class="muted small">Chargement…</p></div>' : '') +
+    (state.me?.applications?.inventory === false || !state.additions.length ? '' : '<h3 class="lbl">Ajouts de quantité</h3>' + state.additions.map(additionCard).join('')) +
     (state.me?.applications?.inventory === false ? '' : '<h3 class="lbl">Inventaires</h3>' + (rows.length ? rows.map(historyCard).join('')
       : '<div class="empty">' + icon('clipboard-check',28) + '<p>' + (state.list.loading ? 'Chargement…' : 'Aucun inventaire.') + '</p></div>')) + '</section>';
   const history = $('#saleHistory');
@@ -565,6 +731,13 @@ view.addEventListener('click', (e) => {
   else if (act === 'add-label') addLabel(ref);
   else if (act === 'open-inv') openInventory(b.dataset.id);
   else if (act === 'free') startFree();
+  else if (act === 'add-open') openAddition();
+  else if (act === 'add-back') { state.adding = null; render(); refreshList(); }
+  else if (act === 'add-scan') openScanner({ title: 'Ajout de quantité', onCode: (code) => askAddition(code, { fromCamera: true }) });
+  else if (act === 'add-del') { state.adding.lines.splice(i, 1); saveAddition(); renderAddition(); }
+  else if (act === 'add-step') { const l = state.adding.lines[i]; l.qty = Math.max(1, l.qty + Number(b.dataset.step)); saveAddition(); renderAddition(); }
+  else if (act === 'add-submit') submitAddition();
+  else if (act === 'add-detail') showAddition(b.dataset.id);
   else if (act === 'back') { state.current = null; render(); refreshList(); }
   else if (act === 'scan-count') openScanner({ title: 'Comptage', onCode: (code) => askQuantity(code, { fromCamera: true }) });
   else if (act === 'qty-dialog') askQuantity(ref);
@@ -590,6 +763,11 @@ view.addEventListener('click', (e) => {
 view.addEventListener('change', (e) => {
   const t = e.target;
   if (t.id === 'stockDepot') { state.stockDepot = t.value; renderResults(); }
+  else if (t.dataset.act === 'add-set') {
+    state.adding.lines[Number(t.dataset.i)].qty = Math.max(1, Math.round(Number(t.value) || 1));
+    saveAddition();
+    renderAddition();
+  }
   else if (t.dataset.act === 'set') {
     const v = t.value.trim();
     if (v === '') return;
