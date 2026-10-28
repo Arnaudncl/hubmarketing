@@ -88,17 +88,18 @@ export function createInventoryRouter({
   // Base explicite (ajouts de quantité) : '' = base lue par House Insight, avec la base de session administrateur.
   const mainDatabase = () => String(readDatabase() || '').trim().toUpperCase();
   const addDatabases = () => [...new Set([mainDatabase(), ...databases.map((d) => String(d).trim().toUpperCase())].filter(Boolean))];
-  // Choix de la base réservé à l'administrateur ; les autres comptes travaillent sur la base principale (HOUSE).
-  const databasesFor = (req) => (req.invUser.permissions.has('admin') ? addDatabases() : [mainDatabase()]);
+  // Choix de la base réservé à l'administrateur et à la direction ; les vendeurs travaillent sur la base principale (HOUSE).
+  const canPickDatabase = (req) => req.invUser.permissions.has('admin') || isManager(req);
+  const databasesFor = (req) => (canPickDatabase(req) ? addDatabases() : [mainDatabase()]);
   const pickDatabase = (raw, req) => { const d = String(raw || '').trim().toUpperCase() || mainDatabase(); return databasesFor(req).includes(d) ? d : null; };
   const runOn = (db) => (db && runQueryOn ? (sql, p) => runQueryOn(db, sql, p) : runQuery);
   // Achats et ventes : HOUSE_REPORTING pour la base principale, la base elle-même sinon (connexion en anglais pour les dates).
   const reportingOn = (db) => (!db || db === mainDatabase() ? (isReportingEnabled() ? runReportingQuery : null)
     : runQueryOn ? (sql, p) => runQueryOn(db, sql, p, { reporting: true }) : null);
   const stockApiFor = (db) => (sageApiFor ? sageApiFor(db) : db === mainDatabase() ? sageApi : null);
-  const badDatabase = (res, req) => res.status(400).json({ error: req.invUser.permissions.has('admin')
+  const badDatabase = (res, req) => res.status(400).json({ error: canPickDatabase(req)
     ? `Base Sage non autorisée (choix possibles : ${addDatabases().join(', ')}).`
-    : `Seul l’administrateur peut choisir une autre base que ${mainDatabase()}.` });
+    : `Seuls l’administrateur et la direction peuvent choisir une autre base que ${mainDatabase()}.` });
 
   // ── Référentiels Sage ──────────────────────────────────────────────────────
   const depots = (db = '') => cached(`depots:${db || `${readDatabase()}:${scopedDatabase()}`}`, async () => {
