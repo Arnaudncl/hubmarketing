@@ -18,6 +18,8 @@ export const MARGIN_ALERT_PCT = 30;
 export const ROTATION_LOW = 0.5;
 export const ROTATION_HIGH = 1.2;
 export const SALES_WINDOW_DAYS = 90;
+// « Peu vendu » : moins de 10 % du stock écoulé sur les 3 derniers mois (« non vendu » : aucune vente).
+export const SLOW_RATIO = 0.1;
 
 const num = (v) => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -112,6 +114,8 @@ export function buildProducts({ articles = [], stockRows = [], taxMap = {} }) {
       costSource: cmup > 0 ? 'cmup' : (costHt > 0 ? 'prix-achat' : 'inconnu'),
       stockByDepot,
       stock: Object.values(stockByDepot).reduce((a, b) => a + b, 0),
+      catNo1: num(row?.CL_No1), // catalogue Sage : catégorie / sous-catégorie (intitulés via F_CATALOGUE)
+      catNo2: num(row?.CL_No2),
     });
   }
   return products;
@@ -188,4 +192,35 @@ export function suggestProducts(products, salesByRef, { exclude = new Set(), lim
     .filter((s) => s.status === 'surstock')
     .sort((a, b) => b.stockValue - a.stockValue)
     .slice(0, limit);
+}
+
+// Écoulement sur 3 mois d'un produit en stock : 'unsold' (aucune vente), 'slow' (< SLOW_RATIO du stock), '' sinon.
+export function slowStatus(sales3m, stock) {
+  if (!(stock > 0)) return '';
+  const sales = Math.max(0, num(sales3m));
+  if (sales <= 0) return 'unsold';
+  return sales / stock < SLOW_RATIO ? 'slow' : '';
+}
+
+// Classement des catégories (ou sous-catégories) par valeur de stock immobilisée dans les produits
+// non ou peu vendus sur 3 mois. keyOf(p) -> intitulé du groupe ('' = ignoré).
+export function slowRanking(products, salesOf, keyOf) {
+  const groups = new Map();
+  for (const p of products) {
+    if (p.dormant || !(p.stock > 0)) continue;
+    const key = keyOf(p);
+    if (!key) continue;
+    const g = groups.get(key) || { key, refs: 0, slow: 0, unsold: 0, slowValue: 0, sales: 0 };
+    const sales = Math.max(0, num(salesOf(p.ref)));
+    const status = slowStatus(sales, p.stock);
+    g.refs++;
+    g.sales += sales;
+    if (status) {
+      g.slow++;
+      if (status === 'unsold') g.unsold++;
+      g.slowValue += p.stock * (p.costHt || 0);
+    }
+    groups.set(key, g);
+  }
+  return [...groups.values()].filter((g) => g.slow > 0).sort((a, b) => b.slowValue - a.slowValue || b.slow - a.slow);
 }

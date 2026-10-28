@@ -103,6 +103,30 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--s600
 .kpi-ic.purple { background: var(--p50); color: var(--p600); }
 .kpi-ic.emerald { background: var(--e50); color: var(--e600); }
 .kpi-ic.indigo { background: var(--i50); color: var(--i600); }
+.kpi-ic.slate { background: var(--s100); color: var(--s600); }
+/* KPI cliquables : filtrent la liste des produits */
+.kpi-btn { font: inherit; text-align: left; cursor: pointer; width: 100%; transition: border-color .15s, box-shadow .15s; }
+.kpi-btn:hover { border-color: var(--i200); }
+.kpi-btn.on { border-color: var(--i600); box-shadow: 0 0 0 3px #4f46e533; }
+/* Classement des catégories les moins vendues */
+.cat-card { display: flex; flex-direction: column; gap: 12px; }
+.cat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cat-head h3 { font-size: 15px; font-weight: 700; color: var(--s800); }
+.cat-subhead { font-size: 12px; font-weight: 700; color: var(--s500); text-transform: uppercase; letter-spacing: .04em; }
+.cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.cat-tile { font: inherit; text-align: left; cursor: pointer; border: 1px solid var(--s200); background: var(--s50); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cat-tile:hover { border-color: var(--i300); background: #fff; }
+.cat-tile.on { border-color: var(--i600); background: var(--i50); }
+.cat-name { font-weight: 700; color: var(--s800); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-val { font-weight: 700; color: var(--a600); font-size: 15px; }
+.cat-sub { font-size: 11px; color: var(--s500); }
+.chip.on { background: var(--i50); color: var(--i700); display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; vertical-align: 2px; }
+.chip-x { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+/* Fenêtre d'import Excel */
+.im-dests { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+.im-dest { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--s200); border-radius: 12px; padding: 10px 12px; cursor: pointer; font-size: 13px; }
+.im-dest.on { border-color: var(--i600); background: var(--i50); }
+.im-check { display: flex; gap: 8px; align-items: center; color: var(--s600); }
 .kpi .k-label { font-size: 12px; color: var(--s400); font-weight: 500; text-transform: uppercase; letter-spacing: .05em; }
 .kpi .k-value { font-size: clamp(18px, 1.9vw, 24px); font-weight: 700; color: var(--s800); line-height: 1.2; overflow-wrap: anywhere; }
 .kpi .k-value.sm { font-size: 15px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

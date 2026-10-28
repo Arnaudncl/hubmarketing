@@ -3,7 +3,9 @@
 // marge et création des promotions Sage + PrestaShop. Étapes 4 et 5 : à venir.
 import {
   DEPOTS, MARGIN_ALERT_PCT, buildProducts, lineMetrics, campaignTotals, suggestProducts, depotKeyOf,
+  SLOW_RATIO, slowStatus, slowRanking,
 } from './campaign-math.js';
+import { planImport } from './house-import.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
 import { CHANNELS, OBJECTIVES, allocate, defaultPhases, strategyTotals, buildStrategyPrompt, parseAiStrategy } from './strategy.js';
 import { LABEL_FORMATS, PRINT_MODES, isPromo, expandCopies, buildPrintDocument } from './labels.js';
@@ -29,6 +31,8 @@ const ACTIVE_KEY = 'campagnes:active:v1';
 const VIEW_KEY = 'campagnes:view:v1';
 const LABEL_MODE_KEY = 'campagnes:labels-mode:v1';
 const REPORT_COLS_KEY = 'campagnes:report-cols:v1';
+const FREE_KEY = 'campagnes:free-mode:v1'; // « Choisir les produits d'abord » : pas de campagne présélectionnée au chargement
+const PRESEL_KEY = 'campagnes:preselection:v1'; // sélection libre (produits choisis avant la campagne), par poste
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -62,7 +66,8 @@ const state = {
   sales: null,
   salesInfo: null,
   outlook: null,
-  catalog: { q: '', family: '', filter: 'all', limit: 150 },
+  catalog: { q: '', family: '', filter: 'all', limit: 150, category: '', sub: '', showAllCats: false },
+  importer: null, // classeur Excel importé en attente de confirmation
   decision: { q: '', sortKey: '', sortDir: 1 }, // recherche et tri du tableau des remises
   creative: { format: 'square', ambiance: 'auto', custom: '', showOld: true, onlyDiscounted: true, overrides: {} },
   covers: new Map(), // réf. Sage -> { status: 'loading' | 'ok' | 'none', url }
@@ -257,7 +262,7 @@ async function loadCampaigns() {
   const { json } = await api('/api/campaigns');
   state.campaigns = Array.isArray(json.campaigns) ? json.campaigns : [];
   if (state.activeId && !getActive()) state.activeId = '';
-  if (!state.activeId) {
+  if (!state.activeId && store.get(FREE_KEY) !== '1') {
     const today = todayYmd();
     const next = state.campaigns.find((c) => c.endDate >= today) || state.campaigns[state.campaigns.length - 1];
     state.activeId = next?.id || '';
@@ -270,17 +275,24 @@ async function loadData() {
   state.dataError = '';
   render();
   try {
-    const [products, stock, taxes, sales] = await Promise.all([
+    const [products, stock, taxes, sales, catalogues] = await Promise.all([
       api('/api/sage/products', { timeoutMs: 180_000 }),
       api('/api/sage/stock', { timeoutMs: 180_000 }),
       api('/api/sage/taxes?limit=2000', { timeoutMs: 60_000 }),
       api('/api/campaigns/data/sales-window?days=90', { timeoutMs: 120_000 }).catch((e) => ({ error: e })),
+      api('/api/campaigns/data/catalogues', { timeoutMs: 60_000 }).catch(() => ({ json: { byNo: {} } })),
     ]);
     state.products = buildProducts({
       articles: products.json?.rows || [],
       stockRows: stock.json?.rows || [],
       taxMap: taxes.json?.map || {},
     });
+    // Catégorie / sous-catégorie du catalogue Sage ; à défaut, la famille tient lieu de catégorie.
+    const catLabel = catalogues.json?.byNo || {};
+    for (const p of state.products) {
+      p.category = catLabel[p.catNo1] || p.family || '';
+      p.subCategory = catLabel[p.catNo2] || '';
+    }
     state.productsByRef = new Map(state.products.map((p) => [p.ref, p]));
     state.depotByNo = {};
     for (const row of stock.json?.rows || []) {
@@ -318,9 +330,21 @@ const promotionsCreated = (c) => (c?.promotions || []).some((p) => p.created);
 
 function resetDraft() {
   const c = getActive();
-  state.draftItems = c ? (c.items || []).map((i) => ({ ref: i.ref, productId: i.productId || '', name: i.name || '', remisePct: Number(i.remisePct) || 0 })) : null;
+  state.draftItems = c ? (c.items || []).map((i) => ({ ref: i.ref, productId: i.productId || '', name: i.name || '', remisePct: Number(i.remisePct) || 0 })) : loadPreselection();
   setDirty(false);
 }
+
+// Sélection libre : sans campagne active, la copie de travail est conservée sur le poste (localStorage)
+// jusqu'à la création de la campagne.
+function loadPreselection() {
+  try {
+    const list = JSON.parse(store.get(PRESEL_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((i) => i?.ref).map((i) => ({ ref: String(i.ref), productId: '', name: String(i.name || ''), remisePct: Number(i.remisePct) || 0 })) : [];
+  } catch { return []; }
+}
+function savePreselection() { store.set(PRESEL_KEY, JSON.stringify(state.draftItems || [])); }
+// Modification de la sélection : à enregistrer (campagne) ou conservée sur le poste (sélection libre).
+function touchDraft() { if (getActive()) setDirty(true); else savePreselection(); }
 
 function setDirty(v) {
   state.dirty = v;
@@ -337,6 +361,7 @@ function selectCampaign(id, nextTab) {
   if (changed && !confirmDiscard()) return;
   state.activeId = id;
   store.set(ACTIVE_KEY, id);
+  store.set(FREE_KEY, '');
   if (changed) resetDraft();
   if (nextTab) switchTab(nextTab); else render();
 }
@@ -483,7 +508,8 @@ const statusBadge = (c) => `<span class="badge ${STATUS[c.status]?.badge || 'sla
 function needActive(tabName) {
   return `
     ${stepHead(tabName === 'products' ? 2 : 3, tabName === 'products' ? 'Catalogue &amp; sélection' : 'Remises &amp; promotions', 'Choisissez d’abord une période de campagne.')}
-    <div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Aucune campagne sélectionnée. Créez ou sélectionnez une période à l’étape 1.</div>
+    <div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Aucune campagne sélectionnée. Créez ou sélectionnez une période à l’étape 1, ou choisissez d’abord les produits à l’étape 2 puis créez la campagne avec cette sélection.</div>
+    <button class="btn soft sm" data-action="tab" data-tab="products">Choisir les produits</button>
     <button class="btn primary sm" data-action="tab" data-tab="planner">Aller à l’étape 1</button></div>`;
 }
 
@@ -515,7 +541,7 @@ function renderPlanner() {
     </div>` : '';
   $('#tab-planner').innerHTML = `
     ${stepHead(1, 'Périodes de campagne &amp; calendrier marketing', 'Visualisez et pilotez vos temps forts de l’année, synchronisés avec le planning Outlook.',
-      `${seg}${can('planning.edit') ? '<button class="btn primary" data-action="new-period"><i class="fa-solid fa-plus"></i> Définir une période</button>' : ''}`)}
+      `${seg}${canImport() ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer une sélection XLSX</button>' : ''}${can('products.edit') ? '<button class="btn soft" data-action="free-select"><i class="fa-solid fa-basket-shopping"></i> Choisir les produits d’abord</button>' : ''}${can('planning.edit') ? '<button class="btn primary" data-action="new-period"><i class="fa-solid fa-plus"></i> Définir une période</button>' : ''}`)}
     ${banner}
     <div id="calendar">${renderCalendar()}</div>
     ${sagePromosCard()}`;
@@ -670,9 +696,11 @@ function eventCard(c) {
 }
 
 // Modale période (création / modification)
+let periodCarry = null; // produits à reprendre dans la campagne créée (sélection libre ou import)
 let periodMode = 'create';
-function openPeriodModal(mode) {
+function openPeriodModal(mode, preset = null) {
   periodMode = mode;
+  periodCarry = preset?.items || null;
   const c = mode === 'edit' ? getActive() : null;
   const today = new Date();
   $('#periodTitle').textContent = c ? 'Modifier la période de campagne' : 'Définir une nouvelle période de campagne';
@@ -681,6 +709,10 @@ function openPeriodModal(mode) {
   $('#pmStart').value = c?.startDate || ymd(today);
   $('#pmEnd').value = c?.endDate || ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 14));
   $('#pmNotes').value = c?.notes || '';
+  if (preset?.name) $('#pmName').value = preset.name;
+  if (preset?.startDate) $('#pmStart').value = preset.startDate;
+  if (preset?.endDate) $('#pmEnd').value = preset.endDate;
+  if (periodCarry) $('#pmSubmit').textContent = `Créer la campagne (${periodCarry.length} produit(s))`;
   $('#pmStatus').value = c?.status || 'draft';
   $('#pmStatusWrap').hidden = !c;
   $('#pmError').textContent = '';
@@ -703,13 +735,24 @@ $('#periodForm').addEventListener('submit', async (ev) => {
       notify('ok', 'Période mise à jour.');
     } else {
       if (!confirmDiscard()) return;
-      const { json } = await api('/api/campaigns', { method: 'POST', body: { ...body, status: 'draft', items: [] } });
+      const carry = periodCarry;
+      const items = (carry || []).map((i) => ({ ref: i.ref, productId: i.productId || '', name: i.name || i.ref, remisePct: Number(i.remisePct) || 0 }));
+      const { json } = await api('/api/campaigns', { method: 'POST', body: { ...body, status: 'draft', items } });
       replaceCampaign(json.campaign);
+      if (carry && !state.activeId) store.set(PRESEL_KEY, '[]'); // la sélection libre devient la campagne
       state.activeId = json.campaign.id;
       store.set(ACTIVE_KEY, json.campaign.id);
+      store.set(FREE_KEY, '');
       resetDraft();
       state.calRef = parseYmd(json.campaign.startDate);
-      notify('ok', `Campagne « ${esc(json.campaign.name)} » créée.`);
+      notify('ok', `Campagne « ${esc(json.campaign.name)} » créée${items.length ? ` avec ${items.length} produit(s) : vérifiez les remises puis enregistrez.` : '.'}`);
+      if (items.length) {
+        $('#periodModal').close();
+        // Instantané des prix, marges et stocks : enregistré depuis le tableau des remises.
+        if (state.products) setDirty(true);
+        switchTab('decision');
+        return;
+      }
     }
     $('#periodModal').close();
     render();
@@ -742,24 +785,33 @@ async function deleteCampaign(id) {
 // ── Étape 2 : catalogue et sélection ────────────────────────────────────
 function renderProducts() {
   const c = getActive();
-  if (!c) { $('#tab-products').innerHTML = needActive('products'); return; }
-  const locked = promotionsCreated(c);
+  const free = !c; // sélection libre : produits d'abord, campagne créée ensuite
+  const locked = c ? promotionsCreated(c) : false;
   const readOnly = !can('products.edit');
   const selected = new Set((state.draftItems || []).map((i) => i.ref));
-  const head = stepHead(2, 'Catalogue produits &amp; sélection', `Cochez les références à inclure dans « ${esc(c.name)} » et surveillez les risques de rupture.`,
-    `<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
-     <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
-     <button class="btn primary" data-action="tab" data-tab="decision">Étape suivante : remises <i class="fa-solid fa-arrow-right"></i></button>`);
+  const importBtn = canImport() ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer XLSX</button>' : '';
+  const head = free
+    ? stepHead(2, 'Sélection des produits', 'Sélectionnez d’abord les produits (ou importez un fichier Excel), puis créez la campagne avec cette sélection.',
+      `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
+       <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
+       ${can('planning.edit') ? `<button class="btn primary" data-action="create-from-selection" ${selected.size ? '' : 'disabled'}><i class="fa-solid fa-calendar-plus"></i> Créer la campagne avec la sélection</button>` : ''}`)
+    : stepHead(2, 'Catalogue produits &amp; sélection', `Cochez les références à inclure dans « ${esc(c.name)} » et surveillez les risques de rupture.`,
+      `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
+       <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
+       <button class="btn primary" data-action="tab" data-tab="decision">Étape suivante : remises <i class="fa-solid fa-arrow-right"></i></button>`);
   const dataHtml = dataStateHtml();
   if (dataHtml) { $('#tab-products').innerHTML = head + dataHtml; return; }
 
   const all = state.products || [];
   const statusCache = new Map(all.map((p) => [p.ref, lineMetrics(p, salesOf(p.ref), 0).status]));
+  const slowCache = new Map(all.map((p) => [p.ref, slowStatus(salesOf(p.ref), p.stock)]));
   const withStock = all.filter((p) => p.stock > 0 && !p.dormant);
   const ruptures = withStock.filter((p) => statusCache.get(p.ref) === 'rupture').length;
   const surstock = withStock.filter((p) => statusCache.get(p.ref) === 'surstock').length;
+  const unsold = withStock.filter((p) => slowCache.get(p.ref) === 'unsold').length;
+  const slow = withStock.filter((p) => slowCache.get(p.ref) === 'slow').length;
   const families = [...new Set(all.map((p) => p.family).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
-  const { q, family, filter, limit } = state.catalog;
+  const { q, family, filter, limit, category, sub } = state.catalog;
 
   let rows;
   if (filter === 'suggest') {
@@ -770,17 +822,26 @@ function renderProducts() {
       if (filter === 'selected') return selected.has(p.ref);
       if (p.dormant && !selected.has(p.ref)) return false;
       if (family && p.family !== family) return false;
-      if (needle && !`${p.ref} ${p.name} ${p.family} ${p.supplier}`.toLowerCase().includes(needle)) return false;
+      if (category && p.category !== category) return false;
+      if (sub && p.subCategory !== sub) return false;
+      if (needle && !`${p.ref} ${p.name} ${p.family} ${p.category} ${p.subCategory} ${p.supplier}`.toLowerCase().includes(needle)) return false;
       if (filter === 'stock' && p.stock <= 0) return false;
       if (['surstock', 'ok', 'rupture'].includes(filter) && (p.stock <= 0 || statusCache.get(p.ref) !== filter)) return false;
+      if (filter === 'slow' && !slowCache.get(p.ref)) return false;
       return true;
     });
-    rows.sort((a, b) => (selected.has(b.ref) - selected.has(a.ref)) || (b.stock - a.stock));
+    if (filter === 'slow') {
+      // Les moins vendus d'abord, puis la plus forte valeur de stock immobilisée.
+      rows.sort((a, b) => (salesOf(a.ref) - salesOf(b.ref)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
+    } else {
+      rows.sort((a, b) => (selected.has(b.ref) - selected.has(a.ref)) || (b.stock - a.stock));
+    }
   }
   const shown = rows.slice(0, limit);
   // « Tout cocher » porte sur toutes les lignes filtrées (famille incluse), pas seulement celles affichées,
-  // et exclut les références déjà en promotion Sage sur la période de la campagne.
-  const pw = promoWindowFor(c);
+  // et exclut les références déjà en promotion Sage sur la période de la campagne. Sans campagne (sélection
+  // libre), pas de période : la vérification se fait une fois la campagne créée.
+  const pw = free ? { ready: true, error: '', byRef: new Map() } : promoWindowFor(c);
   const promoOf = pw.byRef || new Map();
   const promoRef = (p) => promoOf.get(String(p.ref).toUpperCase());
   const eligible = rows.filter((p) => !promoRef(p));
@@ -790,29 +851,44 @@ function renderProducts() {
   const selInRows = rows.filter((p) => selected.has(p.ref)).length;
   const allRowsSelected = eligible.length > 0 && eligible.every((p) => selected.has(p.ref));
   const bulkDisabled = locked || readOnly || filter === 'selected' || !pw.ready || (!eligible.length && !selInRows);
+  const scope = sub || category || family;
   const bulkLabel = !pw.ready
     ? (pw.error ? 'Promos Sage indisponibles' : 'Vérification des promos…')
     : allRowsSelected
-      ? `Tout décocher${family ? ` « ${esc(family)} »` : ''} (${int(selInRows)})`
-      : `Tout cocher${family ? ` « ${esc(family)} »` : ''} (${int(eligible.length)})`;
-  const bulkTitle = `Coche ou décoche tous les produits correspondant aux filtres (famille, recherche, statut)${inPromo ? ` — ${inPromo} produit(s) déjà en promotion sur la période exclus` : ''}`;
+      ? `Tout décocher${scope ? ` « ${esc(scope)} »` : ''} (${int(selInRows)})`
+      : `Tout cocher${scope ? ` « ${esc(scope)} »` : ''} (${int(eligible.length)})`;
+  const bulkTitle = `Coche ou décoche tous les produits correspondant aux filtres (catégorie, famille, recherche, statut)${inPromo ? ` — ${inPromo} produit(s) déjà en promotion sur la période exclus` : ''}`;
+  const kf = (key) => `data-action="kpi-filter" data-filter="${key}" aria-pressed="${filter === key}"`;
+  const catChip = category
+    ? `<span class="chip on">${esc(category)}${sub ? ` › ${esc(sub)}` : ''} <button class="chip-x" data-action="cat-clear" title="Retirer le filtre catégorie" aria-label="Retirer le filtre catégorie">×</button></span>`
+    : '';
+  const freeNotice = free
+    ? `<div class="notice info"><i class="fa-solid fa-basket-shopping"></i><div class="grow"><b>Sélection libre</b> (aucune campagne active) : la sélection est conservée sur ce poste. Une fois les produits choisis, cliquez sur « Créer la campagne avec la sélection » pour fixer la période, puis réglez les remises à l’étape 3.</div>${state.campaigns.length ? '<button class="btn light sm" data-action="tab" data-tab="planner">Choisir une campagne existante</button>' : ''}</div>`
+    : '';
+  const lastKpi = free
+    ? kpi('purple', 'fa-basket-shopping', 'Sélection libre', `${int(selected.size)} produit(s)`, 'Campagne à créer', '', true)
+    : kpi('purple', 'fa-calendar-days', 'Période active', esc(c.name), `${frDate(c.startDate)} → ${frDate(c.endDate)}`, '', true);
+  const slowHint = `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % du stock écoulé`;
 
   $('#tab-products').innerHTML = `${head}
+    ${freeNotice}
     ${locked ? '<div class="notice info"><i class="fa-solid fa-lock"></i><div class="grow">Les promotions de cette campagne sont déjà créées dans Sage : la sélection est figée. Créez une nouvelle campagne pour une autre opération.</div></div>' : ''}
     <div class="kpis">
-      ${kpi('blue', 'fa-box-open', 'Références en stock', int(withStock.length), 'Normandie + Magenta + Expo MA')}
-      ${kpi('red', 'fa-triangle-exclamation', 'Alertes rupture', int(ruptures), 'Ventes 3 mois > 1,2 × stock', 'bad-t')}
-      ${kpi('amber', 'fa-rotate', 'Produits en surstock', int(surstock), 'Ventes 3 mois < 0,5 × stock')}
-      ${kpi('purple', 'fa-calendar-days', 'Période active', esc(c.name), `${frDate(c.startDate)} → ${frDate(c.endDate)}`, '', true)}
+      ${kpi('blue', 'fa-box-open', 'Références en stock', int(withStock.length), 'Normandie + Magenta + Expo MA', '', false, kf('stock'))}
+      ${kpi('red', 'fa-triangle-exclamation', 'Alertes rupture', int(ruptures), 'Ventes 3 mois > 1,2 × stock', 'bad-t', false, kf('rupture'))}
+      ${kpi('amber', 'fa-rotate', 'Produits en surstock', int(surstock), 'Ventes 3 mois < 0,5 × stock', '', false, kf('surstock'))}
+      ${kpi('slate', 'fa-snowflake', 'Non / peu vendus (3 mois)', int(unsold + slow), slowHint, '', false, kf('slow'))}
+      ${lastKpi}
     </div>
+    ${slowCategoriesCard(all)}
     <div class="card">
       <div class="tbl-head">
-        <h3>Sélection des produits pour la campagne</h3>
+        <h3>${free ? 'Sélection des produits' : 'Sélection des produits pour la campagne'} ${catChip}</h3>
         <div class="actions">
           <input type="search" class="field sm" style="width:260px" placeholder="Référence, désignation, fournisseur" value="${esc(q)}" data-input="catalog-q" aria-label="Rechercher un produit">
           <select class="field sm" data-input="catalog-family" aria-label="Famille"><option value="">Toutes les familles</option>${families.map((f) => `<option ${f === family ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select>
           <select class="field sm" data-input="catalog-filter" aria-label="Filtre">
-            ${[['all', 'Tous les produits'], ['stock', 'En stock'], ['suggest', 'Propositions (surstock)'], ['surstock', 'Surstock'], ['ok', 'Équilibré'], ['rupture', 'Rupture'], ['selected', 'Sélectionnés']]
+            ${[['all', 'Tous les produits'], ['stock', 'En stock'], ['suggest', 'Propositions (surstock)'], ['surstock', 'Surstock'], ['slow', 'Non / peu vendus (3 mois)'], ['ok', 'Équilibré'], ['rupture', 'Rupture'], ['selected', 'Sélectionnés']]
               .map(([v, l]) => `<option value="${v}" ${v === filter ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
           <button class="btn soft sm" data-action="toggle-all" ${bulkDisabled ? 'disabled' : ''} title="${esc(bulkTitle)}"><i class="fa-solid fa-${allRowsSelected ? 'square-minus' : 'square-check'}"></i> ${bulkLabel}</button>
@@ -821,6 +897,7 @@ function renderProducts() {
       ${pw.ready && inPromo ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-tags"></i><div class="grow">${int(inPromo)} produit(s) de cette liste sont déjà en promotion dans Sage entre le ${frDate(c.startDate)} et le ${frDate(c.endDate)} : « Tout cocher » les ignore (badge <span class="badge amber">En promo</span>).</div></div>` : ''}
       ${pw.error ? `<div class="notice error" style="margin:16px 20px 0"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Impossible de vérifier les promotions Sage en cours sur la période : ${esc(pw.error)}. « Tout cocher » est désactivé. <button class="btn soft sm" data-action="reload-promo-window">Réessayer</button></div></div>` : ''}
       ${filter === 'suggest' ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-lightbulb"></i><div class="grow">Produits en surstock (ventes 3 mois inférieures à la moitié du stock), classés par valeur de stock immobilisée. Bons candidats à remiser.</div></div>' : ''}
+      ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">Produits en stock sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois, du moins vendu au plus vendu.</div></div>` : ''}
       <div class="table-wrap"><table class="tbl"><thead><tr>
         <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
       </tr></thead><tbody>
@@ -832,9 +909,35 @@ function renderProducts() {
   if (checkAll) checkAll.indeterminate = selInRows > 0 && !allRowsSelected;
 }
 
-function kpi(color, icon, label, value, hint = '', valueClass = '', small = false) {
-  return `<div class="kpi"><div class="kpi-ic ${color}"><i class="fa-solid ${icon}"></i></div><div style="min-width:0">
-    <p class="k-label">${label}</p><p class="k-value ${small ? 'sm' : ''} ${valueClass}" ${small ? `title="${value}"` : ''}>${value}</p>${hint ? `<p class="k-hint">${hint}</p>` : ''}</div></div>`;
+// Classement des catégories Sage (puis des sous-catégories de la catégorie choisie) par stock immobilisé
+// dans des produits non ou peu vendus sur 3 mois. Chaque tuile filtre la liste.
+function slowCategoriesCard(all) {
+  const { category, sub, showAllCats } = state.catalog;
+  const cats = slowRanking(all, salesOf, (p) => p.category);
+  if (!cats.length) return '';
+  const tile = (g, attrs, active) => `<button type="button" class="cat-tile ${active ? 'on' : ''}" ${attrs} aria-pressed="${active}">
+      <span class="cat-name">${esc(g.key)}</span>
+      <span class="cat-val">${money(g.slowValue)}</span>
+      <span class="cat-sub">${int(g.slow)} / ${int(g.refs)} réf. non ou peu vendues${g.unsold ? ` · ${int(g.unsold)} sans vente` : ''}</span>
+    </button>`;
+  const shownCats = showAllCats ? cats : cats.slice(0, 8);
+  const subs = category ? slowRanking(all.filter((p) => p.category === category), salesOf, (p) => p.subCategory) : [];
+  return `<div class="card pad cat-card">
+    <div class="cat-head">
+      <h3><i class="fa-solid fa-ranking-star" style="color:#d97706"></i> Moins bien vendus par catégorie <span class="muted small">(3 derniers mois, classés par stock immobilisé au CMUP)</span></h3>
+      ${cats.length > 8 ? `<button class="btn light sm" data-action="cat-all">${showAllCats ? 'Réduire' : `Voir les ${cats.length} catégories`}</button>` : ''}
+    </div>
+    <div class="cat-grid">${shownCats.map((g) => tile(g, `data-action="cat-filter" data-cat="${esc(g.key)}"`, category === g.key && !sub)).join('')}</div>
+    ${subs.length ? `<div class="cat-subhead">Sous-catégories de « ${esc(category)} »</div>
+      <div class="cat-grid">${subs.map((g) => tile(g, `data-action="cat-filter" data-cat="${esc(category)}" data-sub="${esc(g.key)}"`, sub === g.key)).join('')}</div>` : ''}
+  </div>`;
+}
+
+function kpi(color, icon, label, value, hint = '', valueClass = '', small = false, action = '') {
+  const inner = `<div class="kpi-ic ${color}"><i class="fa-solid ${icon}"></i></div><div style="min-width:0">
+    <p class="k-label">${label}</p><p class="k-value ${small ? 'sm' : ''} ${valueClass}" ${small ? `title="${value}"` : ''}>${value}</p>${hint ? `<p class="k-hint">${hint}</p>` : ''}</div>`;
+  if (action) return `<button type="button" class="kpi kpi-btn ${action.includes('aria-pressed="true"') ? 'on' : ''}" ${action} title="Filtrer la liste">${inner}</button>`;
+  return `<div class="kpi">${inner}</div>`;
 }
 
 const depotDetail = (p) => DEPOTS.map((d) => `<span class="dep">${d.label} ${p.stockByDepot[d.key] || 0}</span>`).join(' ');
@@ -863,7 +966,7 @@ function catalogRow(p, isSel, locked, promo) {
 
 function toggleProduct(ref) {
   const c = getActive();
-  if (!c || promotionsCreated(c) || !can('products.edit')) return;
+  if (promotionsCreated(c) || !can('products.edit')) return;
   const items = state.draftItems || (state.draftItems = []);
   const idx = items.findIndex((i) => i.ref === ref);
   if (idx >= 0) items.splice(idx, 1);
@@ -871,7 +974,7 @@ function toggleProduct(ref) {
     const p = state.productsByRef.get(ref);
     items.push({ ref, productId: '', name: p?.name || ref, remisePct: 0 });
   }
-  setDirty(true);
+  touchDraft();
   renderProducts();
 }
 
@@ -899,7 +1002,7 @@ async function loadPromoWindow(key, from, to) {
 
 function toggleAllProducts() {
   const c = getActive();
-  if (!c || promotionsCreated(c) || !can('products.edit') || !state.promoWindow?.ready) return;
+  if (promotionsCreated(c) || !can('products.edit') || (c && !state.promoWindow?.ready)) return;
   const refs = state.catalog.eligibleRefs || [];
   const items = state.draftItems || (state.draftItems = []);
   const current = new Set(items.map((i) => i.ref));
@@ -912,7 +1015,7 @@ function toggleAllProducts() {
       items.push({ ref, productId: '', name: p?.name || ref, remisePct: 0 });
     });
   }
-  setDirty(true);
+  touchDraft();
   renderProducts();
 }
 
@@ -935,7 +1038,9 @@ function renderDecision() {
     can('promotions.apply')
       ? 'Ajustez la remise de chaque produit, vérifiez la marge puis créez les promotions dans Sage et PrestaShop.'
       : 'Ajustez la remise de chaque produit, vérifiez la marge puis validez les remises : l’administrateur créera les promotions.',
-    `<button class="btn soft" data-action="export-decision"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
+    `${canImport() && !locked ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer XLSX</button>' : ''}
+     <button class="btn soft" data-action="export-house"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX House</button>
+     <button class="btn soft" data-action="export-decision"><i class="fa-solid fa-file-csv" style="color:#64748b"></i> CSV</button>
      ${nextAction}`);
   const dataHtml = dataStateHtml();
   if (dataHtml) { $('#tab-decision').innerHTML = head + dataHtml; return; }
@@ -1868,6 +1973,181 @@ function downloadCsv(filename, header, rows) {
 const slug = (s) => String(s || 'campagne').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
 const num2 = (v) => (Number.isFinite(v) ? v.toFixed(2).replace('.', ',') : '');
 
+// ── Échange Excel « format House » : import d'une sélection, export de la table des remises ──
+const canImport = () => !shopRole() && ['products.edit', 'discounts.edit'].some(can);
+
+function pickImportFile() {
+  if (!canImport()) return;
+  if (!state.products) { notify('warn', state.dataLoading ? 'Les produits Sage sont en cours de chargement : réessayez dans un instant.' : 'Produits Sage indisponibles : rechargez les données avant d’importer.'); return; }
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  input.addEventListener('change', () => { if (input.files?.[0]) uploadImportFile(input.files[0]); });
+  input.click();
+}
+
+async function uploadImportFile(file) {
+  notify('info', `Lecture de « ${esc(file.name)} »…`);
+  try {
+    const res = await fetch('/api/campaigns/import/parse', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', body: file,
+      headers: { 'Content-Type': 'application/octet-stream', ...(state.session?.username ? { 'x-hub-user': state.session.username } : {}) },
+      signal: AbortSignal.timeout(120_000),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.status === 401) return showLogin();
+    if (!res.ok) throw new Error(json.error || `Erreur ${res.status}`);
+    const c = getActive();
+    const activeOk = c && !promotionsCreated(c);
+    // Feuille proposée par défaut : celle qui contient le plus de remises.
+    const remised = (sh) => sh.rows.filter((r) => r.remisePct > 0).length;
+    const sheetIdx = json.sheets.reduce((best, sh, i, arr) => (remised(sh) > remised(arr[best]) ? i : best), 0);
+    state.importer = {
+      fileName: file.name, sheets: json.sheets, sheetIdx,
+      dest: activeOk ? 'active' : (can('planning.edit') ? 'new' : 'free'),
+      mode: 'merge', noRemise: 'add', derive: false,
+    };
+    renderImport();
+    $('#importModal').showModal();
+  } catch (e) {
+    notify('error', `Import impossible : ${esc(e.message)}`);
+  }
+}
+
+function readImportForm() {
+  const im = state.importer;
+  if (!im) return;
+  const box = $('#importBody');
+  const val = (sel) => box.querySelector(sel)?.value;
+  const prevSheet = im.sheetIdx;
+  im.sheetIdx = Number(val('#imSheet')) || 0;
+  im.dest = box.querySelector('input[name="imDest"]:checked')?.value || im.dest;
+  im.mode = val('#imMode') || 'merge';
+  im.noRemise = val('#imNoRemise') || 'add';
+  im.derive = prevSheet === im.sheetIdx && !!box.querySelector('#imDerive')?.checked;
+}
+
+function importPlan(im) {
+  const sheet = im.sheets[im.sheetIdx];
+  const plan = planImport(sheet.rows, {
+    currentItems: im.dest === 'new' ? [] : (state.draftItems || []), productsByRef: state.productsByRef,
+    mode: im.dest === 'new' ? 'merge' : im.mode, noRemise: im.noRemise, deriveFromTarget: im.derive,
+  });
+  // Sans le droit de remise, seule la sélection est reprise (le serveur refuserait les remises).
+  if (!can('discounts.edit')) plan.items.forEach((i) => { i.remisePct = 0; });
+  return { sheet, plan };
+}
+
+function renderImport() {
+  const im = state.importer;
+  if (!im) return;
+  const c = getActive();
+  const dests = [];
+  if (c && !promotionsCreated(c)) dests.push(['active', `Campagne active « ${esc(c.name)} »`, `${(state.draftItems || []).length} produit(s) actuellement`]);
+  if (can('planning.edit')) dests.push(['new', 'Nouvelle campagne', 'période à confirmer à l’étape suivante']);
+  if (!c) dests.push(['free', 'Sélection libre', 'créer la campagne plus tard']);
+  if (!dests.some(([k]) => k === im.dest)) im.dest = dests[0]?.[0] || 'free';
+  const { sheet, plan } = importPlan(im);
+  const st = plan.stats;
+  const withRemise = sheet.rows.filter((r) => r.remisePct > 0).length;
+  const listRefs = (refs) => esc(refs.slice(0, 12).join(', ')) + (refs.length > 12 ? ` … (+${refs.length - 12})` : '');
+  $('#importBody').innerHTML = `
+    <h3><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer une sélection Excel</h3>
+    <p class="small muted">${esc(im.fileName)} · les références sont recherchées dans la base Sage active (stock, prix et TGC de cette base).</p>
+    <div><label class="lbl" for="imSheet">Feuille</label>
+      <select id="imSheet" class="field" data-input="import-opt">
+        ${im.sheets.map((sh, i) => `<option value="${i}" ${i === im.sheetIdx ? 'selected' : ''}>${esc(sh.name)} — ${int(sh.rows.length)} réf., ${int(sh.rows.filter((r) => r.remisePct > 0).length)} remisée(s)</option>`).join('')}
+      </select>
+      <p class="small muted" style="margin-top:4px">Colonnes reconnues : ${esc(sheet.columns.ref)}${sheet.columns.name ? ` · ${esc(sheet.columns.name)}` : ''}${sheet.columns.remise ? ` · <b>${esc(sheet.columns.remise)}</b>` : ' · <b>aucune colonne remise</b>'}${sheet.columns.target ? ` · ${esc(sheet.columns.target)}` : ''}${sheet.period ? ` · période ${frDate(sheet.period.startDate)} → ${frDate(sheet.period.endDate)}` : ''}</p>
+    </div>
+    <div><span class="lbl">Destination</span>
+      <div class="im-dests">${dests.map(([k, label, hint]) => `<label class="im-dest ${im.dest === k ? 'on' : ''}"><input type="radio" name="imDest" value="${k}" data-input="import-opt" ${im.dest === k ? 'checked' : ''}> <span><b>${label}</b><br><span class="small muted">${hint}</span></span></label>`).join('')}</div>
+    </div>
+    <div class="two">
+      ${im.dest !== 'new' ? `<div><label class="lbl" for="imMode">Sélection existante</label>
+        <select id="imMode" class="field" data-input="import-opt">
+          <option value="merge" ${im.mode === 'merge' ? 'selected' : ''}>Compléter (remises du fichier appliquées)</option>
+          <option value="replace" ${im.mode === 'replace' ? 'selected' : ''}>Remplacer par le fichier</option>
+        </select></div>` : '<div></div>'}
+      <div><label class="lbl" for="imNoRemise">Lignes sans remise</label>
+        <select id="imNoRemise" class="field" data-input="import-opt">
+          <option value="add" ${im.noRemise === 'add' ? 'selected' : ''}>Les ajouter sans remise</option>
+          <option value="skip" ${im.noRemise === 'skip' ? 'selected' : ''}>Les ignorer</option>
+        </select></div>
+    </div>
+    ${sheet.columns.target ? `<label class="small im-check"><input type="checkbox" id="imDerive" class="chk" data-input="import-opt" ${im.derive ? 'checked' : ''}>
+      Quand la remise est vide, la déduire de « ${esc(sheet.columns.target)} » (comparé au prix TTC de la base active)</label>
+      ${im.derive ? '<div class="notice warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">Les prix du fichier peuvent venir d’une autre base (ex. House Tahiti, TVA 16 %) : vérifiez les remises déduites à l’étape 3. Chaque taux distinct crée une promotion Sage.</div></div>' : ''}` : ''}
+    <div class="notice ${st.added + st.updated ? 'ok' : 'warn'}"><i class="fa-solid fa-list-check"></i><div class="grow">
+      <b>${int(st.added + st.updated + st.unchanged)}</b> référence(s) reprise(s) sur ${int(st.total)} : ${int(st.added)} ajoutée(s), ${int(st.updated)} remise(s) modifiée(s)${st.unchanged ? `, ${int(st.unchanged)} inchangée(s)` : ''}${st.removed ? `, <b>${int(st.removed)} retirée(s)</b> de la sélection` : ''}.
+      ${st.derived ? `<br>${int(st.derived)} remise(s) déduite(s) du nouveau tarif.` : ''}
+      ${st.skippedNoRemise ? `<br>${int(st.skippedNoRemise)} ligne(s) sans remise ignorée(s).` : ''}
+      ${st.noStock ? `<br>${int(st.noStock)} produit(s) sans stock dans les 3 dépôts.` : ''}
+      <br>Sélection après import : ${int(st.items)} produit(s), ${int(st.promoRates)} taux de remise distinct(s) → ${int(st.promoRates)} promotion(s) Sage.
+      ${!can('discounts.edit') && withRemise ? '<br><b>Vous n’avez pas le droit de modifier les remises : seule la sélection sera reprise.</b>' : ''}
+    </div></div>
+    ${st.unknown.length ? `<div class="notice warn"><i class="fa-solid fa-circle-question"></i><div class="grow"><b>${int(st.unknown.length)} référence(s) absente(s) de la base active</b>, ignorées : ${listRefs(st.unknown)}</div></div>` : ''}
+    ${st.dormant.length ? `<div class="notice warn"><i class="fa-solid fa-moon"></i><div class="grow">${int(st.dormant.length)} article(s) en sommeil ignoré(s) : ${listRefs(st.dormant)}</div></div>` : ''}
+    <div class="modal-foot">
+      <button type="button" class="btn soft" id="imCancel">Annuler</button>
+      <button type="button" class="btn primary" data-action="import-apply" ${st.added + st.updated + st.unchanged + st.removed ? '' : 'disabled'}>${im.dest === 'new' ? 'Continuer : période de la campagne' : 'Importer'}</button>
+    </div>`;
+  $('#imCancel').onclick = () => { $('#importModal').close(); state.importer = null; };
+}
+
+function applyImport() {
+  const im = state.importer;
+  if (!im) return;
+  readImportForm();
+  const { sheet, plan } = importPlan(im);
+  $('#importModal').close();
+  state.importer = null;
+  if (im.dest === 'new') {
+    openPeriodModal('create', { items: plan.items, name: sheet.name.slice(0, 160), ...(sheet.period || {}) });
+    return;
+  }
+  state.draftItems = plan.items;
+  if (im.dest === 'active') {
+    setDirty(true);
+    notify('ok', `${int(plan.stats.added + plan.stats.updated)} ligne(s) importée(s) depuis « ${esc(sheet.name)} » : vérifiez les remises puis enregistrez.`);
+    switchTab('decision');
+  } else {
+    savePreselection();
+    state.catalog.filter = 'selected';
+    notify('ok', `Sélection libre : ${int(plan.items.length)} produit(s). Créez la campagne quand la sélection est prête.`);
+    switchTab('products');
+  }
+}
+
+// Table des remises au format House (formules actives, ré-importable).
+async function exportHouseXlsx() {
+  const c = getActive();
+  if (!c) return;
+  const lines = draftLines().map(({ item, product: p, m }) => ({
+    ref: item.ref, name: p?.name || item.name, family: p?.subCategory || p?.family || '', stock: m?.stock ?? 0,
+    costHt: p?.costHt || null, sales: m?.sales3m ?? 0, priceTtc: p?.priceTtc || null, taxRate: p?.taxRate || 0, remisePct: item.remisePct,
+  }));
+  if (!lines.length) { notify('warn', 'Aucun produit dans la campagne.'); return; }
+  const si = state.salesInfo;
+  const btn = document.querySelector('[data-action="export-house"]');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`/api/campaigns/${encodeURIComponent(c.id)}/house.xlsx`, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', ...(state.session?.username ? { 'x-hub-user': state.session.username } : {}) },
+      body: JSON.stringify({ lines, salesLabel: si?.from ? `Ventes ${frDate(si.from)} → ${frDate(si.to)}` : 'Ventes 3 mois' }),
+    });
+    if (res.status === 401) return showLogin();
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Erreur ${res.status}`);
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement('a'), { href: url, download: `selection-${slug(c.name)}.xlsx` });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    notify('error', `Export Excel impossible : ${esc(e.message)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function exportDecision() {
   const c = getActive();
   const rows = draftLines().filter((l) => l.m).map(({ item, product: p, m }) => [
@@ -2349,6 +2629,31 @@ document.addEventListener('click', (ev) => {
     state.calRef = d; renderPlanner();
   }
   else if (action === 'new-period') openPeriodModal('create');
+  else if (action === 'kpi-filter') {
+    state.catalog.filter = state.catalog.filter === el.dataset.filter ? 'all' : el.dataset.filter;
+    state.catalog.limit = 150; renderProducts();
+  }
+  else if (action === 'cat-filter') {
+    const cat = el.dataset.cat || ''; const sub = el.dataset.sub || '';
+    const same = state.catalog.category === cat && state.catalog.sub === sub;
+    state.catalog.category = same ? (sub ? cat : '') : cat;
+    state.catalog.sub = same ? '' : sub;
+    if (state.catalog.category && !['slow', 'surstock'].includes(state.catalog.filter)) state.catalog.filter = 'slow';
+    state.catalog.limit = 150; renderProducts();
+  }
+  else if (action === 'cat-clear') { state.catalog.category = ''; state.catalog.sub = ''; state.catalog.limit = 150; renderProducts(); }
+  else if (action === 'cat-all') { state.catalog.showAllCats = !state.catalog.showAllCats; renderProducts(); }
+  else if (action === 'free-select') {
+    if (!confirmDiscard()) return;
+    state.activeId = ''; store.set(ACTIVE_KEY, ''); store.set(FREE_KEY, '1'); resetDraft(); switchTab('products');
+  }
+  else if (action === 'create-from-selection') {
+    if (!(state.draftItems || []).length) return;
+    openPeriodModal('create', { items: state.draftItems.map((i) => ({ ...i })) });
+  }
+  else if (action === 'import-xlsx') pickImportFile();
+  else if (action === 'import-apply') applyImport();
+  else if (action === 'export-house') exportHouseXlsx();
   else if (action === 'edit-period') openPeriodModal('edit');
   else if (action === 'select') selectCampaign(el.dataset.id, el.dataset.next || '');
   else if (action === 'delete') deleteCampaign(el.dataset.id);
@@ -2665,6 +2970,7 @@ document.addEventListener('change', (ev) => {
   }
   if (kind === 'labels-promo') { state.labels.onlyPromo = el.checked; renderLabels(); return; }
   if (kind === 'labels-mode') { state.labels.mode = el.value === 'roll' ? 'roll' : 'sheet'; store.set(LABEL_MODE_KEY, state.labels.mode); renderLabels(); return; }
+  if (kind === 'import-opt') { readImportForm(); renderImport(); return; }
   if (kind === 'catalog-family') { state.catalog.family = el.value; state.catalog.limit = 150; renderProducts(); }
   else if (kind === 'catalog-filter') { state.catalog.filter = el.value; state.catalog.limit = 150; renderProducts(); }
   else if (kind === 'remise') {

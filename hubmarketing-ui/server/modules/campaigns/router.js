@@ -32,9 +32,11 @@ import {
   SAGE_PROMOS_SQL, groupSagePromos, sagePromoCampaign, buildDiscountedRefsSql, discountedCampaign, localYmd as todayYmdOf,
 } from './sage-promos.js';
 import { sanitizeStrategy } from './strategy.js';
+import { parseSelectionWorkbook, sanitizeHouseExport, buildHouseXlsx } from './house-xlsx.js';
 import { createChatStore, createChatRouter } from './chat.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
+const IMPORT_MAX_BYTES = 25 * 1024 * 1024;
 const SESSION_COOKIE = 'hi_campaigns';
 const SESSION_HOURS = 12;
 const LOGIN_MAX_FAILURES = 5;
@@ -252,6 +254,22 @@ export function createCampaignsRouter({
     } catch (e) {
       res.status(502).json({ error: `Lecture des ventes impossible : ${e.message}` });
     }
+  });
+
+  // ── Catalogue Sage (catégories CL_No1 / sous-catégories CL_No2 des articles) : CL_No -> intitulé ──
+  router.get('/data/catalogues', async (_req, res) => {
+    if (!isReportingEnabled()) return res.json({ byNo: {} });
+    const key = `catalogues|${sageDbKey()}`;
+    const cached = salesCache.get(key);
+    if (cached && Date.now() - cached.at < SALES_CACHE_TTL_MS) return res.json(cached.payload);
+    try {
+      const rows = await runReportingQuery('SELECT CL_No, LTRIM(RTRIM(CL_Intitule)) AS label FROM F_CATALOGUE');
+      const byNo = {};
+      for (const r of rows || []) if (r?.CL_No && r.label) byNo[String(r.CL_No)] = String(r.label);
+      const payload = { byNo };
+      salesCache.set(key, { at: Date.now(), payload });
+      res.json(payload);
+    } catch (e) { res.status(502).json({ error: `Lecture du catalogue Sage impossible : ${e.message}` }); }
   });
 
   // ── Promotions Sage de la base active (HOUSE, ou la base de session de l'administrateur, ex. EXP_REDSTORE) ──
@@ -528,6 +546,35 @@ export function createCampaignsRouter({
       }
       res.json({ campaign: saved.campaign, added, alreadyPresent: incoming.length - added });
     } catch (e) { res.status(500).json({ error: `Ajout impossible : ${e.message}` }); }
+  });
+
+  // ── Échange Excel « format House » (sélection + remises) ──────────────────
+  // Lecture d'un classeur de sélection : rien n'est enregistré ici, le client fusionne puis enregistre (PUT).
+  const canPrepare = (req) => !storeUser(req) && ['products.edit', 'discounts.edit', 'admin'].some((p) => can(req, p));
+  router.post('/import/parse', express.raw({ type: () => true, limit: IMPORT_MAX_BYTES }), async (req, res) => {
+    if (!canPrepare(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: 'Vous n’avez pas le droit d’importer une sélection.' });
+    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buffer.length < 4 || buffer.readUInt32LE(0) !== 0x04034b50) return res.status(400).json({ error: 'Le fichier doit être un classeur Excel .xlsx.' });
+    try {
+      const { sheets } = await parseSelectionWorkbook(ExcelJS, buffer);
+      if (!sheets.length) return res.status(400).json({ error: 'Aucune feuille avec une colonne « Référence Article » n’a été trouvée.' });
+      res.json({ sheets });
+    } catch (e) { res.status(400).json({ error: `Lecture du classeur impossible : ${e.message}` }); }
+  });
+  router.post('/:id/house.xlsx', async (req, res) => {
+    if (!canPrepare(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: 'Vous n’avez pas le droit d’exporter la sélection.' });
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    const payload = sanitizeHouseExport(req.body);
+    if (!payload.lines.length) return res.status(400).json({ error: 'Aucun produit à exporter.' });
+    try {
+      const buffer = await buildHouseXlsx(ExcelJS, { campaign, ...payload });
+      const name = `selection-${String(campaign.name || 'campagne').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.xlsx`;
+      log(req, 'Sélection exportée (Excel House)', campaign, `${payload.lines.length} produit(s)`);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="selection.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`);
+      res.send(buffer);
+    } catch (e) { res.status(500).json({ error: `Création du fichier Excel impossible : ${e.message}` }); }
   });
 
   // ── Remises validées -> promotions Sage + PrestaShop ──────────────────────
