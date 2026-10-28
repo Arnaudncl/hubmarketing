@@ -3,7 +3,7 @@
 // marge et création des promotions Sage + PrestaShop. Étapes 4 et 5 : à venir.
 import {
   DEPOTS, MARGIN_ALERT_PCT, buildProducts, lineMetrics, campaignTotals, suggestProducts, depotKeyOf,
-  SLOW_RATIO, slowStatus, slowRanking, stockStatus, suggestCoverage, DEFAULT_COVERAGE_MONTHS, RECENT_MONTHS, SLOW_AGE_MONTHS, MIN_CYCLES,
+  SLOW_RATIO, slowStatus, slowRanking, stockStatus, SURSTOCK_LEVELS, surstockLevel, suggestCoverage, DEFAULT_COVERAGE_MONTHS, RECENT_MONTHS, SLOW_AGE_MONTHS, MIN_CYCLES,
 } from './campaign-math.js';
 import { planImport } from './house-import.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
@@ -67,7 +67,7 @@ const state = {
   sales: null,
   salesInfo: null,
   outlook: null,
-  catalog: { q: '', family: '', filter: 'all', limit: 150, category: '', sub: '', showAllCats: false },
+  catalog: { q: '', family: '', filter: 'all', limit: 150, category: '', sub: '', showAllCats: false, level: 0 },
   importer: null, // classeur Excel importé en attente de confirmation
   decision: { q: '', sortKey: '', sortDir: 1 }, // recherche et tri du tableau des remises
   creative: { format: 'square', ambiance: 'auto', custom: '', showOld: true, onlyDiscounted: true, overrides: {} },
@@ -813,11 +813,11 @@ function renderProducts() {
   const importBtn = canImport() ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer XLSX</button>' : '';
   const head = free
     ? stepHead(2, 'Sélection des produits', 'Sélectionnez d’abord les produits (ou importez un fichier Excel), puis créez la campagne avec cette sélection.',
-      `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
+      `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX</button>
        <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
        ${can('planning.edit') ? `<button class="btn primary" data-action="create-from-selection" ${selected.size ? '' : 'disabled'}><i class="fa-solid fa-calendar-plus"></i> Créer la campagne avec la sélection</button>` : ''}`)
     : stepHead(2, 'Catalogue produits &amp; sélection', `Cochez les références à inclure dans « ${esc(c.name)} » et surveillez les risques de rupture.`,
-      `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter CSV</button>
+      `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX</button>
        <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
        <button class="btn primary" data-action="tab" data-tab="decision">Étape suivante : remises <i class="fa-solid fa-arrow-right"></i></button>`);
   const dataHtml = dataStateHtml();
@@ -831,8 +831,10 @@ function renderProducts() {
   const surstock = withStock.filter((p) => statusCache.get(p.ref) === 'surstock').length;
   const unsold = withStock.filter((p) => slowCache.get(p.ref) === 'unsold').length;
   const slow = withStock.filter((p) => slowCache.get(p.ref) === 'slow').length;
+  const levelCache = new Map(withStock.filter((p) => statusCache.get(p.ref) === 'surstock').map((p) => [p.ref, surstockLevel(p)]));
+  const levelCount = SURSTOCK_LEVELS.map((l) => [...levelCache.values()].filter((v) => v === l.level).length);
   const families = [...new Set(all.map((p) => p.family).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
-  const { q, family, filter, limit, category, sub } = state.catalog;
+  const { q, family, filter, limit, category, sub, level } = state.catalog;
 
   let rows;
   if (filter === 'suggest') {
@@ -849,12 +851,16 @@ function renderProducts() {
       if (filter === 'stock' && p.stock <= 0) return false;
       if (['surstock', 'ok', 'rupture', 'recent'].includes(filter) && (p.stock <= 0 || statusCache.get(p.ref) !== filter)) return false;
       if (filter === 'slow' && !slowCache.get(p.ref)) return false;
+      if (filter === 'surstock' && level && levelCache.get(p.ref) !== level) return false;
       return true;
     });
     if (filter === 'slow') {
       // Les moins vendus d'abord, puis la plus forte valeur de stock immobilisée.
       const sold = (p) => (Number.isFinite(p.sales12) ? p.sales12 : salesOf(p.ref));
       rows.sort((a, b) => (sold(a) - sold(b)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
+    } else if (filter === 'surstock' && state.stockAge?.ok) {
+      // Du plus critique au plus léger, puis la plus forte valeur de stock immobilisée.
+      rows.sort((a, b) => ((levelCache.get(b.ref) || 0) - (levelCache.get(a.ref) || 0)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
     } else {
       rows.sort((a, b) => (selected.has(b.ref) - selected.has(a.ref)) || (b.stock - a.stock));
     }
@@ -894,7 +900,7 @@ function renderProducts() {
   const slowHint = history
     ? `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % vendus en 12 mois (stock de plus de ${SLOW_AGE_MONTHS} mois)`
     : `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % du stock écoulé`;
-  const surstockHint = history ? `Stock au-delà de la couverture visée (${int(state.coverage?.defaultMonths || DEFAULT_COVERAGE_MONTHS)} mois par défaut)` : 'Ventes 3 mois < 0,5 × stock';
+  const surstockHint = history ? SURSTOCK_LEVELS.map((l, i) => `${int(levelCount[i])} ${l.label}`).join(' · ') : 'Ventes 3 mois < 0,5 × stock';
 
   $('#tab-products').innerHTML = `${head}
     ${freeNotice}
@@ -924,7 +930,9 @@ function renderProducts() {
       ${pw.error ? `<div class="notice error" style="margin:16px 20px 0"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Impossible de vérifier les promotions Sage en cours sur la période : ${esc(pw.error)}. « Tout cocher » est désactivé. <button class="btn soft sm" data-action="reload-promo-window">Réessayer</button></div></div>` : ''}
       ${filter === 'suggest' ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-lightbulb"></i><div class="grow">Produits en surstock (ventes 3 mois inférieures à la moitié du stock), classés par valeur de stock immobilisée. Bons candidats à remiser.</div></div>' : ''}
       ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">${history ? `Produits en stock depuis au moins ${SLOW_AGE_MONTHS} mois, sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 12 derniers mois` : `Produits en stock sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois`}, du moins vendu au plus vendu.</div></div>` : ''}
-      ${filter === 'surstock' && history ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-hourglass-half"></i><div class="grow">Stock qui couvre plus de mois de ventes (12 derniers mois) que la durée visée pour sa catégorie. Les arrivages récents ne sont pas comptés. Durées réglées par l’administrateur (onglet Administration).</div></div>' : ''}
+      ${filter === 'surstock' && history ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-hourglass-half"></i><div class="grow">Stock qui couvre plus de mois de ventes (12 derniers mois) que la durée visée pour sa catégorie. Les arrivages récents ne sont pas comptés. Durées réglées par l’administrateur (onglet Administration). Niveau selon l’excédent : léger jusqu’à 6 mois de trop, modéré 6 à 12, fort 12 à 24, critique au-delà ou aucune vente sur 12 mois.</div></div>' : ''}
+      ${filter === 'surstock' && history ? `<div class="chips" style="margin:12px 20px 0">${[[0, 'Tous les niveaux', levelCount.reduce((a, b) => a + b, 0)], ...SURSTOCK_LEVELS.map((l, i) => [l.level, `Surstock ${l.label}`, levelCount[i]])]
+        .map(([v, l, n]) => `<button class="chip-btn ${level === v ? 'on' : ''}" data-action="surstock-level" data-level="${v}" aria-pressed="${level === v}">${l} (${int(n)})</button>`).join('')}</div>` : ''}
       <div class="table-wrap"><table class="tbl"><thead><tr>
         <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th class="num">CMUP HT</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
       </tr></thead><tbody>
@@ -951,7 +959,7 @@ function slowCategoriesCard(all) {
   const subs = category ? slowRanking(all.filter((p) => p.category === category), salesOf, (p) => p.subCategory) : [];
   return `<div class="card pad cat-card">
     <div class="cat-head">
-      <h3><i class="fa-solid fa-ranking-star" style="color:#d97706"></i> Moins bien vendus par catégorie <span class="muted small">(3 derniers mois, classés par stock immobilisé au CMUP)</span></h3>
+      <h3><i class="fa-solid fa-ranking-star" style="color:#d97706"></i> Moins bien vendus par catégorie <span class="muted small">(${state.stockAge?.ok ? `12 derniers mois, stock de plus de ${SLOW_AGE_MONTHS} mois` : "3 derniers mois"}, classés par stock immobilisé au CMUP)</span></h3>
       ${cats.length > 8 ? `<button class="btn light sm" data-action="cat-all">${showAllCats ? 'Réduire' : `Voir les ${cats.length} catégories`}</button>` : ''}
     </div>
     <div class="cat-grid">${shownCats.map((g) => tile(g, `data-action="cat-filter" data-cat="${esc(g.key)}"`, category === g.key && !sub)).join('')}</div>
@@ -979,7 +987,10 @@ function rotationCell(m) {
   const r = ROT[m.status] || ROT.none;
   if (m.coverageMonths !== null && m.coverageMonths !== undefined) {
     const age = m.ageMonths !== null ? ` · reçu il y a ${int(m.ageMonths)} mois` : '';
-    return `<span class="badge ${r.badge}">${r.label}</span><div class="psub">${coverageText(m.coverageMonths)}${age}</div>`;
+    const lvl = m.status === 'surstock' && m.surstockLevel ? SURSTOCK_LEVELS[m.surstockLevel - 1] : null;
+    const badge = lvl ? `<span class="badge s${lvl.level}">Surstock ${lvl.label}</span>` : `<span class="badge ${r.badge}">${r.label}</span>`;
+    const target = lvl && m.targetMonths ? ` · visé ${int(m.targetMonths)} mois` : '';
+    return `${badge}<div class="psub">${coverageText(m.coverageMonths)}${target}${age}</div>`;
   }
   const value = m.rotation === null ? '' : ` ${m.rotation.toFixed(2).replace('.', ',')}`;
   const cover = m.coverageDays !== null ? `<div class="psub">${int(m.coverageDays)} j de stock</div>` : (m.stock > 0 ? '<div class="psub">aucune vente</div>' : '');
@@ -1078,7 +1089,7 @@ function renderDecision() {
       : 'Ajustez la remise de chaque produit, vérifiez la marge puis validez les remises : l’administrateur créera les promotions.',
     `${canImport() && !locked ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer XLSX</button>' : ''}
      <button class="btn soft" data-action="export-house"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX House</button>
-     <button class="btn soft" data-action="export-decision"><i class="fa-solid fa-file-csv" style="color:#64748b"></i> CSV</button>
+     <button class="btn soft" data-action="export-decision"><i class="fa-solid fa-table" style="color:#64748b"></i> Tableau XLSX</button>
      ${nextAction}`);
   const dataHtml = dataStateHtml();
   if (dataHtml) { $('#tab-decision').innerHTML = head + dataHtml; return; }
@@ -2002,17 +2013,8 @@ async function saveAccess() {
   }
 }
 
-// ── Exports CSV ─────────────────────────────────────────────────────────
-function downloadCsv(filename, header, rows) {
-  const cell = (v) => { const s = String(v ?? ''); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const csv = [header, ...rows].map((r) => r.map(cell).join(';')).join('\r\n');
-  const url = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff) + csv], { type: 'text/csv;charset=utf-8' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+// ── Exports ──────────────────────────────────────────────────────────────
 const slug = (s) => String(s || 'campagne').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
-const num2 = (v) => (Number.isFinite(v) ? v.toFixed(2).replace('.', ',') : '');
 
 // ── Échange Excel « format House » : import d'une sélection, export de la table des remises ──
 const canImport = () => !shopRole() && ['products.edit', 'discounts.edit'].some(can);
@@ -2254,19 +2256,80 @@ async function saveCoverage() {
 
 function exportDecision() {
   const c = getActive();
-  const rows = draftLines().filter((l) => l.m).map(({ item, product: p, m }) => [
-    p.ref, p.name, p.family, p.priceTtc, p.stock, ...DEPOTS.map((d) => p.stockByDepot[d.key] || 0), m.sales3m, num2(m.rotation), m.coverageDays ?? '',
-    num2(m.marginPct), item.remisePct, m.discountedTtc, num2(m.discountedMarginPct), m.unitMarginHt === null ? '' : Math.round(m.unitMarginHt),
-  ]);
-  downloadCsv(`decision-${slug(c?.name)}.csv`,
-    ['Référence', 'Désignation', 'Famille', 'Prix TTC', 'Stock total', ...DEPOTS.map((d) => `Stock ${d.label}`), 'Ventes 3 mois', 'Rotation', 'Couverture (j)', 'Marge %', 'Remise %', 'Prix remisé TTC', 'Marge remisée %', 'Marge / u HT'], rows);
+  const lines = draftLines().filter((l) => l.m);
+  if (!c || !lines.length) { notify('warn', 'Aucun produit dans la campagne.'); return; }
+  downloadXlsx(`remises-${slug(c.name)}.xlsx`, {
+    title: `${c.name} · tableau des remises (${frDate(c.startDate)} → ${frDate(c.endDate)})`,
+    subtitle: exportSubtitle(),
+    sheetName: 'Remises',
+    columns: [...productColumns(), { label: 'Remise', type: 'pct0' }, { label: 'Prix remisé TTC', type: 'money' }, { label: 'Marge remisée %', type: 'pct' }, { label: 'Marge / u HT', type: 'money' }],
+    rows: lines.map(({ item, product: p, m }) => [...productCells(p, m), item.remisePct, m.discountedTtc, finite(m.discountedMarginPct), m.unitMarginHt === null ? null : Math.round(m.unitMarginHt)]),
+  }, 'export-decision');
 }
+// Colonnes communes aux exports Excel (catalogue, tableau des remises) : coût, stock, ventes, couverture.
+function statusLabel(m) {
+  const lvl = m.status === 'surstock' && m.surstockLevel ? SURSTOCK_LEVELS[m.surstockLevel - 1] : null;
+  return lvl ? `Surstock ${lvl.label}` : (ROT[m.status]?.label || '');
+}
+const finite = (v) => (Number.isFinite(v) ? v : null);
+const round1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+function productColumns() {
+  return [
+    { label: 'Référence', type: 'text' }, { label: 'Désignation', type: 'text' }, { label: 'Catégorie', type: 'text' }, { label: 'Sous-catégorie', type: 'text' },
+    { label: 'Famille', type: 'text' }, { label: 'Fournisseur', type: 'text' }, { label: 'Prix TTC', type: 'money' }, { label: 'CMUP HT', type: 'money' },
+    { label: 'Source du coût', type: 'text' }, { label: 'Stock total', type: 'int' }, ...DEPOTS.map((d) => ({ label: `Stock ${d.label}`, type: 'int' })),
+    { label: 'Valeur stock (CMUP)', type: 'money' }, { label: 'Ventes 3 mois', type: 'int' }, { label: 'Ventes 12 mois', type: 'int' }, { label: 'Rotation 3 mois', type: 'number' },
+    { label: 'Couverture (mois)', type: 'number' }, { label: 'Durée visée (mois)', type: 'int' }, { label: 'Statut', type: 'text' },
+    { label: 'Dernière réception', type: 'text' }, { label: 'Marge %', type: 'pct' },
+  ];
+}
+function productCells(p, m) {
+  const cov = m.coverageMonths;
+  return [
+    p.ref, p.name, p.category || '', p.subCategory || '', p.family, p.supplier, p.priceTtc, p.costHt > 0 ? Math.round(p.costHt) : null,
+    p.costSource === 'cmup' ? 'CMUP' : p.costSource === 'prix-achat' ? 'Prix d’achat' : 'Inconnu', p.stock, ...DEPOTS.map((d) => p.stockByDepot[d.key] || 0),
+    p.costHt > 0 ? Math.round(p.stock * p.costHt) : null, m.sales3m, finite(p.sales12), round1(m.rotation),
+    cov === Infinity ? null : round1(cov), m.targetMonths, cov === Infinity && m.status === 'surstock' ? `${statusLabel(m)} (aucune vente sur 12 mois)` : statusLabel(m),
+    p.lastReceipt ? frDate(p.lastReceipt) : '', finite(m.marginPct),
+  ];
+}
+async function downloadXlsx(filename, body, btnAction) {
+  const btn = document.querySelector(`[data-action="${btnAction}"]`);
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/campaigns/export.xlsx', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', ...(state.session?.username ? { 'x-hub-user': state.session.username } : {}) },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 401) return showLogin();
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Erreur ${res.status}`);
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement('a'), { href: url, download: filename });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    notify('error', `Export Excel impossible : ${esc(e.message)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+const exportSubtitle = () => [
+  state.salesInfo?.from ? `Ventes 3 mois du ${frDate(state.salesInfo.from)} au ${frDate(state.salesInfo.to)}` : '',
+  state.stockAge?.ok ? 'ventes 12 mois et réceptions lues dans HOUSE_REPORTING' : 'historique 12 mois indisponible',
+  `extrait le ${new Date().toLocaleString('fr-FR')}`,
+].filter(Boolean).join(' · ');
+
 function exportCatalog() {
-  const rows = (state.products || []).filter((p) => p.stock > 0).map((p) => {
-    const m = lineMetrics(p, salesOf(p.ref), 0);
-    return [p.ref, p.name, p.family, p.supplier, p.priceTtc, p.stock, ...DEPOTS.map((d) => p.stockByDepot[d.key] || 0), m.sales3m, num2(m.rotation), ROT[m.status]?.label, num2(m.marginPct)];
-  });
-  downloadCsv('catalogue-campagnes.csv', ['Référence', 'Désignation', 'Famille', 'Fournisseur', 'Prix TTC', 'Stock total', ...DEPOTS.map((d) => `Stock ${d.label}`), 'Ventes 3 mois', 'Rotation', 'Statut', 'Marge %'], rows);
+  const products = (state.products || []).filter((p) => p.stock > 0);
+  if (!products.length) { notify('warn', 'Aucun produit en stock à exporter.'); return; }
+  downloadXlsx(`catalogue-campagnes-${todayYmd()}.xlsx`, {
+    title: 'Catalogue · produits en stock (Normandie + Magenta + Expo MA)',
+    subtitle: exportSubtitle(),
+    sheetName: 'Catalogue',
+    columns: productColumns(),
+    rows: products.map((p) => productCells(p, lineMetrics(p, salesOf(p.ref), 0))),
+  }, 'export-catalog');
 }
 
 // ── Reporting par promotion (gérants) ─────────────────────────────────────
@@ -2735,6 +2798,7 @@ document.addEventListener('click', (ev) => {
   else if (action === 'new-period') openPeriodModal('create');
   else if (action === 'kpi-filter') {
     state.catalog.filter = state.catalog.filter === el.dataset.filter ? 'all' : el.dataset.filter;
+    state.catalog.level = 0;
     state.catalog.limit = 150; renderProducts();
   }
   else if (action === 'cat-filter') {
@@ -2745,6 +2809,7 @@ document.addEventListener('click', (ev) => {
     if (state.catalog.category && !['slow', 'surstock'].includes(state.catalog.filter)) state.catalog.filter = 'slow';
     state.catalog.limit = 150; renderProducts();
   }
+  else if (action === 'surstock-level') { state.catalog.level = Number(el.dataset.level) || 0; state.catalog.limit = 150; renderProducts(); }
   else if (action === 'cat-clear') { state.catalog.category = ''; state.catalog.sub = ''; state.catalog.limit = 150; renderProducts(); }
   else if (action === 'cat-all') { state.catalog.showAllCats = !state.catalog.showAllCats; renderProducts(); }
   else if (action === 'free-select') {
@@ -3091,7 +3156,7 @@ document.addEventListener('change', (ev) => {
     renderAdmin(); return;
   }
   if (kind === 'catalog-family') { state.catalog.family = el.value; state.catalog.limit = 150; renderProducts(); }
-  else if (kind === 'catalog-filter') { state.catalog.filter = el.value; state.catalog.limit = 150; renderProducts(); }
+  else if (kind === 'catalog-filter') { state.catalog.filter = el.value; state.catalog.level = 0; state.catalog.limit = 150; renderProducts(); }
   else if (kind === 'remise') {
     const item = (state.draftItems || []).find((i) => i.ref === el.dataset.ref);
     if (!item) return;

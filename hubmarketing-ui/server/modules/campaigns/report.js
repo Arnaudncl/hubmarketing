@@ -271,10 +271,10 @@ export function sanitizeXlsxPayload(body) {
   };
 }
 
-export async function buildReportXlsx(ExcelJS, { columns, rows, totals, title, subtitle }) {
+export async function buildReportXlsx(ExcelJS, { columns, rows, totals, title, subtitle, sheetName = 'Reporting' }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'House Insight';
-  const ws = wb.addWorksheet('Reporting', { views: [{ state: 'frozen', ySplit: 4, xSplit: 2 }] });
+  const ws = wb.addWorksheet(sheetName, { views: [{ state: 'frozen', ySplit: 4, xSplit: 2 }] });
   ws.getCell('A1').value = title;
   ws.getCell('A1').font = { bold: true, size: 14, color: { argb: 'FF312E81' } };
   ws.getCell('A2').value = subtitle;

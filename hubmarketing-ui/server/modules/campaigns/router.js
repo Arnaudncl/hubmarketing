@@ -636,6 +636,21 @@ export function createCampaignsRouter({
     } catch (e) { res.status(500).json({ error: `Création du fichier Excel impossible : ${e.message}` }); }
   });
 
+  // Tableau Excel générique de la page (catalogue, tableau des remises) : contient les coûts d'achat.
+  router.post('/export.xlsx', async (req, res) => {
+    if (!canPrepare(req)) return res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: 'Vous n’avez pas le droit d’exporter ce tableau.' });
+    const payload = sanitizeXlsxPayload(req.body);
+    if (!payload.columns.length) return res.status(400).json({ error: 'Aucune colonne à exporter.' });
+    const sheetName = String(req.body?.sheetName || 'Export').replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'Export';
+    try {
+      const buffer = await buildReportXlsx(ExcelJS, { ...payload, sheetName });
+      log(req, `Export Excel : ${sheetName}`, null, `${payload.rows.length} ligne(s)`);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', 'attachment; filename="export.xlsx"');
+      res.send(buffer);
+    } catch (e) { res.status(500).json({ error: `Création du fichier Excel impossible : ${e.message}` }); }
+  });
+
   // ── Remises validées -> promotions Sage + PrestaShop ──────────────────────
   router.get('/:id/promotions/plan', (req, res) => {
     const campaign = store.get(req.params.id);

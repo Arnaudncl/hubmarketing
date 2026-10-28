@@ -27,6 +27,14 @@ export const SLOW_RATIO = 0.1;
 export const DEFAULT_COVERAGE_MONTHS = 12;
 export const RECENT_MONTHS = 3;
 export const SLOW_AGE_MONTHS = 6;
+// Niveaux de surstock selon l'excédent de couverture (couverture − durée visée pour la catégorie),
+// en mois ; aucune vente sur 12 mois = critique.
+export const SURSTOCK_LEVELS = [
+  { level: 1, label: 'léger', maxExcess: 6 },
+  { level: 2, label: 'modéré', maxExcess: 12 },
+  { level: 3, label: 'fort', maxExcess: 24 },
+  { level: 4, label: 'critique', maxExcess: Infinity },
+];
 
 const num = (v) => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -157,6 +165,16 @@ export function stockStatus(product, sales3m = 0, today = new Date()) {
   return coverageMonths(product) > target ? 'surstock' : 'ok';
 }
 
+// Niveau (1–4) d'un produit dont la couverture dépasse la durée visée ; null sinon ou sans historique.
+export function surstockLevel(product) {
+  const cov = coverageMonths(product);
+  if (cov === null) return null;
+  if (cov === Infinity) return 4;
+  const excess = cov - (num(product.targetMonths) || DEFAULT_COVERAGE_MONTHS);
+  if (excess <= 0) return null;
+  return SURSTOCK_LEVELS.find((l) => excess <= l.maxExcess).level;
+}
+
 export function rotationStatus(sales3m, stock) {
   if (stock <= 0) return sales3m > 0 ? 'rupture' : 'none';
   const r = sales3m / stock;
@@ -169,6 +187,11 @@ const marginPct = (ht, cost) => (ht > 0 && cost > 0 ? ((ht - cost) / ht) * 100 :
 
 // Indicateurs d'une ligne du tableau de décision.
 export function lineMetrics(product, sales3m = 0, remisePct = 0) {
+  const metrics = baseMetrics(product, sales3m, remisePct);
+  if (metrics.status === 'surstock') metrics.surstockLevel = surstockLevel(product);
+  return metrics;
+}
+function baseMetrics(product, sales3m, remisePct) {
   const stock = Math.max(0, num(product?.stock));
   const sales = Math.max(0, num(sales3m));
   const remise = Math.min(90, Math.max(0, num(remisePct)));
@@ -187,6 +210,8 @@ export function lineMetrics(product, sales3m = 0, remisePct = 0) {
     status: stockStatus(product, sales),
     coverageMonths: coverageMonths(product),
     ageMonths: monthsSince(product?.lastReceipt),
+    targetMonths: hasHistory(product) ? (num(product.targetMonths) || DEFAULT_COVERAGE_MONTHS) : null,
+    surstockLevel: null,
     marginPct: marginPct(priceTtc / factor, costHt),
     remisePct: remise,
     discountedTtc,

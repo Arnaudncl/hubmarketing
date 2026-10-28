@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stockAgeEntry, sanitizeCoverage } from './coverage.js';
-import { stockStatus, slowStatus, coverageMonths, suggestCoverage } from '../../../public/campagnes/campaign-math.js';
+import { stockStatus, slowStatus, coverageMonths, suggestCoverage, surstockLevel, lineMetrics } from '../../../public/campagnes/campaign-math.js';
 
 const today = new Date('2026-10-28T12:00:00');
 
@@ -29,6 +29,22 @@ test('surstock : couverture au-delà de la durée visée, arrivages récents ép
   assert.equal(stockStatus({ ...base, stock: 4 }, 6, today), 'rupture'); // ventes 3 mois > 1,2 × stock
   assert.equal(stockStatus({ ...base, sales12: 0 }, 0, today), 'surstock'); // aucune vente sur 12 mois
   assert.equal(stockStatus({ stock: 20 }, 2, today), 'surstock'); // sans historique : ancienne règle (2 / 20 < 0,5)
+});
+
+test('niveaux de surstock : excédent au-delà de la durée visée', () => {
+  const p = (stock, sales12, targetMonths = 12) => ({ stock, sales12, targetMonths, lastReceipt: '2025-06-01' });
+  assert.equal(surstockLevel(p(10, 12)), null); // 10 mois : sous la durée visée
+  assert.equal(surstockLevel(p(18, 12)), 1); // 18 mois : 6 de trop
+  assert.equal(surstockLevel(p(24, 12)), 2); // 12 de trop
+  assert.equal(surstockLevel(p(30, 12)), 3); // 18 de trop
+  assert.equal(surstockLevel(p(60, 12)), 4); // 48 de trop
+  assert.equal(surstockLevel(p(5, 0)), 4); // aucune vente sur 12 mois
+  assert.equal(surstockLevel(p(30, 12, 24)), 1); // catégorie à 24 mois : 6 de trop
+  assert.equal(surstockLevel({ stock: 30 }), null); // sans historique
+  const m = lineMetrics(p(30, 12), 1);
+  assert.equal(m.status, 'surstock');
+  assert.equal(m.surstockLevel, 3);
+  assert.equal(m.targetMonths, 12);
 });
 
 test('non / peu vendus : ventes 12 mois, stock présent depuis 6 mois au moins', () => {
