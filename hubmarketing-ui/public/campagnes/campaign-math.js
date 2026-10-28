@@ -20,6 +20,13 @@ export const ROTATION_HIGH = 1.2;
 export const SALES_WINDOW_DAYS = 90;
 // « Peu vendu » : moins de 10 % du stock écoulé sur les 3 derniers mois (« non vendu » : aucune vente).
 export const SLOW_RATIO = 0.1;
+// Archipel : un import couvre plusieurs mois. Avec l'historique (ventes 12 mois, dernière réception) :
+// surstock = couverture (stock ÷ ventes mensuelles) au-delà de la durée visée pour la catégorie ;
+// un arrivage de moins de RECENT_MONTHS n'est pas encore jugé ; « non / peu vendu » ne concerne que le
+// stock présent depuis au moins SLOW_AGE_MONTHS.
+export const DEFAULT_COVERAGE_MONTHS = 12;
+export const RECENT_MONTHS = 3;
+export const SLOW_AGE_MONTHS = 6;
 
 const num = (v) => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -121,6 +128,35 @@ export function buildProducts({ articles = [], stockRows = [], taxMap = {} }) {
   return products;
 }
 
+// Mois écoulés depuis une date AAAA-MM-JJ ('' = inconnue -> null).
+export function monthsSince(day, today = new Date()) {
+  if (!day) return null;
+  const d = new Date(`${day}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  return Math.max(0, (today - d) / (30.44 * 86400000));
+}
+const hasHistory = (p) => Number.isFinite(p?.sales12);
+
+// Couverture en mois : stock ÷ ventes moyennes mensuelles sur 12 mois (Infinity : stock sans aucune vente).
+export function coverageMonths(product) {
+  const stock = Math.max(0, num(product?.stock));
+  if (!hasHistory(product) || stock <= 0) return null;
+  return product.sales12 > 0 ? stock / (product.sales12 / 12) : Infinity;
+}
+
+// Statut du stock : 'rupture' | 'surstock' | 'recent' | 'ok' | 'none'. Sans historique : rotation 3 mois.
+export function stockStatus(product, sales3m = 0, today = new Date()) {
+  const stock = Math.max(0, num(product?.stock));
+  const sales = Math.max(0, num(sales3m));
+  if (!hasHistory(product)) return rotationStatus(sales, stock);
+  if (stock <= 0) return sales > 0 || product.sales12 > 0 ? 'rupture' : 'none';
+  if (sales / stock > ROTATION_HIGH) return 'rupture';
+  const age = monthsSince(product.lastReceipt, today);
+  if (age !== null && age < RECENT_MONTHS) return 'recent';
+  const target = num(product.targetMonths) || DEFAULT_COVERAGE_MONTHS;
+  return coverageMonths(product) > target ? 'surstock' : 'ok';
+}
+
 export function rotationStatus(sales3m, stock) {
   if (stock <= 0) return sales3m > 0 ? 'rupture' : 'none';
   const r = sales3m / stock;
@@ -148,7 +184,9 @@ export function lineMetrics(product, sales3m = 0, remisePct = 0) {
     sales3m: sales,
     rotation: stock > 0 ? sales / stock : null,
     coverageDays: perDay > 0 ? Math.round(stock / perDay) : null,
-    status: rotationStatus(sales, stock),
+    status: stockStatus(product, sales),
+    coverageMonths: coverageMonths(product),
+    ageMonths: monthsSince(product?.lastReceipt),
     marginPct: marginPct(priceTtc / factor, costHt),
     remisePct: remise,
     discountedTtc,
@@ -187,17 +225,25 @@ export function suggestProducts(products, salesByRef, { exclude = new Set(), lim
     .filter((p) => p.stock > 0 && !p.dormant && !exclude.has(p.ref))
     .map((p) => {
       const sales = num(salesByRef?.[p.ref]?.qty);
-      return { product: p, sales, status: rotationStatus(sales, p.stock), stockValue: p.stock * (p.costHt || 0) };
+      return { product: p, sales, status: stockStatus(p, sales), stockValue: p.stock * (p.costHt || 0) };
     })
     .filter((s) => s.status === 'surstock')
     .sort((a, b) => b.stockValue - a.stockValue)
     .slice(0, limit);
 }
 
-// Écoulement sur 3 mois d'un produit en stock : 'unsold' (aucune vente), 'slow' (< SLOW_RATIO du stock), '' sinon.
-export function slowStatus(sales3m, stock) {
+// Écoulement d'un produit en stock : 'unsold' (aucune vente), 'slow' (< SLOW_RATIO du stock vendu), '' sinon.
+// Avec l'historique : ventes 12 mois, et seulement pour un stock présent depuis SLOW_AGE_MONTHS ou plus
+// (une nouveauté qui vient d'arriver n'est pas un invendu). Sans historique : ventes 3 mois.
+export function slowStatus(product, sales3m = 0, today = new Date()) {
+  const stock = Math.max(0, num(product?.stock));
   if (!(stock > 0)) return '';
-  const sales = Math.max(0, num(sales3m));
+  let sales = Math.max(0, num(sales3m));
+  if (hasHistory(product)) {
+    const age = monthsSince(product.lastReceipt, today);
+    if (age !== null && age < SLOW_AGE_MONTHS) return '';
+    sales = Math.max(0, product.sales12);
+  }
   if (sales <= 0) return 'unsold';
   return sales / stock < SLOW_RATIO ? 'slow' : '';
 }
@@ -212,7 +258,7 @@ export function slowRanking(products, salesOf, keyOf) {
     if (!key) continue;
     const g = groups.get(key) || { key, refs: 0, slow: 0, unsold: 0, slowValue: 0, sales: 0 };
     const sales = Math.max(0, num(salesOf(p.ref)));
-    const status = slowStatus(sales, p.stock);
+    const status = slowStatus(p, sales);
     g.refs++;
     g.sales += sales;
     if (status) {
@@ -223,4 +269,48 @@ export function slowRanking(products, salesOf, keyOf) {
     groups.set(key, g);
   }
   return [...groups.values()].filter((g) => g.slow > 0).sort((a, b) => b.slowValue - a.slowValue || b.slow - a.slow);
+}
+
+const median = (list) => {
+  const v = list.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const mid = Math.floor(v.length / 2);
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+};
+
+// Durée de couverture suggérée par catégorie : intervalle médian entre deux réceptions d'un même article
+// (le rythme réel des imports), arrondi au mois, entre 3 et 24 mois. Moins de MIN_CYCLES articles réceptionnés
+// au moins deux fois : pas de suggestion (trop peu d'historique). Également : couverture médiane actuelle et
+// part des articles en stock qui dépasseraient la durée suggérée.
+export const MIN_CYCLES = 3;
+export function suggestCoverage(products, keyOf) {
+  const groups = new Map();
+  for (const p of products) {
+    if (p.dormant) continue;
+    const key = keyOf(p);
+    if (!key) continue;
+    const g = groups.get(key) || { key, refs: 0, cycles: [], coverages: [] };
+    if (p.stock > 0) {
+      g.refs++;
+      const cov = coverageMonths(p);
+      if (cov !== null) g.coverages.push(cov);
+    }
+    if (Number.isFinite(p.cycleMonths) && p.cycleMonths > 0) g.cycles.push(p.cycleMonths);
+    groups.set(key, g);
+  }
+  return [...groups.values()].filter((g) => g.refs > 0).map((g) => {
+    const cycle = g.cycles.length >= MIN_CYCLES ? median(g.cycles) : null;
+    const suggested = cycle === null ? null : Math.min(24, Math.max(3, Math.round(cycle)));
+    const finite = g.coverages.filter(Number.isFinite);
+    return {
+      key: g.key,
+      refs: g.refs,
+      cycles: g.cycles.length,
+      medianCycle: cycle,
+      suggested,
+      medianCoverage: finite.length ? median(finite) : null,
+      noSale: g.coverages.length - finite.length,
+      over: suggested === null ? null : g.coverages.filter((c) => c > suggested).length,
+    };
+  }).sort((a, b) => b.refs - a.refs);
 }

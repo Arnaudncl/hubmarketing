@@ -106,10 +106,10 @@ test('export House : formules, plancher et ré-import de la remise', async () =>
 });
 
 test('non / peu vendus et classement par catégorie', () => {
-  assert.equal(slowStatus(0, 5), 'unsold');
-  assert.equal(slowStatus(1, 20), 'slow');
-  assert.equal(slowStatus(5, 20), '');
-  assert.equal(slowStatus(0, 0), '');
+  assert.equal(slowStatus({ stock: 5 }, 0), 'unsold');
+  assert.equal(slowStatus({ stock: 20 }, 1), 'slow');
+  assert.equal(slowStatus({ stock: 20 }, 5), '');
+  assert.equal(slowStatus({ stock: 0 }, 0), '');
   const list = [
     { ref: 'A', category: 'SALON', stock: 10, costHt: 1000 },
     { ref: 'B', category: 'SALON', stock: 10, costHt: 1000 },

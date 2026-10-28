@@ -33,10 +33,12 @@ import {
 } from './sage-promos.js';
 import { sanitizeStrategy } from './strategy.js';
 import { parseSelectionWorkbook, sanitizeHouseExport, buildHouseXlsx } from './house-xlsx.js';
+import { stockAgeEntry, createCoverageStore } from './coverage.js';
 import { createChatStore, createChatRouter } from './chat.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
 const IMPORT_MAX_BYTES = 25 * 1024 * 1024;
+const STOCK_AGE_CACHE_TTL_MS = 30 * 60 * 1000;
 const SESSION_COOKIE = 'hi_campaigns';
 const SESSION_HOURS = 12;
 const LOGIN_MAX_FAILURES = 5;
@@ -78,6 +80,7 @@ export function createCampaignsRouter({
   const store = createCampaignStore({ dataDir });
   const accessStore = createAccessStore({ dataDir });
   const visualStore = createVisualStore({ dataDir });
+  const coverageStore = createCoverageStore({ dataDir });
   const envAdmins = String(process.env.CAMPAIGNS_ADMINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const sessionSecret = loadSessionSecret(dataDir);
   const failures = new Map(); // identifiant -> { count, until }
@@ -270,6 +273,62 @@ export function createCampaignsRouter({
       salesCache.set(key, { at: Date.now(), payload });
       res.json(payload);
     } catch (e) { res.status(502).json({ error: `Lecture du catalogue Sage impossible : ${e.message}` }); }
+  });
+
+  // ── Âge et couverture du stock (archipel : un import couvre souvent plusieurs mois de ventes) ──
+  // Par référence, sur 24 mois : ventes 12 mois, dernière vente, dernière réception et rythme des réceptions
+  // (bons de réception fournisseur, à défaut factures d'achat — mêmes types que le module inventaire).
+  const stockAgeCache = new Map();
+  router.get('/data/stock-age', async (req, res) => {
+    if (!isReportingEnabled()) return res.status(503).json({ error: 'La base de reporting (HOUSE_REPORTING) n’est pas configurée sur ce serveur.' });
+    const localYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const today = new Date();
+    const key = `${sageDbKey()}|${localYmd(today)}`;
+    const cached = stockAgeCache.get(key);
+    if (cached && req.query.nocache !== '1' && Date.now() - cached.at < STOCK_AGE_CACHE_TTL_MS) return res.json(cached.payload);
+    const back = (months) => { const d = new Date(today); d.setMonth(d.getMonth() - months); return localYmd(d); };
+    try {
+      const qty = 'ISNULL(TRY_CONVERT(float, l.DL_Qte), 0)';
+      const sale = `(${salesFilterSql})`;
+      const bl = '(l.DO_Domaine = 1 AND l.DO_Type = 13)';
+      const inv = '(l.DO_Domaine = 1 AND l.DO_Type IN (16, 17))';
+      const rows = await runReportingQuery(`
+        SELECT
+          UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) AS ref,
+          SUM(CASE WHEN ${sale} AND l.${salesDateColumn} >= @from12 THEN ${qty} ELSE 0 END) AS sales12,
+          MAX(CASE WHEN ${sale} AND ${qty} > 0 THEN l.${salesDateColumn} END) AS lastSale,
+          MAX(CASE WHEN ${bl} AND ${qty} > 0 THEN l.DO_Date END) AS lastBl,
+          MIN(CASE WHEN ${bl} AND ${qty} > 0 THEN l.DO_Date END) AS firstBl,
+          COUNT(DISTINCT CASE WHEN ${bl} AND ${qty} > 0 THEN l.DO_Piece END) AS nBl,
+          MAX(CASE WHEN ${inv} AND ${qty} > 0 THEN l.DO_Date END) AS lastInv,
+          MIN(CASE WHEN ${inv} AND ${qty} > 0 THEN l.DO_Date END) AS firstInv,
+          COUNT(DISTINCT CASE WHEN ${inv} AND ${qty} > 0 THEN l.DO_Piece END) AS nInv
+        FROM ${salesLinesTable} l
+        WHERE ISNULL(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))), '') <> ''
+          AND l.DO_Date >= @from24
+          AND (${sale} OR ${bl} OR ${inv})
+        GROUP BY UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))))
+      `, { from12: back(12), from24: back(24) });
+      const byRef = {};
+      for (const r of rows || []) {
+        if (!r?.ref) continue;
+        byRef[r.ref] = stockAgeEntry(r);
+      }
+      const payload = { from: back(24), to: localYmd(today), byRef, generatedAt: new Date().toISOString() };
+      stockAgeCache.clear();
+      stockAgeCache.set(key, { at: Date.now(), payload });
+      res.json(payload);
+    } catch (e) { res.status(502).json({ error: `Lecture de l’historique du stock impossible : ${e.message}` }); }
+  });
+
+  // Durée de couverture visée par catégorie (au-delà : surstock), réglée par l'administrateur.
+  router.get('/settings/coverage', (_req, res) => res.json(coverageStore.get()));
+  router.put('/settings/coverage', need('admin', 'Les durées de couverture sont réglées par l’administrateur.'), (req, res) => {
+    try {
+      const saved = coverageStore.set(req.body, userFrom(req));
+      log(req, 'Durées de couverture modifiées', null, `défaut ${saved.defaultMonths} mois, ${Object.keys(saved.byCategory).length} catégorie(s)`);
+      res.json(saved);
+    } catch (e) { res.status(500).json({ error: `Enregistrement impossible : ${e.message}` }); }
   });
 
   // ── Promotions Sage de la base active (HOUSE, ou la base de session de l'administrateur, ex. EXP_REDSTORE) ──

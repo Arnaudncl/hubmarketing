@@ -3,7 +3,7 @@
 // marge et création des promotions Sage + PrestaShop. Étapes 4 et 5 : à venir.
 import {
   DEPOTS, MARGIN_ALERT_PCT, buildProducts, lineMetrics, campaignTotals, suggestProducts, depotKeyOf,
-  SLOW_RATIO, slowStatus, slowRanking,
+  SLOW_RATIO, slowStatus, slowRanking, stockStatus, suggestCoverage, DEFAULT_COVERAGE_MONTHS, RECENT_MONTHS, SLOW_AGE_MONTHS, MIN_CYCLES,
 } from './campaign-math.js';
 import { planImport } from './house-import.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
@@ -25,6 +25,7 @@ const ROT = {
   surstock: { label: 'Surstock', badge: 'amber' },
   ok: { label: 'Équilibré', badge: 'emerald' },
   rupture: { label: 'Rupture', badge: 'red' },
+  recent: { label: 'Arrivage récent', badge: 'indigo' },
   none: { label: '—', badge: 'slate' },
 };
 const ACTIVE_KEY = 'campagnes:active:v1';
@@ -275,12 +276,14 @@ async function loadData() {
   state.dataError = '';
   render();
   try {
-    const [products, stock, taxes, sales, catalogues] = await Promise.all([
+    const [products, stock, taxes, sales, catalogues, stockAge, coverage] = await Promise.all([
       api('/api/sage/products', { timeoutMs: 180_000 }),
       api('/api/sage/stock', { timeoutMs: 180_000 }),
       api('/api/sage/taxes?limit=2000', { timeoutMs: 60_000 }),
       api('/api/campaigns/data/sales-window?days=90', { timeoutMs: 120_000 }).catch((e) => ({ error: e })),
       api('/api/campaigns/data/catalogues', { timeoutMs: 60_000 }).catch(() => ({ json: { byNo: {} } })),
+      api('/api/campaigns/data/stock-age', { timeoutMs: 180_000 }).catch((e) => ({ error: e })),
+      api('/api/campaigns/settings/coverage', { timeoutMs: 30_000 }).catch(() => ({ json: null })),
     ]);
     state.products = buildProducts({
       articles: products.json?.rows || [],
@@ -293,6 +296,24 @@ async function loadData() {
       p.category = catLabel[p.catNo1] || p.family || '';
       p.subCategory = catLabel[p.catNo2] || '';
     }
+    // Historique sur 24 mois : sans lui, le statut retombe sur la rotation 3 mois (campaign-math.js).
+    if (stockAge.error) {
+      state.stockAge = { ok: false, error: stockAge.error.message };
+      notify('warn', `Historique des ventes et des réceptions indisponible : ${esc(stockAge.error.message)}. Le surstock est calculé sur les ventes des 3 derniers mois.`, { sticky: true });
+    } else {
+      const age = stockAge.json?.byRef || {};
+      for (const p of state.products) {
+        const a = age[p.ref];
+        p.sales12 = a ? a.sales12 : 0;
+        p.lastSale = a?.lastSale || '';
+        p.lastReceipt = a?.lastReceipt || '';
+        p.cycleMonths = a?.cycleMonths ?? null;
+      }
+      state.stockAge = { ok: true, from: stockAge.json?.from, to: stockAge.json?.to };
+    }
+    state.coverage = coverage.json || { defaultMonths: DEFAULT_COVERAGE_MONTHS, byCategory: {} };
+    state.coverageDraft = null;
+    applyCoverageTargets();
     state.productsByRef = new Map(state.products.map((p) => [p.ref, p]));
     state.depotByNo = {};
     for (const row of stock.json?.rows || []) {
@@ -804,7 +825,7 @@ function renderProducts() {
 
   const all = state.products || [];
   const statusCache = new Map(all.map((p) => [p.ref, lineMetrics(p, salesOf(p.ref), 0).status]));
-  const slowCache = new Map(all.map((p) => [p.ref, slowStatus(salesOf(p.ref), p.stock)]));
+  const slowCache = new Map(all.map((p) => [p.ref, slowStatus(p, salesOf(p.ref))]));
   const withStock = all.filter((p) => p.stock > 0 && !p.dormant);
   const ruptures = withStock.filter((p) => statusCache.get(p.ref) === 'rupture').length;
   const surstock = withStock.filter((p) => statusCache.get(p.ref) === 'surstock').length;
@@ -826,13 +847,14 @@ function renderProducts() {
       if (sub && p.subCategory !== sub) return false;
       if (needle && !`${p.ref} ${p.name} ${p.family} ${p.category} ${p.subCategory} ${p.supplier}`.toLowerCase().includes(needle)) return false;
       if (filter === 'stock' && p.stock <= 0) return false;
-      if (['surstock', 'ok', 'rupture'].includes(filter) && (p.stock <= 0 || statusCache.get(p.ref) !== filter)) return false;
+      if (['surstock', 'ok', 'rupture', 'recent'].includes(filter) && (p.stock <= 0 || statusCache.get(p.ref) !== filter)) return false;
       if (filter === 'slow' && !slowCache.get(p.ref)) return false;
       return true;
     });
     if (filter === 'slow') {
       // Les moins vendus d'abord, puis la plus forte valeur de stock immobilisée.
-      rows.sort((a, b) => (salesOf(a.ref) - salesOf(b.ref)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
+      const sold = (p) => (Number.isFinite(p.sales12) ? p.sales12 : salesOf(p.ref));
+      rows.sort((a, b) => (sold(a) - sold(b)) || (b.stock * (b.costHt || 0) - a.stock * (a.costHt || 0)));
     } else {
       rows.sort((a, b) => (selected.has(b.ref) - selected.has(a.ref)) || (b.stock - a.stock));
     }
@@ -868,7 +890,11 @@ function renderProducts() {
   const lastKpi = free
     ? kpi('purple', 'fa-basket-shopping', 'Sélection libre', `${int(selected.size)} produit(s)`, 'Campagne à créer', '', true)
     : kpi('purple', 'fa-calendar-days', 'Période active', esc(c.name), `${frDate(c.startDate)} → ${frDate(c.endDate)}`, '', true);
-  const slowHint = `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % du stock écoulé`;
+  const history = !!state.stockAge?.ok;
+  const slowHint = history
+    ? `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % vendus en 12 mois (stock de plus de ${SLOW_AGE_MONTHS} mois)`
+    : `${int(unsold)} sans vente · ${int(slow)} à moins de ${Math.round(SLOW_RATIO * 100)} % du stock écoulé`;
+  const surstockHint = history ? `Stock au-delà de la couverture visée (${int(state.coverage?.defaultMonths || DEFAULT_COVERAGE_MONTHS)} mois par défaut)` : 'Ventes 3 mois < 0,5 × stock';
 
   $('#tab-products').innerHTML = `${head}
     ${freeNotice}
@@ -876,8 +902,8 @@ function renderProducts() {
     <div class="kpis">
       ${kpi('blue', 'fa-box-open', 'Références en stock', int(withStock.length), 'Normandie + Magenta + Expo MA', '', false, kf('stock'))}
       ${kpi('red', 'fa-triangle-exclamation', 'Alertes rupture', int(ruptures), 'Ventes 3 mois > 1,2 × stock', 'bad-t', false, kf('rupture'))}
-      ${kpi('amber', 'fa-rotate', 'Produits en surstock', int(surstock), 'Ventes 3 mois < 0,5 × stock', '', false, kf('surstock'))}
-      ${kpi('slate', 'fa-snowflake', 'Non / peu vendus (3 mois)', int(unsold + slow), slowHint, '', false, kf('slow'))}
+      ${kpi('amber', 'fa-rotate', 'Produits en surstock', int(surstock), surstockHint, '', false, kf('surstock'))}
+      ${kpi('slate', 'fa-snowflake', history ? 'Non / peu vendus' : 'Non / peu vendus (3 mois)', int(unsold + slow), slowHint, '', false, kf('slow'))}
       ${lastKpi}
     </div>
     ${slowCategoriesCard(all)}
@@ -888,7 +914,7 @@ function renderProducts() {
           <input type="search" class="field sm" style="width:260px" placeholder="Référence, désignation, fournisseur" value="${esc(q)}" data-input="catalog-q" aria-label="Rechercher un produit">
           <select class="field sm" data-input="catalog-family" aria-label="Famille"><option value="">Toutes les familles</option>${families.map((f) => `<option ${f === family ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select>
           <select class="field sm" data-input="catalog-filter" aria-label="Filtre">
-            ${[['all', 'Tous les produits'], ['stock', 'En stock'], ['suggest', 'Propositions (surstock)'], ['surstock', 'Surstock'], ['slow', 'Non / peu vendus (3 mois)'], ['ok', 'Équilibré'], ['rupture', 'Rupture'], ['selected', 'Sélectionnés']]
+            ${[['all', 'Tous les produits'], ['stock', 'En stock'], ['suggest', 'Propositions (surstock)'], ['surstock', 'Surstock'], ['slow', 'Non / peu vendus'], ['recent', 'Arrivages récents'], ['ok', 'Équilibré'], ['rupture', 'Rupture'], ['selected', 'Sélectionnés']]
               .map(([v, l]) => `<option value="${v}" ${v === filter ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
           <button class="btn soft sm" data-action="toggle-all" ${bulkDisabled ? 'disabled' : ''} title="${esc(bulkTitle)}"><i class="fa-solid fa-${allRowsSelected ? 'square-minus' : 'square-check'}"></i> ${bulkLabel}</button>
@@ -897,7 +923,8 @@ function renderProducts() {
       ${pw.ready && inPromo ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-tags"></i><div class="grow">${int(inPromo)} produit(s) de cette liste sont déjà en promotion dans Sage entre le ${frDate(c.startDate)} et le ${frDate(c.endDate)} : « Tout cocher » les ignore (badge <span class="badge amber">En promo</span>).</div></div>` : ''}
       ${pw.error ? `<div class="notice error" style="margin:16px 20px 0"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Impossible de vérifier les promotions Sage en cours sur la période : ${esc(pw.error)}. « Tout cocher » est désactivé. <button class="btn soft sm" data-action="reload-promo-window">Réessayer</button></div></div>` : ''}
       ${filter === 'suggest' ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-lightbulb"></i><div class="grow">Produits en surstock (ventes 3 mois inférieures à la moitié du stock), classés par valeur de stock immobilisée. Bons candidats à remiser.</div></div>' : ''}
-      ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">Produits en stock sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois, du moins vendu au plus vendu.</div></div>` : ''}
+      ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">${history ? `Produits en stock depuis au moins ${SLOW_AGE_MONTHS} mois, sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 12 derniers mois` : `Produits en stock sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois`}, du moins vendu au plus vendu.</div></div>` : ''}
+      ${filter === 'surstock' && history ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-hourglass-half"></i><div class="grow">Stock qui couvre plus de mois de ventes (12 derniers mois) que la durée visée pour sa catégorie. Les arrivages récents ne sont pas comptés. Durées réglées par l’administrateur (onglet Administration).</div></div>' : ''}
       <div class="table-wrap"><table class="tbl"><thead><tr>
         <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th class="num">CMUP HT</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
       </tr></thead><tbody>
@@ -950,6 +977,10 @@ const depotDetail = (p) => DEPOTS.map((d) => `<span class="dep">${d.label} ${p.s
 
 function rotationCell(m) {
   const r = ROT[m.status] || ROT.none;
+  if (m.coverageMonths !== null && m.coverageMonths !== undefined) {
+    const age = m.ageMonths !== null ? ` · reçu il y a ${int(m.ageMonths)} mois` : '';
+    return `<span class="badge ${r.badge}">${r.label}</span><div class="psub">${coverageText(m.coverageMonths)}${age}</div>`;
+  }
   const value = m.rotation === null ? '' : ` ${m.rotation.toFixed(2).replace('.', ',')}`;
   const cover = m.coverageDays !== null ? `<div class="psub">${int(m.coverageDays)} j de stock</div>` : (m.stock > 0 ? '<div class="psub">aucune vente</div>' : '');
   return `<span class="badge ${r.badge}">${r.label}${value}</span>${cover}`;
@@ -1876,6 +1907,7 @@ function renderAdmin() {
           <a class="btn primary sm" href="/api/campaigns/${encodeURIComponent(c.id)}/export.zip" data-action="zip-download"><i class="fa-solid fa-download"></i> Télécharger le ZIP</a></td></tr>`).join('')
         : '<tr><td colspan="6" class="empty">Aucune campagne en cours ou à venir avec des produits.</td></tr>'}
       </tbody></table></div></div>
+    ${coverageCard()}
     ${renderAccessEditor(a)}
     <div class="card"><div class="tbl-head"><h3>Activité récente</h3></div>
       <div class="table-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Campagne</th><th>Détail</th></tr></thead><tbody>
@@ -2154,6 +2186,69 @@ async function exportHouseXlsx() {
     notify('error', `Export Excel impossible : ${esc(e.message)}`);
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+// ── Couverture de stock : durée visée par catégorie (au-delà : surstock) ──
+// Durée de couverture de chaque produit : réglage de sa catégorie, sinon la durée par défaut.
+function applyCoverageTargets() {
+  const cov = state.coverage || { defaultMonths: DEFAULT_COVERAGE_MONTHS, byCategory: {} };
+  for (const p of state.products || []) p.targetMonths = cov.byCategory[p.category] || cov.defaultMonths;
+}
+const coverageText = (m) => (m === Infinity ? 'aucune vente sur 12 mois' : m > 60 ? 'plus de 5 ans de stock' : `${int(m)} mois de stock`);
+
+// Administration : suggestions calculées sur l'historique (rythme réel des réceptions), modifiables.
+function coverageCard() {
+  if (!state.products) return `<div class="card pad"><h3 style="font-weight:700"><i class="fa-solid fa-hourglass-half" style="color:#4f46e5"></i> Couverture de stock par catégorie</h3><p class="muted">${state.dataLoading ? '<span class="spin"></span> Chargement des produits…' : 'Produits Sage indisponibles.'}</p></div>`;
+  if (!state.stockAge?.ok) {
+    return `<div class="card pad"><h3 style="font-weight:700"><i class="fa-solid fa-hourglass-half" style="color:#4f46e5"></i> Couverture de stock par catégorie</h3>
+      <div class="notice warn" style="margin-top:12px"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">Historique des ventes et des réceptions indisponible${state.stockAge?.error ? ` : ${esc(state.stockAge.error)}` : ''}. Le surstock est calculé avec l’ancienne règle (ventes 3 mois).</div></div></div>`;
+  }
+  const saved = state.coverage || { defaultMonths: DEFAULT_COVERAGE_MONTHS, byCategory: {} };
+  const draft = state.coverageDraft || (state.coverageDraft = { defaultMonths: saved.defaultMonths, byCategory: { ...saved.byCategory } });
+  const rows = suggestCoverage(state.products, (p) => p.category);
+  const withSuggestion = rows.filter((r) => r.suggested !== null);
+  const dirty = JSON.stringify(draft) !== JSON.stringify({ defaultMonths: saved.defaultMonths, byCategory: saved.byCategory });
+  const cell = (v, unit = 'mois') => (v === null ? '<span class="muted">—</span>' : `${String(Math.round(v * 10) / 10).replace('.', ',')} ${unit}`);
+  return `<div class="card"><div class="tbl-head"><div>
+      <h3><i class="fa-solid fa-hourglass-half" style="color:#4f46e5"></i> Couverture de stock par catégorie</h3>
+      <p class="small muted">Un produit est en <b>surstock</b> quand son stock couvre plus de mois de ventes que la durée retenue pour sa catégorie (ventes des 12 derniers mois). Suggestion = intervalle médian entre deux réceptions d’un même article sur 24 mois, c’est-à-dire le rythme réel des imports (entre 3 et 24 mois ; pas de suggestion sous ${MIN_CYCLES} articles réceptionnés au moins deux fois). Arrivages de moins de ${RECENT_MONTHS} mois : pas encore jugés.</p>
+      ${saved.updatedAt ? `<p class="small muted">Enregistré le ${new Date(saved.updatedAt).toLocaleString('fr-FR')}${saved.updatedBy ? ` par ${esc(saved.updatedBy)}` : ''}.</p>` : ''}
+    </div>
+    <div class="actions">
+      <label class="small" style="display:flex;gap:6px;align-items:center">Durée par défaut <input type="number" class="field sm" style="width:80px" min="1" max="36" value="${draft.defaultMonths}" data-input="cov-default" aria-label="Durée de couverture par défaut en mois"> mois</label>
+      <button class="btn soft sm" data-action="cov-apply-suggestions" ${withSuggestion.length ? '' : 'disabled'}><i class="fa-solid fa-wand-magic-sparkles"></i> Reprendre les ${int(withSuggestion.length)} suggestions</button>
+      <button class="btn primary sm" data-action="cov-save" ${dirty ? '' : 'disabled'}><i class="fa-solid fa-floppy-disk"></i> Enregistrer</button>
+    </div></div>
+    <div class="table-wrap"><table class="tbl"><thead><tr>
+      <th>Catégorie</th><th class="num">Réf. en stock</th><th class="num">Réf. avec historique</th><th class="num">Rythme des imports</th><th class="num">Couverture actuelle (médiane)</th><th class="num">Suggestion</th><th class="num">Durée retenue</th><th class="num">En surstock</th>
+    </tr></thead><tbody>
+    ${rows.map((r) => {
+      const target = draft.byCategory[r.key] || draft.defaultMonths;
+      const over = state.products.filter((p) => p.category === r.key && !p.dormant && p.stock > 0 && stockStatus({ ...p, targetMonths: target }, salesOf(p.ref)) === 'surstock').length;
+      return `<tr><td class="pname">${esc(r.key)}</td><td class="num">${int(r.refs)}</td><td class="num">${int(r.cycles)}</td>
+        <td class="num">${cell(r.medianCycle)}</td>
+        <td class="num">${cell(r.medianCoverage)}${r.noSale ? `<div class="psub">${int(r.noSale)} sans vente sur 12 mois</div>` : ''}</td>
+        <td class="num">${r.suggested === null ? '<span class="muted" title="Trop peu d’historique de réceptions">—</span>' : `<b>${int(r.suggested)} mois</b>`}</td>
+        <td class="num"><input type="number" class="field sm" style="width:72px" min="1" max="36" placeholder="${draft.defaultMonths}" value="${draft.byCategory[r.key] || ''}" data-input="cov-cat" data-cat="${esc(r.key)}" aria-label="Durée retenue pour ${esc(r.key)} en mois"></td>
+        <td class="num">${int(over)} <span class="muted small">/ ${int(r.refs)}</span></td></tr>`;
+    }).join('') || '<tr><td colspan="8" class="empty">Aucune catégorie avec du stock.</td></tr>'}
+    </tbody></table></div></div>`;
+}
+
+async function saveCoverage() {
+  const draft = state.coverageDraft;
+  if (!draft) return;
+  try {
+    const { json } = await api('/api/campaigns/settings/coverage', { method: 'PUT', body: draft });
+    state.coverage = json;
+    state.coverageDraft = { defaultMonths: json.defaultMonths, byCategory: { ...json.byCategory } };
+    applyCoverageTargets();
+    notify('ok', 'Durées de couverture enregistrées : le surstock est recalculé.');
+    render();
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    notify('error', `Enregistrement impossible : ${esc(e.message)}`);
   }
 }
 
@@ -2663,6 +2758,13 @@ document.addEventListener('click', (ev) => {
   else if (action === 'import-xlsx') pickImportFile();
   else if (action === 'import-apply') applyImport();
   else if (action === 'export-house') exportHouseXlsx();
+  else if (action === 'cov-save') saveCoverage();
+  else if (action === 'cov-apply-suggestions') {
+    const d = state.coverageDraft;
+    if (!d) return;
+    for (const r of suggestCoverage(state.products || [], (p) => p.category)) if (r.suggested !== null) d.byCategory[r.key] = r.suggested;
+    renderAdmin();
+  }
   else if (action === 'edit-period') openPeriodModal('edit');
   else if (action === 'select') selectCampaign(el.dataset.id, el.dataset.next || '');
   else if (action === 'delete') deleteCampaign(el.dataset.id);
@@ -2980,6 +3082,14 @@ document.addEventListener('change', (ev) => {
   if (kind === 'labels-promo') { state.labels.onlyPromo = el.checked; renderLabels(); return; }
   if (kind === 'labels-mode') { state.labels.mode = el.value === 'roll' ? 'roll' : 'sheet'; store.set(LABEL_MODE_KEY, state.labels.mode); renderLabels(); return; }
   if (kind === 'import-opt') { readImportForm(); renderImport(); return; }
+  if (kind === 'cov-default' || kind === 'cov-cat') {
+    const d = state.coverageDraft;
+    if (!d) return;
+    const v = Math.round(Number(el.value));
+    const ok = Number.isFinite(v) && v >= 1 && v <= 36;
+    if (kind === 'cov-default') { if (ok) d.defaultMonths = v; } else if (ok) d.byCategory[el.dataset.cat] = v; else delete d.byCategory[el.dataset.cat];
+    renderAdmin(); return;
+  }
   if (kind === 'catalog-family') { state.catalog.family = el.value; state.catalog.limit = 150; renderProducts(); }
   else if (kind === 'catalog-filter') { state.catalog.filter = el.value; state.catalog.limit = 150; renderProducts(); }
   else if (kind === 'remise') {
