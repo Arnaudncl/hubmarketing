@@ -28,9 +28,9 @@ internal static class Program
             foreach (var line in input.Lines) { line.SupplierRef = Clean(line.SupplierRef).ToUpperInvariant(); line.FamilyCode = Clean(line.FamilyCode).ToUpperInvariant(); }
             if (!Databases.Contains(input.Database)) throw new InvalidOperationException("Base non autorisée.");
             if (input.Operation == "receipt") output = ReadReceipt(input);
-            else if (input.Operation == "receipt-order")
+            else if (input.Operation == "receipt-order" || input.Operation == "receipt-stock-entry")
             {
-                var file = OrderReceiptPath(input);
+                var file = input.Operation == "receipt-order" ? OrderReceiptPath(input) : OrderReceiptPath(input, "stock-entry-");
                 output = File.Exists(file) ? JsonSerializer.Deserialize<OrderReceipt>(File.ReadAllText(file), Json)! : new { ok = false, database = input.Database, requestId = input.RequestId, notFound = true, error = "Aucun reçu Sage trouvé pour ce bon de commande." };
             }
             else
@@ -103,6 +103,8 @@ internal static class Program
                 "rollback-test" => RollbackTest(app, input),
                 "order" => Order(app, input),
                 "order-remove-test" => OrderRemoveTest(app, input),
+                "stock-entry" => StockEntry(app, input),
+                "stock-entry-remove-test" => StockEntryRemoveTest(app, input),
                 _ => throw new InvalidOperationException("Opération non autorisée.")
             };
         }
@@ -366,11 +368,100 @@ internal static class Program
         return path;
     }
     // Bon de commande d'achat (DO_Type 12) par le processus Objets Métiers : mêmes contrôles et numérotation que Sage.
-    private static string OrderReceiptPath(Input input)
+    private static string OrderReceiptPath(Input input, string prefix = "order-")
     {
         if (!Guid.TryParse(input.RequestId, out var id)) throw new InvalidOperationException("Identifiant de demande invalide.");
         Directory.CreateDirectory(ReceiptRoot);
-        return Path.Combine(ReceiptRoot, "order-" + input.Database + "-" + id.ToString("N") + ".json");
+        return Path.Combine(ReceiptRoot, prefix + input.Database + "-" + id.ToString("N") + ".json");
+    }
+    // Ajout de quantité validé par la direction (page Magasin) : un mouvement d'entrée de stock (DocumentTypeStockMouvIn)
+    // au dépôt, une ligne par article, sur le coloris choisi pour un article à gamme, valorisée au PU HT.
+    // Même reçu que le bon de commande : une demande déjà traitée renvoie son reçu, jamais un second document.
+    private static object StockEntry(IBSCIALApplication3 app, Input input)
+    {
+        var entry = input.StockEntry ?? throw new InvalidOperationException("Mouvement d'entrée vide.");
+        var file = OrderReceiptPath(input, "stock-entry-");
+        var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(input, Json)));
+        if (File.Exists(file))
+        {
+            var previous = JsonSerializer.Deserialize<OrderReceipt>(File.ReadAllText(file), Json)!;
+            if (previous.Hash != hash) throw new InvalidOperationException("Cette demande a déjà été utilisée avec un contenu différent.");
+            return previous;
+        }
+        if (entry.Lines.Count is < 1 or > 200) throw new InvalidOperationException("Entre 1 et 200 lignes d'entrée de stock.");
+        if (Clean(entry.Reference).Length > 17) throw new InvalidOperationException("Référence du mouvement : 17 caractères maximum.");
+        if (!app.FactoryDepot.ExistIntitule(entry.DepotIntitule)) throw new InvalidOperationException("Dépôt Sage introuvable : " + entry.DepotIntitule);
+        var depot = app.FactoryDepot.ReadIntitule(entry.DepotIntitule);
+        // Contrôle complet avant d'écrire : article, coloris, quantité, PU HT.
+        var resolved = new List<(IBOArticle3 Article, IBOArticleGammeEnum3? Enum, StockEntryLine Line)>();
+        var done = 0;
+        foreach (var line in entry.Lines)
+        {
+            Report(Span(12, 35, done++, entry.Lines.Count), "Contrôle des articles " + done + "/" + entry.Lines.Count);
+            if (!app.FactoryArticle.ExistReference(line.ArticleRef)) throw new InvalidOperationException("Article Sage introuvable : " + line.ArticleRef);
+            if (line.Quantity <= 0 || line.Price <= 0) throw new InvalidOperationException("Quantité et PU HT positifs obligatoires : " + line.ArticleRef);
+            var article = app.FactoryArticle.ReadReference(line.ArticleRef);
+            IBOArticleGammeEnum3? enumere = null;
+            if (Clean(line.GammeLabel).Length > 0)
+            {
+                enumere = article.FactoryArticleGammeEnum1.List.Cast<IBOArticleGammeEnum3>()
+                    .FirstOrDefault(e => string.Equals(Clean(e.EG_Enumere), Clean(line.GammeLabel), StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException("Coloris introuvable pour " + line.ArticleRef + " : " + line.GammeLabel);
+            }
+            else if (article.FactoryArticleGammeEnum1.List.Count > 0) throw new InvalidOperationException("Coloris obligatoire pour l'article à gamme " + line.ArticleRef);
+            resolved.Add((article, enumere, line));
+        }
+        var receipt = new OrderReceipt { Database = input.Database, RequestId = input.RequestId, Hash = hash, State = "processing", Uncertain = true };
+        Save(file, receipt);
+        var stage = "initialisation";
+        try
+        {
+            stage = "document"; var process = app.CreateProcess_Document(DocumentType.DocumentTypeStockMouvIn);
+            var doc = (IBODocumentStock3)process.Document;
+            stage = "depot"; doc.DepotStockage = depot;
+            if (Clean(entry.Reference).Length > 0) { stage = "reference"; doc.DO_Ref = Clean(entry.Reference); }
+            var added = 0;
+            foreach (var (article, enumere, line) in resolved)
+            {
+                Report(Span(35, 85, added++, resolved.Count), "Ligne " + added + "/" + resolved.Count + " : " + line.ArticleRef + (enumere is null ? "" : " " + Clean(enumere.EG_Enumere)));
+                stage = "ligne " + line.ArticleRef;
+                var item = (IBODocumentStockLigne3)(enumere is null ? process.AddArticle(article, (double)line.Quantity) : process.AddArticleMonoGamme(enumere, (double)line.Quantity));
+                item.DL_PrixUnitaire = (double)line.Price;
+            }
+            stage = "controle"; Report(88, "Contrôle du mouvement par Sage");
+            if (!process.CanProcess)
+            {
+                var errors = new List<string>();
+                for (var i = 1; i <= process.Errors.Count; i++) errors.Add(process.Errors[i].Text);
+                throw new InvalidOperationException(string.Join(" ; ", errors.DefaultIfEmpty("Sage refuse le mouvement d'entrée.")));
+            }
+            stage = "enregistrement"; Report(94, "Enregistrement du mouvement d'entrée"); process.Process();
+            var result = (IBODocumentStock3)process.DocumentResult;
+            receipt.Piece = Clean(result.DO_Piece);
+            receipt.Lines = result.FactoryDocumentLigne.List.Cast<IBODocumentStockLigne3>().Count();
+            receipt.State = "completed"; receipt.Ok = true; receipt.Uncertain = false;
+            receipt.Message = "Mouvement d'entrée " + receipt.Piece + " créé dans Sage (" + receipt.Lines + " ligne(s)).";
+        }
+        catch (Exception e)
+        {
+            // Erreur avant l'enregistrement : rien n'est écrit. Pendant l'enregistrement : à vérifier dans Sage.
+            receipt.Uncertain = stage == "enregistrement";
+            receipt.State = receipt.Uncertain ? "uncertain" : "failed";
+            receipt.Error = stage + " : " + e.Message;
+        }
+        Save(file, receipt);
+        return receipt;
+    }
+    private static object StockEntryRemoveTest(IBSCIALApplication3 app, Input input)
+    {
+        if (input.Database != "HOUSE_TEST") throw new InvalidOperationException("Nettoyage réservé à HOUSE_TEST.");
+        var file = OrderReceiptPath(input, "stock-entry-");
+        var receipt = JsonSerializer.Deserialize<OrderReceipt>(File.ReadAllText(file), Json)!;
+        if (receipt.Piece.Length == 0) return new { ok = true, database = input.Database, removed = false, absent = true };
+        if (app.FactoryDocumentStock.ExistPiece(DocumentType.DocumentTypeStockMouvIn, receipt.Piece))
+            ((IBODocumentStock3)app.FactoryDocumentStock.ReadPiece(DocumentType.DocumentTypeStockMouvIn, receipt.Piece)).Remove();
+        receipt.State = "test-removed"; Save(file, receipt);
+        return new { ok = true, database = input.Database, piece = receipt.Piece, removed = true, absent = !app.FactoryDocumentStock.ExistPiece(DocumentType.DocumentTypeStockMouvIn, receipt.Piece) };
     }
     private static object Order(IBSCIALApplication3 app, Input input)
     {
@@ -458,6 +549,8 @@ internal static class Program
         public string Reference { get; set; } = ""; public List<OrderLine> Lines { get; set; } = [];
     }
     private sealed class OrderLine { public string ArticleRef { get; set; } = ""; public decimal Quantity { get; set; } public decimal PriceDev { get; set; } }
+    private sealed class StockEntryInput { public string DepotIntitule { get; set; } = ""; public string Reference { get; set; } = ""; public List<StockEntryLine> Lines { get; set; } = []; }
+    private sealed class StockEntryLine { public string ArticleRef { get; set; } = ""; public string GammeLabel { get; set; } = ""; public decimal Quantity { get; set; } public decimal Price { get; set; } }
     private sealed class OrderReceipt
     {
         public bool Ok { get; set; } public string Database { get; set; } = ""; public string RequestId { get; set; } = ""; public string Hash { get; set; } = "";
@@ -469,6 +562,7 @@ internal static class Program
         public string Operation { get; set; } = ""; public string Database { get; set; } = ""; public string RequestId { get; set; } = "";
         public string SupplierCtNum { get; set; } = ""; public string DeviseCode { get; set; } = ""; public List<Line> Lines { get; set; } = [];
         public OrderInput? Order { get; set; }
+        public StockEntryInput? StockEntry { get; set; }
     }
     private sealed class Line
     {

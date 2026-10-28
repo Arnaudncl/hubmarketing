@@ -2351,20 +2351,15 @@ app.use('/api/inventaire', createInventoryRouter({
   stockTable: TABLE_STOCK,
   gammeTable: TABLE_ARTGAMME,
   gamStockTable: TABLE_GAMSTOCK,
-  // Ajouts de quantité : base au choix (lectures SQL dans la base demandée) ; écriture seulement par un
-  // SageStockApi branché sur cette base (SAGE_STOCK_API_URL_HOUSE_TEST pour HOUSE_TEST), jamais en basculant le service partagé.
+  // Ajouts de quantité : base au choix (lectures SQL dans la base demandée) ; l'entrée de stock passe par le pont
+  // Objets Métiers des Articles, qui ouvre Sage sur cette base (mouvement d'entrée, coloris compris).
   databases: ['HOUSE', 'HOUSE_TEST'],
   runQueryOn: async (database, query, params = {}, { reporting = false } = {}) => {
     const req = (await getScopedSagePool(database, { reporting })).request();
     Object.entries(params).forEach(([k, v]) => req.input(k, v));
     return (await req.query(query)).recordset;
   },
-  sageApiFor: (database) => {
-    const db = String(database || '').toUpperCase();
-    const url = String(process.env[`SAGE_STOCK_API_URL_${db.replace(/\W/g, '_')}`] || '').trim().replace(/\/+$/, '');
-    if (url) return createSageStockClient(url);
-    return db === String(globalSageDatabase() || '').toUpperCase() ? sageStockApi : null;
-  },
+  stockEntry: createNativeArticleClient({ receiptDir: path.join(OFFLINE_CACHE_DIR, 'inventaire', 'sage-receipts') }),
   depotNames: String(process.env.INVENTORY_DEPOTS || 'NORMANDIE,MAGENTA,EXPO MA').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
   readDatabase: () => globalSageDatabase(),
   scopedDatabase: () => scopedSageDatabase(),

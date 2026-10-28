@@ -1,20 +1,18 @@
 // Ajouts de quantité côté direction : règles d'affichage et de validation partagées par l'onglet Direction
 // de la page Magasin (direction-mobile.js) et le back office bureau (direction.js).
-//  - Ligne « sage »    : Appliquer (entrée de stock par SageStockApi), Saisi dans Sage ou Ignorer ; décision obligatoire si alerte.
-//  - Ligne « manual »  : article à gamme, entrée à saisir dans Sage par coloris puis « Saisi dans Sage », ou Ignorer.
-//  - Ligne « blocked » : sans PU HT ; Saisi dans Sage, Ignorer, ou renseigner le prix d'achat dans Sage puis Actualiser.
-// « Saisi dans Sage » permet d'ajouter malgré les alertes : la direction fait l'entrée elle-même dans Sage.
+//  - Ligne « sage »    : Ajouter dans Sage (mouvement d'entrée créé par House Insight, coloris compris), Déjà saisi dans Sage
+//    ou Ignorer ; décision obligatoire si alerte.
+//  - Ligne « blocked » : sans PU HT ou résultat Sage incertain ; Déjà saisi dans Sage, Ignorer, ou renseigner le prix puis Actualiser.
 import { api, esc, fmtF, fmtQty, frDate, modal, confirmBox, toast } from './common.js';
 
 export const ADD_STATUS_TONE = { submitted: 'amber', partial: 'amber', validated: 'green', rejected: 'red', cancelled: '' };
 const CHOICES = {
-  sage: [['apply', 'Appliquer'], ['manual', 'Saisi dans Sage'], ['skip', 'Ignorer']],
-  manual: [['manual', 'Saisi dans Sage'], ['skip', 'Ignorer']],
-  blocked: [['manual', 'Saisi dans Sage'], ['skip', 'Ignorer']],
+  sage: [['apply', 'Ajouter dans Sage'], ['manual', 'Déjà saisi dans Sage'], ['skip', 'Ignorer']],
+  blocked: [['manual', 'Déjà saisi dans Sage'], ['skip', 'Ignorer']],
 };
 // Le service d'ajustement n'est nécessaire que pour les lignes « Appliquer » encore possibles.
 export const needsSageService = (review) => review.rows.some((r) => r.mode === 'sage');
-export const sageUnavailableText = (database) => `Sur ${database}, House Insight ne peut pas ajouter le stock dans Sage tout seul : faites l’entrée dans Sage puis choisissez « Saisi dans Sage », ou « Ignorer ».`;
+export const sageUnavailableText = (database) => `Sur ${database}, House Insight ne peut pas écrire dans Sage depuis ce serveur : faites l’entrée dans Sage puis choisissez « Déjà saisi dans Sage », ou « Ignorer ».`;
 
 export function createAdditionDecisions() {
   let decisions = {};
@@ -37,12 +35,15 @@ export function decisionButtons(r, d, attr) {
   return `<div class="decide" role="group" aria-label="Décision ${esc(r.ref)}">${choices.map(([v, label]) => `<button ${attr}="add-decide" data-key="${esc(r.key)}" data-v="${v}" class="${v === 'skip' ? 'skip' : 'apply'} ${d === v ? 'on' : ''}">${label}</button>`).join('')}</div>`;
 }
 
-export const modeLabel = (r) => ({
-  sage: `<b>${fmtQty(r.stockNow)} → ${fmtQty(r.target)}</b>`,
-  manual: 'Saisie Sage par coloris',
-  blocked: '<span style="color:var(--red)">PU HT manquant</span>',
-  done: r.done?.how === 'skip' ? 'Ignoré' : r.done?.how === 'manual' ? 'Saisi dans Sage ✓' : `${fmtQty(r.done?.sentQty)} ✓`,
-}[r.mode] || '');
+// Stock du coloris pour un article à gamme, de l'article sinon.
+export const modeLabel = (r) => {
+  const now = r.gammeLabel ? (r.gammeStockNow ?? 0) : r.stockNow;
+  return {
+    sage: `<b>${fmtQty(now)} → ${fmtQty(now + r.qty)}</b>`,
+    blocked: r.done?.uncertain ? '<span style="color:var(--red)">À vérifier dans Sage</span>' : '<span style="color:var(--red)">PU HT manquant</span>',
+    done: r.done?.how === 'skip' ? 'Ignoré' : r.done?.how === 'manual' ? 'Saisi dans Sage ✓' : `Entrée ${esc(r.done?.piece || '')} ✓`,
+  }[r.mode] || '';
+};
 
 // Contrôle achats/ventes d'une ligne, en une phrase.
 export const controlText = (r, reportingEnabled) => (reportingEnabled
@@ -59,10 +60,10 @@ export async function validateAddition({ review, dec, sage }) {
   const value = apply.reduce((s, r) => s + r.value, 0);
   const ok = await confirmBox({
     title: 'Traiter l’ajout de quantité',
-    html: `${apply.length ? `<div class="card warn small" style="margin-bottom:12px"><i class="fa-solid fa-triangle-exclamation"></i> Action réelle dans Sage, base <b>${esc(sage?.database || '')}</b> : une entrée de stock par article, dépôt <b>${esc(add.depot)}</b>.</div>` : ''}
+    html: `${apply.length ? `<div class="card warn small" style="margin-bottom:12px"><i class="fa-solid fa-triangle-exclamation"></i> Action réelle dans Sage, base <b>${esc(add.database || sage?.database || '')}</b> : un mouvement d'entrée de stock, dépôt <b>${esc(add.depot)}</b>, référence ${esc(add.number)}.</div>` : ''}
       <p style="margin:0 0 8px"><b>${apply.length}</b> entrée(s) Sage (${fmtF(value)} au PU HT)${manual.length ? ` · ${manual.length} saisie(s) faite(s) dans Sage` : ''}${skip.length ? ` · ${skip.length} ignorée(s)` : ''}</p>
-      ${apply.map((r) => `<div class="doc-row"><span class="mono">${esc(r.ref)}</span><span class="ellipsis">${esc(r.name)}</span><span class="mono">${fmtQty(r.stockNow)} → <b>${fmtQty(r.target)}</b></span><b class="mono pos">+${fmtQty(r.qty)}</b></div>`).join('')}
-      <p class="muted small" style="margin:10px 0 0">Quantité envoyée = stock Sage au moment de l'envoi + quantité ajoutée.</p>`,
+      ${apply.map((r) => `<div class="doc-row"><span class="mono">${esc(r.ref)}</span><span class="ellipsis">${esc(r.name)}${r.gammeLabel ? ` · ${esc(r.gammeLabel)}` : ''}</span><span class="mono">${modeLabel(r)}</span><b class="mono pos">+${fmtQty(r.qty)}</b></div>`).join('')}
+      <p class="muted small" style="margin:10px 0 0">Les quantités s'ajoutent au stock Sage, valorisées au PU HT ; tout passe dans un seul mouvement.</p>`,
     okLabel: apply.length ? `Ajuster ${apply.length} article(s) dans Sage` : 'Enregistrer',
   });
   if (!ok) return false;
@@ -73,8 +74,8 @@ export async function validateAddition({ review, dec, sage }) {
     const failed = out.results.filter((r) => !r.ok);
     modal({
       title: out.statusLabel,
-      body: `<p style="margin-top:0"><b>${out.results.length - failed.length}</b> entrée(s) passée(s) dans Sage${out.manual.length ? `, ${out.manual.length} saisie(s) manuelle(s)` : ''}${out.skipped.length ? `, ${out.skipped.length} ignorée(s)` : ''}.</p>
-        ${failed.length ? `<div class="card warn small"><b>${failed.length} refus de Sage</b> : relancez après correction (les articles passés ne sont pas renvoyés).${failed.map((f) => `<div><span class="mono">${esc(f.ref)}</span> : ${esc(f.error)}</div>`).join('')}</div>` : ''}`,
+      body: `<p style="margin-top:0">${out.results.length && !failed.length ? `Mouvement d'entrée <b>${esc(out.results[0].piece)}</b> créé dans Sage : <b>${out.results.length}</b> ligne(s)` : '<b>0</b> ligne ajoutée dans Sage'}${out.manual.length ? `, ${out.manual.length} déjà saisie(s)` : ''}${out.skipped.length ? `, ${out.skipped.length} ignorée(s)` : ''}.</p>
+        ${failed.length ? `<div class="card warn small"><b>${failed[0].uncertain ? 'Résultat Sage incertain' : 'Sage a refusé le mouvement'}</b> : ${esc(failed[0].error)}.<br>${failed[0].uncertain ? `Vérifiez dans Sage le mouvement ${esc(add.number)} avant toute autre action.` : 'Rien n’a été écrit ; corrigez puis relancez.'}</div>` : ''}`,
     });
     return true;
   } catch (e) {

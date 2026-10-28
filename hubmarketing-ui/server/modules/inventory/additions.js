@@ -3,7 +3,8 @@
 //  - Rien n'est écrit dans Sage avant la validation de la direction.
 //  - Contrôle achats/ventes : stock tous dépôts après ajout comparé aux quantités achetées moins vendues (HOUSE_REPORTING).
 //  - Article sans PU HT (prix d'achat Sage) : signalé au vendeur à la saisie, bloqué jusqu'à ce que la direction le renseigne dans Sage.
-//  - Article à gamme : SageStockApi n'ajuste pas par énuméré ; la direction saisit l'entrée dans Sage puis la marque « saisie dans Sage ».
+//  - Validation : un mouvement d'entrée de stock Sage (pont Objets Métiers), sur le coloris choisi pour un article à gamme,
+//    dans la base de l'ajout (HOUSE ou HOUSE_TEST). « Saisi dans Sage » reste possible si l'entrée a été faite à la main.
 import { cleanText, normRef } from './logic.js';
 
 export const ADD_STATUS = {
@@ -64,7 +65,7 @@ export function additionLineFromArticle(article, { qty, note = '', gamme = null,
     gammeStockAtEntry: gamme && gamme.stock !== undefined && gamme.stock !== null ? round2(gamme.stock) : null,
     addedBy: by,
     addedAt: at,
-    done: null, // { at, by, how: 'sage' | 'manual' | 'skip', ok, sentQty, stockBefore, error }
+    done: null, // { at, by, how: 'sage' | 'manual' | 'skip', ok, piece, requestId, uncertain, error }
   };
 }
 
@@ -95,10 +96,11 @@ export function computeAdditionReview(add, {
       const d = line.done;
       alert('done', 'info', d.how === 'skip' ? `Ignoré par ${d.by} le ${String(d.at).slice(0, 10)}.`
         : d.how === 'manual' ? `Saisi dans Sage par ${d.by} le ${String(d.at).slice(0, 10)}.`
-          : `Envoyé à Sage le ${String(d.at).slice(0, 10)} (stock ${d.stockBefore} → ${d.sentQty}).`);
-    } else if (line.done?.error) alert('push_failed', 'warn', `Envoi Sage refusé : ${line.done.error}`);
+          : `Entrée de stock Sage ${d.piece || ''} le ${String(d.at).slice(0, 10)}.`);
+    } else if (line.done?.uncertain) alert('uncertain', 'warn', `Résultat Sage incertain (${line.done.error || 'délai dépassé'}) : vérifiez dans Sage le mouvement ${line.done.reference || ''}, puis choisissez « Saisi dans Sage » ou « Ignorer ».`);
+    else if (line.done?.error) alert('push_failed', 'warn', `Entrée Sage refusée : ${line.done.error}`);
     if (!done && !(puHt > 0)) alert('no_pu', 'block', 'Pas de PU HT (prix d’achat) dans Sage : renseignez-le dans la fiche article puis actualisez.');
-    if (!done && line.gammeNo) alert('gamme', 'block', `Article à gamme (coloris ${line.gammeLabel || line.gammeNo}) : entrée à saisir dans Sage, puis marquez-la « Saisi dans Sage ».`);
+    if (!done && line.gammeNo) alert('gamme', 'info', `Entrée sur le coloris ${line.gammeLabel || line.gammeNo}.`);
     if (!done && reportingEnabled && act) {
       const expected = round2(num(act.purchasesAll) - num(act.salesAll));
       const after = round2(all + qtyRef);
@@ -113,7 +115,8 @@ export function computeAdditionReview(add, {
     if (!done && (num(line.qty) >= thresholds.qty || value >= thresholds.value)) alert('big_qty', 'warn', `Quantité importante : +${line.qty} (${value.toLocaleString('fr-FR')} F au PU HT).`);
     const moved = round2(now - num(line.stockAtEntry));
     if (!done && !line.gammeNo && moved !== 0) alert('moved', 'info', `Stock Sage modifié depuis la saisie (${sign(moved)}) : l'ajout s'applique au stock actuel.`);
-    const mode = done ? 'done' : !(puHt > 0) ? 'blocked' : line.gammeNo ? 'manual' : 'sage';
+    // Résultat incertain : jamais renvoyé automatiquement (risque de double entrée), seulement « Saisi dans Sage » ou « Ignorer ».
+    const mode = done ? 'done' : !(puHt > 0) || line.done?.uncertain ? 'blocked' : 'sage';
     return {
       key: line.key, ref: line.ref, name: line.name, family: line.family, gammeNo: line.gammeNo, gammeLabel: line.gammeLabel,
       qty: num(line.qty), note: line.note, addedBy: line.addedBy, addedAt: line.addedAt,
@@ -135,7 +138,6 @@ export function computeAdditionReview(add, {
       value: rows.reduce((s, r) => s + r.value, 0),
       open: open.length,
       noPu: open.filter((r) => r.mode === 'blocked').length,
-      manual: open.filter((r) => r.mode === 'manual').length,
       sage: open.filter((r) => r.mode === 'sage').length,
       needsDecision: open.filter((r) => r.needsDecision).length,
       alerts: open.filter((r) => r.alerts.some((a) => a.level !== 'info')).length,

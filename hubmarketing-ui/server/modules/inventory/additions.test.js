@@ -74,16 +74,24 @@ test('sans PU HT : ligne bloquée, seulement « ignorer » ; PU HT renseigné de
   assert.equal(planAdditions(fixed).apply.length, 1);
 });
 
-test('article à gamme : saisie manuelle dans Sage, jamais envoyé par le service', () => {
+test('article à gamme : entrée Sage sur le coloris, comme un article simple', () => {
   const g = additionLineFromArticle({ ref: 'M1', name: 'Chaise' }, { qty: 1, gamme: { no: 110, label: 'BLANC' }, price: { puHt: 500 }, by: 'v', at });
   const review = computeAdditionReview({ lines: [g] }, ctx('M1', { purchasesAll: 50, salesAll: 0 }, { gammeStock: new Map([['M1|110', 3]]) }));
   const r = review.rows[0];
-  assert.equal(r.mode, 'manual');
+  assert.equal(r.mode, 'sage');
   assert.equal(r.gammeStockNow, 3);
-  assert.ok(planAdditions(review).error); // rien de tranché
-  const plan = planAdditions(review, { 'M1|110': 'manual' });
-  assert.equal(plan.manual.length, 1);
-  assert.equal(plan.apply.length, 0);
+  assert.ok(r.alerts.some((a) => a.code === 'gamme' && a.level === 'info'));
+  assert.deepEqual(planAdditions(review).apply.map((x) => x.key), ['M1|110']);
+  assert.equal(planAdditions(review, { 'M1|110': 'manual' }).manual.length, 1);
+});
+
+test('résultat Sage incertain : plus jamais renvoyé automatiquement', () => {
+  const l = line('A', 1, { done: { how: 'sage', ok: false, uncertain: true, error: 'délai', requestId: 'r1' } });
+  const review = computeAdditionReview({ lines: [l] }, ctx('A', { purchasesAll: 50, salesAll: 0 }));
+  assert.equal(review.rows[0].mode, 'blocked');
+  assert.ok(review.rows[0].alerts.some((a) => a.code === 'uncertain'));
+  assert.ok(planAdditions(review, { A: 'apply' }).error);
+  assert.equal(planAdditions(review, { A: 'manual' }).manual.length, 1);
 });
 
 test('plan : alerte non tranchée refusée ; statut après traitement', () => {

@@ -130,7 +130,6 @@ function renderAddReview() {
     ${!reportingEnabled ? '<div class="card warn small">Base de reporting indisponible : contrôle achats/ventes non fait.</div>' : ''}
     ${editable && can('inventory.validate') && !sageOk && needsSageService(rv) ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> <b>Ajout automatique impossible sur ${esc(add.database)}</b> : ${esc(sageUnavailableText(add.database))}</div>` : ''}
     ${totals.noPu ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> <b>${totals.noPu} article(s) sans PU HT</b> : renseignez le prix d'achat dans la fiche article Sage puis actualisez, ou ignorez la ligne.</div>` : ''}
-    ${totals.manual ? `<div class="card small"><i class="fa-solid fa-palette"></i> ${totals.manual} article(s) à gamme : saisissez l'entrée de stock dans Sage sur le bon coloris, puis choisissez « Saisi dans Sage ».</div>` : ''}
     <div class="tbl-wrap"><table class="tbl"><thead><tr>
       <th>Article</th><th>Coloris</th><th class="num">Ajouté</th><th class="num">Stock à la saisie</th><th class="num">Stock Sage actuel</th><th class="num">PU HT</th>
       <th title="Achats reçus − ventes, tous dépôts, toutes dates">Contrôle achats / ventes</th><th class="num">Valeur</th><th>→ Sage</th><th>Contrôles</th><th>Décision</th>

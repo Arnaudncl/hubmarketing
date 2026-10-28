@@ -5,6 +5,7 @@
 //      inventory.validate : contrôler les écarts et ajuster le stock Sage
 //  - Stock et articles lus dans la base Sage (HOUSE) ; ventes et achats dans HOUSE_REPORTING.
 //  - Ajustement Sage : service SageStockApi (Objets Métiers), un mouvement d'entrée ou de sortie par article.
+import crypto from 'node:crypto';
 import express from 'express';
 import { canAccessApp, effectiveApplications } from '../campaigns/applications.js';
 import { createSalesRouter } from '../sales/router.js';
@@ -49,7 +50,9 @@ export function createInventoryRouter({
   // Ajouts de quantité : bases Sage au choix du vendeur, lues explicitement (sans la base de session administrateur).
   databases = [],
   runQueryOn = null, // (database, sql, params, { reporting }) -> lignes
-  sageApiFor = null, // database -> client SageStockApi branché sur cette base, ou null
+  // Pont Objets Métiers (HouseArticleBridge) : input { operation: 'stock-entry', database, requestId, stockEntry } -> reçu
+  // { ok, piece, uncertain, error }. Mouvement d'entrée dans la base demandée, coloris compris.
+  stockEntry = null,
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
@@ -95,7 +98,6 @@ export function createInventoryRouter({
   // Achats et ventes : HOUSE_REPORTING pour la base principale, la base elle-même sinon (connexion en anglais pour les dates).
   const reportingOn = (db) => (!db || db === mainDatabase() ? (isReportingEnabled() ? runReportingQuery : null)
     : runQueryOn ? (sql, p) => runQueryOn(db, sql, p, { reporting: true }) : null);
-  const stockApiFor = (db) => (sageApiFor ? sageApiFor(db) : db === mainDatabase() ? sageApi : null);
   const badDatabase = (res, req) => res.status(400).json({ error: req.invUser.permissions.has('admin')
     ? `Base Sage non autorisée (choix possibles : ${addDatabases().join(', ')}).`
     : `Seul l’administrateur peut choisir une autre base que ${mainDatabase()}.` });
@@ -582,14 +584,10 @@ export function createInventoryRouter({
     ]);
     return computeAdditionReview(add, { stockNow, gammeStock, stockAll, prices, activity, reportingEnabled: !!reportingOn(db) });
   };
-  // Service d'ajustement de la base de l'ajout : il doit écrire dans cette base, sinon validation bloquée.
-  const additionSageStatus = async (db) => {
-    const api = stockApiFor(db);
-    if (!api) return { ok: false, database: db, error: `Sur ${db}, House Insight ne peut pas ajouter le stock dans Sage tout seul.` };
-    const s = await api.status().catch((e) => ({ ok: false, error: e.message }));
-    const mismatch = !!(s.ok && s.database && s.database.toUpperCase() !== db);
-    return { ...s, expected: db, mismatch, error: mismatch ? `Le service d’ajustement écrit dans ${s.database}, pas dans ${db}.` : s.error || '' };
-  };
+  // Le pont ouvre Sage directement sur la base de l'ajout : disponible pour HOUSE comme pour HOUSE_TEST.
+  const additionSageStatus = async (db) => (stockEntry
+    ? { ok: true, database: db, mismatch: false, error: '' }
+    : { ok: false, database: db, mismatch: false, error: 'Écriture Sage indisponible sur ce serveur.' });
 
   router.get('/additions/:id/review', needManager, async (req, res) => {
     try {
@@ -630,25 +628,28 @@ export function createInventoryRouter({
       const review = await buildAdditionReview(add);
       const plan = planAdditions(review, req.body?.decisions || {});
       if (plan.error) return res.status(400).json({ error: plan.error, undecided: plan.undecided });
-      const api = stockApiFor(db);
-      if (plan.apply.length) {
-        const status = await additionSageStatus(db);
-        if (!status.ok || status.mismatch) return res.status(status.mismatch ? 409 : 503).json({ error: `${status.error || 'Service d’ajustement Sage injoignable.'} Aucune modification faite.` });
-      }
+      if (plan.apply.length && !stockEntry) return res.status(503).json({ error: 'Écriture Sage indisponible sur ce serveur : aucune modification faite.' });
       const by = userOf(req);
       const results = [];
       const mark = (key, done) => addStore.update(id, (cur) => { const l = cur.lines.find((x) => x.key === key); if (l) l.done = done; return {}; });
-      for (const row of plan.apply) {
-        // Stock relu juste avant l'envoi : quantité envoyée = stock Sage actuel + quantité ajoutée.
-        const fresh = (await stockAt(add.depotNo, [row.ref], db)).get(row.ref)?.qty ?? row.stockNow;
-        const realQty = Math.round((fresh + row.qty) * 100) / 100;
-        let r;
-        try {
-          r = await api.push({ depot: add.depot, ref: row.ref, realQty, user: by });
-        } catch (e) { r = { ok: false, error: e.message }; }
-        const done = { at: new Date().toISOString(), by, how: 'sage', ok: !!r.ok, stockBefore: fresh, sentQty: realQty, error: r.ok ? '' : cleanText(r.error, 300) };
-        mark(row.key, done);
-        results.push({ key: row.key, ref: row.ref, ...done });
+      if (plan.apply.length) {
+        // Un seul mouvement d'entrée pour toutes les lignes appliquées (tout ou rien) ; le reçu du pont empêche tout doublon.
+        const requestId = crypto.randomUUID();
+        const input = {
+          operation: 'stock-entry', database: db, requestId,
+          stockEntry: {
+            depotIntitule: add.depot, reference: add.number,
+            lines: plan.apply.map((r) => ({ articleRef: r.ref, gammeLabel: r.gammeLabel || '', quantity: r.qty, price: r.puHt })),
+          },
+        };
+        let rc;
+        try { rc = await stockEntry(input); } catch (e) { rc = { ok: false, uncertain: !!e.uncertain, error: e.message }; }
+        const ok = !!rc?.ok;
+        const done = {
+          at: new Date().toISOString(), by, how: 'sage', ok, piece: cleanText(rc?.piece, 20), reference: add.number, requestId,
+          uncertain: !ok && !!rc?.uncertain, error: ok ? '' : cleanText(rc?.error || 'Réponse Sage invalide.', 300),
+        };
+        for (const row of plan.apply) { mark(row.key, done); results.push({ key: row.key, ref: row.ref, ...done }); }
       }
       for (const row of plan.manual) mark(row.key, { at: new Date().toISOString(), by, how: 'manual', ok: true });
       for (const row of plan.skip) mark(row.key, { at: new Date().toISOString(), by, how: 'skip', ok: true });
