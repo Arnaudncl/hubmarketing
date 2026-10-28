@@ -27,13 +27,14 @@ export const SLOW_RATIO = 0.1;
 export const DEFAULT_COVERAGE_MONTHS = 12;
 export const RECENT_MONTHS = 3;
 export const SLOW_AGE_MONTHS = 6;
-// Niveaux de surstock selon l'excédent de couverture (couverture − durée visée pour la catégorie),
-// en mois ; aucune vente sur 12 mois = critique.
+// Périodes de surstock selon la couverture (stock ÷ ventes mensuelles sur 12 mois), en mois ;
+// aucune vente sur 12 mois = plus de 5 ans. « Moins d'1 an » : catégories visées à moins de 12 mois.
 export const SURSTOCK_LEVELS = [
-  { level: 1, label: 'léger', maxExcess: 6 },
-  { level: 2, label: 'modéré', maxExcess: 12 },
-  { level: 3, label: 'fort', maxExcess: 24 },
-  { level: 4, label: 'critique', maxExcess: Infinity },
+  { level: 1, label: 'moins d’1 an', maxCoverage: 12 },
+  { level: 2, label: '1 à 2 ans', maxCoverage: 24 },
+  { level: 3, label: '2 à 3 ans', maxCoverage: 36 },
+  { level: 4, label: '3 à 5 ans', maxCoverage: 60 },
+  { level: 5, label: 'plus de 5 ans', maxCoverage: Infinity },
 ];
 
 const num = (v) => {
@@ -165,14 +166,12 @@ export function stockStatus(product, sales3m = 0, today = new Date()) {
   return coverageMonths(product) > target ? 'surstock' : 'ok';
 }
 
-// Niveau (1–4) d'un produit dont la couverture dépasse la durée visée ; null sinon ou sans historique.
+// Période (1–5) d'un produit dont la couverture dépasse la durée visée ; null sinon ou sans historique.
 export function surstockLevel(product) {
   const cov = coverageMonths(product);
   if (cov === null) return null;
-  if (cov === Infinity) return 4;
-  const excess = cov - (num(product.targetMonths) || DEFAULT_COVERAGE_MONTHS);
-  if (excess <= 0) return null;
-  return SURSTOCK_LEVELS.find((l) => excess <= l.maxExcess).level;
+  if (cov <= (num(product.targetMonths) || DEFAULT_COVERAGE_MONTHS)) return null;
+  return SURSTOCK_LEVELS.find((l) => cov <= l.maxCoverage).level;
 }
 
 export function rotationStatus(sales3m, stock) {

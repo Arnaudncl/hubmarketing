@@ -50,11 +50,12 @@ main.page { flex: 1; width: 100%; max-width: 1280px; margin: 0 auto; padding: 24
 .badge.red { background: var(--r100); color: var(--r700); }
 .badge.amber { background: var(--a100); color: var(--a800); }
 .badge.slate { background: var(--s100); color: var(--s600); }
-/* Niveaux de surstock (le texte du badge nomme toujours le niveau) */
-.badge.s1 { background: #fef9c3; color: #854d0e; }
-.badge.s2 { background: var(--a100); color: var(--a800); }
-.badge.s3 { background: #ffedd5; color: #9a3412; }
-.badge.s4 { background: var(--r100); color: var(--r700); }
+/* Périodes de surstock (le texte du badge nomme toujours la période) */
+.badge.s1 { background: var(--s100); color: var(--s600); }
+.badge.s2 { background: #fef9c3; color: #854d0e; }
+.badge.s3 { background: var(--a100); color: var(--a800); }
+.badge.s4 { background: #ffedd5; color: #9a3412; }
+.badge.s5 { background: var(--r100); color: var(--r700); }
 .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 12px; padding: 10px 16px; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background .15s, box-shadow .15s; }
 .btn.primary { background: var(--i600); color: #fff; box-shadow: 0 1px 3px #4f46e540; }

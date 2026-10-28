@@ -31,15 +31,16 @@ test('surstock : couverture au-delà de la durée visée, arrivages récents ép
   assert.equal(stockStatus({ stock: 20 }, 2, today), 'surstock'); // sans historique : ancienne règle (2 / 20 < 0,5)
 });
 
-test('niveaux de surstock : excédent au-delà de la durée visée', () => {
+test('périodes de surstock : couverture au-delà de la durée visée', () => {
   const p = (stock, sales12, targetMonths = 12) => ({ stock, sales12, targetMonths, lastReceipt: '2025-06-01' });
   assert.equal(surstockLevel(p(10, 12)), null); // 10 mois : sous la durée visée
-  assert.equal(surstockLevel(p(18, 12)), 1); // 18 mois : 6 de trop
-  assert.equal(surstockLevel(p(24, 12)), 2); // 12 de trop
-  assert.equal(surstockLevel(p(30, 12)), 3); // 18 de trop
-  assert.equal(surstockLevel(p(60, 12)), 4); // 48 de trop
-  assert.equal(surstockLevel(p(5, 0)), 4); // aucune vente sur 12 mois
-  assert.equal(surstockLevel(p(30, 12, 24)), 1); // catégorie à 24 mois : 6 de trop
+  assert.equal(surstockLevel(p(9, 12, 6)), 1); // catégorie à 6 mois, 9 mois de stock : moins d'1 an
+  assert.equal(surstockLevel(p(18, 12)), 2); // 1 à 2 ans
+  assert.equal(surstockLevel(p(30, 12)), 3); // 2 à 3 ans
+  assert.equal(surstockLevel(p(48, 12)), 4); // 3 à 5 ans
+  assert.equal(surstockLevel(p(72, 12)), 5); // plus de 5 ans
+  assert.equal(surstockLevel(p(5, 0)), 5); // aucune vente sur 12 mois
+  assert.equal(surstockLevel(p(30, 12, 36)), null); // catégorie à 36 mois : pas en surstock
   assert.equal(surstockLevel({ stock: 30 }), null); // sans historique
   const m = lineMetrics(p(30, 12), 1);
   assert.equal(m.status, 'surstock');
