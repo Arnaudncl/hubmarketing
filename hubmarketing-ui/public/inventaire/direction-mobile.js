@@ -73,7 +73,7 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
     return `<div class="row between" style="padding-top:4px"><h3 class="lbl" style="margin:0">Ajouts de quantité à contrôler</h3><span class="count-badge">${rows.length} en attente</span></div>
       ${!st.loading && !rows.length ? '<p class="muted small" style="margin:0">Aucun ajout de quantité en attente.</p>' : ''}
       ${rows.map((a) => `<article class="bo-card">
-        <div class="row wrap" style="gap:6px"><span class="mono" style="font-weight:700;font-size:12px">${esc(a.number)}</span><span class="inv-chip">Ajout (${esc(a.depot)})</span>${a.noPu ? `<span class="chip red">${a.noPu} sans PU HT</span>` : ''}${a.status === 'partial' ? '<span class="chip amber">Traité en partie</span>' : ''}</div>
+        <div class="row wrap" style="gap:6px"><span class="mono" style="font-weight:700;font-size:12px">${esc(a.number)}</span><span class="inv-chip">Ajout (${esc(a.depot)})</span>${/TEST/.test(a.database) ? `<span class="chip amber">${esc(a.database)}</span>` : ''}${a.noPu ? `<span class="chip red">${a.noPu} sans PU HT</span>` : ''}${a.status === 'partial' ? '<span class="chip amber">Traité en partie</span>' : ''}</div>
         <p class="bo-scope">${a.lines} article(s) · +${fmtQty(a.qty)}${a.gamme ? ` · ${a.gamme} à coloris` : ''}${a.comment ? ` · ${esc(a.comment)}` : ''}</p>
         <p class="bo-meta">Saisi par : <b>${esc(a.createdBy)}</b> • ${frDateTime(a.createdAt)}</p>
         <div class="bo-actions">
@@ -99,11 +99,13 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
     const und = addDec.undecided(rv).length;
     const apply = addDec.apply(rv);
     const chosen = addDec.chosen(rv);
+    // Le service d'ajustement doit écrire dans la base de l'ajout (HOUSE ou HOUSE_TEST).
+    const sageOk = !!(rv.sage?.ok && !rv.sage.mismatch);
     view.innerHTML = `<section class="stack review">
       <button class="btn soft sm" data-dir="back" style="align-self:flex-start">← Validation Direction</button>
       <div class="bo-hero">
         <div class="row between"><span class="mono" style="font-weight:700">${esc(add.number)}</span><span class="hero-badge">${esc(add.statusLabel)}</span></div>
-        <h2 style="margin-top:6px">Ajout de quantité · ${esc(add.depot)}</h2>
+        <h2 style="margin-top:6px">Ajout de quantité · ${esc(add.database)} · ${esc(add.depot)}</h2>
         <p>Saisi par ${esc(add.createdBy)} le ${frDateTime(add.createdAt)}${add.comment ? ` · ${esc(add.comment)}` : ''}</p>
       </div>
       <div class="kpi-grid">
@@ -112,15 +114,15 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
         <div><span>Valeur au PU HT</span><b>${fmtF(totals.value)}</b></div>
         <div><span>Sans PU HT</span><b class="${totals.noPu ? 'neg' : ''}">${totals.noPu}</b></div>
       </div>
-      ${sageBanner()}
+      ${editable && can('inventory.validate') && !sageOk ? `<div class="inv-alert">${icon('alert-triangle', 18)}<div><b>Entrée Sage indisponible pour ${esc(add.database)}</b><p>${esc(rv.sage?.error || 'Service injoignable.')} Les coloris et les lignes ignorées restent traitables.</p></div></div>` : ''}
       ${totals.noPu ? `<div class="inv-alert">${icon('alert-triangle', 18)}<div><b>${totals.noPu} article(s) sans PU HT</b><p>Renseignez le prix d'achat dans la fiche article Sage puis actualisez, ou ignorez la ligne.</p></div></div>` : ''}
       <button class="btn soft sm" data-dir="add-refresh" style="align-self:flex-end">${icon('history', 14)} Actualiser</button>
       ${rv.rows.map((r) => addLineCard(r, editable)).join('')}
       ${editable ? `<div class="dark-footer">
         <div class="row between small"><span>Entrées Sage prêtes</span><b class="mono">${apply.length}</b></div>
         ${und ? `<div class="row between small" style="color:#fcd34d"><span>Alertes à trancher</span><b class="mono">${und}</b></div>` : ''}
-        ${can('inventory.validate') ? `<button class="btn primary block" data-dir="add-approve" ${(apply.length && !sageReady()) || und || !chosen.length ? 'disabled' : ''}>${icon('check', 15)} Valider & Ajuster Sage 100</button>
-          <p class="footer-hint">${apply.length && !sageReady() ? 'Service d’ajustement Sage indisponible.' : und ? 'Tranchez chaque ligne en alerte (Appliquer ou Ignorer).' : !chosen.length ? 'Aucune ligne à traiter.' : 'Les lignes sans décision restent en attente.'}</p>` : '<p class="footer-hint">Validation réservée à la direction.</p>'}
+        ${can('inventory.validate') ? `<button class="btn primary block" data-dir="add-approve" ${(apply.length && !sageOk) || und || !chosen.length ? 'disabled' : ''}>${icon('check', 15)} Valider & Ajuster Sage 100</button>
+          <p class="footer-hint">${apply.length && !sageOk ? 'Service d’ajustement Sage indisponible.' : und ? 'Tranchez chaque ligne en alerte (Appliquer ou Ignorer).' : !chosen.length ? 'Aucune ligne à traiter.' : 'Les lignes sans décision restent en attente.'}</p>` : '<p class="footer-hint">Validation réservée à la direction.</p>'}
       </div>` : ''}
     </section>`;
   }
@@ -303,7 +305,7 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
     else if (dir === 'add-refresh') openAddReview(st.addReview.addition.id);
     else if (dir === 'add-decide') { addDec.set(b.dataset.key, v); renderAddReview(); }
     else if (dir === 'add-reject') rejectAddition(id).then((ok) => { if (ok) { onChange(); open(); } });
-    else if (dir === 'add-approve') validateAddition({ review: st.addReview, dec: addDec, sage: st.sage }).then((ok) => { if (ok) { onChange(); openAddReview(st.addReview.addition.id); } });
+    else if (dir === 'add-approve') validateAddition({ review: st.addReview, dec: addDec, sage: st.addReview.sage }).then((ok) => { if (ok) { onChange(); openAddReview(st.addReview.addition.id); } });
     else if (dir === 'reject') reject(id);
     else if (dir === 'back') open();
     else if (dir === 'filter') { st.filter = v; renderReview(); }

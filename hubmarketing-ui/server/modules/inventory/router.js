@@ -46,6 +46,10 @@ export function createInventoryRouter({
   gammeTable = 'F_ARTGAMME', // coloris (énumérés de gamme)
   gamStockTable = 'F_GAMSTOCK', // stock par coloris
   enumRefTable = 'F_ARTENUMREF', // code-barres par coloris
+  // Ajouts de quantité : bases Sage au choix du vendeur, lues explicitement (sans la base de session administrateur).
+  databases = [],
+  runQueryOn = null, // (database, sql, params, { reporting }) -> lignes
+  sageApiFor = null, // database -> client SageStockApi branché sur cette base, ou null
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
@@ -81,22 +85,33 @@ export function createInventoryRouter({
   const audit = (req, action, inv, detail = '') => log({ user: userOf(req), action: `Inventaire · ${action}`, campaignName: inv?.number || '', detail });
   const fail = (res, e, what) => res.status(500).json({ error: `${what} : ${e.message}` });
 
+  // Base explicite (ajouts de quantité) : '' = base lue par House Insight, avec la base de session administrateur.
+  const mainDatabase = () => String(readDatabase() || '').trim().toUpperCase();
+  const addDatabases = () => [...new Set([mainDatabase(), ...databases.map((d) => String(d).trim().toUpperCase())].filter(Boolean))];
+  const pickDatabase = (raw) => { const d = String(raw || '').trim().toUpperCase() || mainDatabase(); return addDatabases().includes(d) ? d : null; };
+  const runOn = (db) => (db && runQueryOn ? (sql, p) => runQueryOn(db, sql, p) : runQuery);
+  // Achats et ventes : HOUSE_REPORTING pour la base principale, la base elle-même sinon (connexion en anglais pour les dates).
+  const reportingOn = (db) => (!db || db === mainDatabase() ? (isReportingEnabled() ? runReportingQuery : null)
+    : runQueryOn ? (sql, p) => runQueryOn(db, sql, p, { reporting: true }) : null);
+  const stockApiFor = (db) => (sageApiFor ? sageApiFor(db) : db === mainDatabase() ? sageApi : null);
+  const badDatabase = (res) => res.status(400).json({ error: `Base Sage non autorisée (choix possibles : ${addDatabases().join(', ')}).` });
+
   // ── Référentiels Sage ──────────────────────────────────────────────────────
-  const depots = () => cached(`depots:${readDatabase()}:${scopedDatabase()}`, async () => {
-    const rows = await runQuery('SELECT DE_No, LTRIM(RTRIM(CAST(DE_Intitule AS NVARCHAR(80)))) AS name FROM F_DEPOT');
+  const depots = (db = '') => cached(`depots:${db || `${readDatabase()}:${scopedDatabase()}`}`, async () => {
+    const rows = await runOn(db)('SELECT DE_No, LTRIM(RTRIM(CAST(DE_Intitule AS NVARCHAR(80)))) AS name FROM F_DEPOT');
     const byName = new Map((rows || []).map((r) => [String(r.name || '').toUpperCase(), Number(r.DE_No)]));
     return depotNames.map((name) => ({ name, no: byName.get(name.toUpperCase()) ?? null })).filter((d) => d.no !== null);
   });
-  const depotByName = async (name) => (await depots()).find((d) => d.name === String(name || '').trim().toUpperCase()) || null;
+  const depotByName = async (name, db = '') => (await depots(db)).find((d) => d.name === String(name || '').trim().toUpperCase()) || null;
   const inList = (params, prefix, values) => values.map((v, i) => { params[`${prefix}${i}`] = v; return `@${prefix}${i}`; }).join(',');
 
   // Stock au dépôt : Map ref -> { qty, value }.
-  const stockAt = async (depotNo, refs) => {
+  const stockAt = async (depotNo, refs, db = '') => {
     const out = new Map();
     for (const part of chunks([...new Set(refs)])) {
       if (!part.length) continue;
       const params = { depotNo };
-      const rows = await runQuery(`
+      const rows = await runOn(db)(`
         SELECT ${STOCK_REF_SQL} AS ref, TRY_CONVERT(float, AS_QteSto) AS qty, TRY_CONVERT(float, AS_MontSto) AS value
         FROM ${stockTable} WHERE DE_No = @depotNo AND ${STOCK_REF_SQL} IN (${inList(params, 'r', part)})`, params);
       for (const r of rows || []) out.set(r.ref, { qty: num(r.qty), value: num(r.value) });
@@ -163,10 +178,10 @@ export function createInventoryRouter({
   }).catch(() => new Map());
 
   // Article par référence ou code-barres exact (scan).
-  const findArticle = async (code) => {
+  const findArticle = async (code, db = '') => {
     const exact = String(code || '').trim().toUpperCase().slice(0, 64);
     if (!exact) return null;
-    const rows = await runQuery(`
+    const rows = await runOn(db)(`
       SELECT TOP 1 ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
         NULLIF(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64)))), '') AS barcode,
         LTRIM(RTRIM(CAST(fam.FA_Intitule AS NVARCHAR(255)))) AS family, TRY_CONVERT(int, p.AR_Gamme1) AS gamme1,
@@ -188,7 +203,7 @@ export function createInventoryRouter({
         username: u.username, displayName: u.displayName || '', roleLabel: u.roleLabel,
         applications: effectiveApplications(u),
         permissions: [...u.permissions].filter((p) => can(req, p)).filter((p) => p.startsWith('inventory.') || p === 'sales.create' || p === 'admin' || p === 'labels.print'),
-        depots: (await depots()).map((d) => d.name), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
+        depots: (await depots()).map((d) => d.name), addDatabases: addDatabases(), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
       });
     } catch (e) { fail(res, e, 'Lecture des dépôts Sage impossible'); }
   });
@@ -325,12 +340,13 @@ export function createInventoryRouter({
 
   // ── Ajouts de quantité (vendeurs → rapport direction → entrée de stock Sage) ──
   // PU HT : prix d'achat de la fiche article, à défaut celui du fournisseur principal.
-  const pricesOf = async (refs) => {
+  // Toutes ces lectures prennent la base de l'ajout (db) : HOUSE ou HOUSE_TEST.
+  const pricesOf = async (refs, db) => {
     const out = new Map();
     for (const part of chunks([...new Set(refs)])) {
       if (!part.length) continue;
       const params = {};
-      const rows = await runQuery(`
+      const rows = await runOn(db)(`
         SELECT ${REF_SQL} AS ref, TRY_CONVERT(float, p.AR_PrixAch) AS cost,
           (SELECT TOP 1 TRY_CONVERT(float, af.AF_PrixAch) FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref ORDER BY af.AF_Principal DESC) AS supplierCost
         FROM F_ARTICLE p WHERE ${REF_SQL} IN (${inList(params, 'r', part)})`, params);
@@ -342,8 +358,8 @@ export function createInventoryRouter({
     return out;
   };
   // Coloris (gamme 1) d'un article, avec le stock du dépôt par coloris.
-  const gammesOf = async (ref, depotNo) => {
-    const rows = await runQuery(`
+  const gammesOf = async (ref, depotNo, db) => {
+    const rows = await runOn(db)(`
       SELECT TRY_CONVERT(int, ag.AG_No) AS no, LTRIM(RTRIM(CAST(ag.EG_Enumere AS NVARCHAR(60)))) AS label,
         (SELECT SUM(TRY_CONVERT(float, gs.GS_QteSto)) FROM ${gamStockTable} gs WHERE gs.AR_Ref = ag.AR_Ref AND gs.AG_No1 = ag.AG_No AND gs.DE_No = @depotNo) AS stock
       FROM ${gammeTable} ag
@@ -352,29 +368,29 @@ export function createInventoryRouter({
     return (rows || []).map((r) => ({ no: Number(r.no), label: r.label, stock: num(r.stock) }));
   };
   // Code-barres d'un coloris (énuméré de gamme) : article et coloris en un scan.
-  const findEnumBarcode = async (code) => {
-    const rows = await runQuery(`
+  const findEnumBarcode = async (code, db) => {
+    const rows = await runOn(db)(`
       SELECT TOP 1 UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, AG_No1) AS gammeNo
       FROM ${enumRefTable} WHERE UPPER(LTRIM(RTRIM(CAST(AE_CodeBarre AS NVARCHAR(64))))) = @code`, { code }).catch(() => []);
     return rows?.[0] || null;
   };
-  const stockAllOf = async (refs) => {
+  const stockAllOf = async (refs, db) => {
     const out = new Map();
     for (const part of chunks([...new Set(refs)])) {
       if (!part.length) continue;
       const params = {};
-      const rows = await runQuery(`SELECT ${STOCK_REF_SQL} AS ref, SUM(TRY_CONVERT(float, AS_QteSto)) AS qty FROM ${stockTable} WHERE ${STOCK_REF_SQL} IN (${inList(params, 'r', part)}) GROUP BY ${STOCK_REF_SQL}`, params);
+      const rows = await runOn(db)(`SELECT ${STOCK_REF_SQL} AS ref, SUM(TRY_CONVERT(float, AS_QteSto)) AS qty FROM ${stockTable} WHERE ${STOCK_REF_SQL} IN (${inList(params, 'r', part)}) GROUP BY ${STOCK_REF_SQL}`, params);
       for (const r of rows || []) out.set(r.ref, num(r.qty));
     }
     return out;
   };
-  const gammeStockOf = async (depotNo, lines) => {
+  const gammeStockOf = async (depotNo, lines, db) => {
     // Coloris sans ligne de stock dans Sage : stock 0.
     const out = new Map(lines.filter((l) => l.gammeNo).map((l) => [l.key, 0]));
     const refs = [...new Set(lines.filter((l) => l.gammeNo).map((l) => l.ref))];
     for (const part of chunks(refs)) {
       const params = { depotNo };
-      const rows = await runQuery(`
+      const rows = await runOn(db)(`
         SELECT ${STOCK_REF_SQL} AS ref, TRY_CONVERT(int, AG_No1) AS gammeNo, SUM(TRY_CONVERT(float, GS_QteSto)) AS qty
         FROM ${gamStockTable} WHERE DE_No = @depotNo AND ${STOCK_REF_SQL} IN (${inList(params, 'r', part)})
         GROUP BY ${STOCK_REF_SQL}, AG_No1`, params);
@@ -383,15 +399,16 @@ export function createInventoryRouter({
     return out;
   };
   // Achats reçus et ventes, tous dépôts et toutes dates (contrôle achats − ventes), plus les 90 derniers jours.
-  const activityAllOf = async (refs) => {
+  const activityAllOf = async (refs, db) => {
     const out = new Map();
-    if (!isReportingEnabled() || !refs.length) return out;
+    const runReporting = reportingOn(db);
+    if (!runReporting || !refs.length) return out;
     const qty = 'ISNULL(TRY_CONVERT(float, DL_Qte), 0)';
     const sale = `(${salesFilterSql})`;
     const buy = '(DO_Domaine = 1 AND DO_Type IN (13, 16, 17))';
     for (const part of chunks([...new Set(refs)])) {
       const params = { from90: dayOf(new Date(Date.now() - 90 * 86400000)) };
-      const rows = await runReportingQuery(`
+      const rows = await runReporting(`
         SELECT ${STOCK_REF_SQL} AS ref,
           SUM(CASE WHEN ${buy} THEN ${qty} ELSE 0 END) AS purchasesAll,
           SUM(CASE WHEN ${sale} THEN ${qty} ELSE 0 END) AS salesAll,
@@ -418,20 +435,22 @@ export function createInventoryRouter({
     try {
       const code = String(req.query.code || '').trim().toUpperCase().slice(0, 64);
       if (!code) return res.status(400).json({ error: 'Référence ou code-barres manquant.' });
-      const depot = await depotByName(req.query.depot) || (await depots())[0];
-      if (!depot) return res.status(400).json({ error: 'Aucun dépôt magasin dans Sage.' });
-      let article = await findArticle(code);
+      const db = pickDatabase(req.query.database);
+      if (!db) return badDatabase(res);
+      const depot = await depotByName(req.query.depot, db) || (await depots(db))[0];
+      if (!depot) return res.status(400).json({ error: `Aucun dépôt magasin dans ${db}.` });
+      let article = await findArticle(code, db);
       let scannedGamme = null;
       if (!article) {
-        const en = await findEnumBarcode(code);
-        if (en) { article = await findArticle(en.ref); scannedGamme = en.gammeNo; }
+        const en = await findEnumBarcode(code, db);
+        if (en) { article = await findArticle(en.ref, db); scannedGamme = en.gammeNo; }
       }
-      if (!article) return res.status(404).json({ error: `Article « ${code} » introuvable dans Sage.` });
+      if (!article) return res.status(404).json({ error: `Article « ${code} » introuvable dans ${db}.` });
       if (!num(article.suiviStock)) return res.status(400).json({ error: `${article.ref} n’est pas suivi en stock dans Sage.` });
       const [prices, stock, gammes] = await Promise.all([
-        pricesOf([article.ref]),
-        stockAt(depot.no, [article.ref]),
-        num(article.gamme1) > 0 ? gammesOf(article.ref, depot.no) : [],
+        pricesOf([article.ref], db),
+        stockAt(depot.no, [article.ref], db),
+        num(article.gamme1) > 0 ? gammesOf(article.ref, depot.no, db) : [],
       ]);
       if (num(article.gamme1) > 0 && !gammes.length) return res.status(400).json({ error: `${article.ref} est un article à gamme sans coloris dans Sage : signalez-le à la direction.` });
       res.json({
@@ -442,9 +461,64 @@ export function createInventoryRouter({
     } catch (e) { fail(res, e, 'Recherche impossible'); }
   });
 
+  // Recherche par référence, désignation ou code-barres ; un article à gamme est renvoyé avec tous ses coloris.
+  router.get('/additions/search', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
+    try {
+      const q = cleanText(req.query.q, 60);
+      if (q.length < 2) return res.json({ rows: [] });
+      const db = pickDatabase(req.query.database);
+      if (!db) return badDatabase(res);
+      const depot = await depotByName(req.query.depot, db) || (await depots(db))[0];
+      if (!depot) return res.status(400).json({ error: `Aucun dépôt magasin dans ${db}.` });
+      const words = q.split(/\s+/).filter(Boolean).slice(0, 5);
+      const params = { exact: q.toUpperCase(), depotNo: depot.no };
+      const conds = words.map((w, i) => {
+        params[`w${i}`] = `%${w.replace(/[%_[\]]/g, '')}%`;
+        return `(${REF_SQL} LIKE @w${i} OR CAST(p.AR_Design AS NVARCHAR(255)) COLLATE French_CI_AI LIKE @w${i})`;
+      });
+      const rows = (await runOn(db)(`
+        SELECT TOP 25 ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
+          LTRIM(RTRIM(CAST(fam.FA_Intitule AS NVARCHAR(255)))) AS family, TRY_CONVERT(int, p.AR_Gamme1) AS gamme1,
+          (SELECT TRY_CONVERT(float, s.AS_QteSto) FROM ${stockTable} s WHERE s.AR_Ref = p.AR_Ref AND s.DE_No = @depotNo) AS stock
+        FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille
+        WHERE ISNULL(p.AR_Sommeil, 0) = 0 AND ISNULL(p.AR_SuiviStock, 0) <> 0 AND (
+          ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact
+          OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af.AF_CodeBarre AS NVARCHAR(64))))) = @exact)
+          OR (${conds.join(' AND ')}))
+        ORDER BY CASE WHEN ${REF_SQL} = @exact THEN 0 ELSE 1 END, p.AR_Design`, params)) || [];
+      const gammeRefs = rows.filter((r) => num(r.gamme1) > 0).map((r) => r.ref);
+      const gammes = new Map();
+      if (gammeRefs.length) {
+        const gp = { depotNo: depot.no };
+        const grows = await runOn(db)(`
+          SELECT UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, ag.AG_No) AS no,
+            LTRIM(RTRIM(CAST(ag.EG_Enumere AS NVARCHAR(60)))) AS label,
+            (SELECT SUM(TRY_CONVERT(float, gs.GS_QteSto)) FROM ${gamStockTable} gs WHERE gs.AR_Ref = ag.AR_Ref AND gs.AG_No1 = ag.AG_No AND gs.DE_No = @depotNo) AS stock
+          FROM ${gammeTable} ag
+          WHERE UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) IN (${inList(gp, 'r', gammeRefs)})
+            AND ISNULL(ag.AG_Type, 0) = 0 AND LTRIM(RTRIM(ISNULL(ag.EG_Enumere, ''))) <> ''
+          ORDER BY ag.EG_Enumere`, gp);
+        for (const g of grows || []) {
+          if (!gammes.has(g.ref)) gammes.set(g.ref, []);
+          gammes.get(g.ref).push({ no: Number(g.no), label: g.label, stock: num(g.stock) });
+        }
+      }
+      const prices = await pricesOf(rows.map((r) => r.ref), db);
+      res.json({
+        depot: depot.name, database: db,
+        rows: rows.map((r) => ({
+          ref: r.ref, name: r.name, family: r.family || '', stock: num(r.stock), gamme: num(r.gamme1) > 0,
+          gammes: gammes.get(r.ref) || [], hasPuHt: (prices.get(r.ref)?.puHt || 0) > 0,
+        })),
+      });
+    } catch (e) { fail(res, e, 'Recherche impossible'); }
+  });
+
   router.post('/additions', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
     try {
-      const depot = await depotByName(req.body?.depot);
+      const db = pickDatabase(req.body?.database);
+      if (!db) return badDatabase(res);
+      const depot = await depotByName(req.body?.depot, db);
       if (!depot) return res.status(400).json({ error: 'Choisissez un dépôt.' });
       const parsed = sanitizeAdditionLines(req.body?.lines);
       if (parsed.error) return res.status(400).json({ error: parsed.error });
@@ -452,28 +526,28 @@ export function createInventoryRouter({
       const at = new Date().toISOString();
       const resolved = [];
       for (const l of parsed.lines) {
-        const article = await findArticle(l.code);
-        if (!article) return res.status(404).json({ error: `Article « ${l.code} » introuvable dans Sage.` });
+        const article = await findArticle(l.code, db);
+        if (!article) return res.status(404).json({ error: `Article « ${l.code} » introuvable dans ${db}.` });
         if (!num(article.suiviStock)) return res.status(400).json({ error: `${article.ref} n’est pas suivi en stock dans Sage.` });
         let gamme = null;
         if (num(article.gamme1) > 0) {
           if (!l.gammeNo) return res.status(400).json({ error: `${article.ref} est un article à gamme : choisissez le coloris.` });
-          gamme = (await gammesOf(article.ref, depot.no)).find((g) => g.no === l.gammeNo);
-          if (!gamme) return res.status(400).json({ error: `${article.ref} : coloris inconnu dans Sage.` });
+          gamme = (await gammesOf(article.ref, depot.no, db)).find((g) => g.no === l.gammeNo);
+          if (!gamme) return res.status(400).json({ error: `${article.ref} : coloris inconnu dans ${db}.` });
         }
         resolved.push({ article, gamme, qty: l.qty, note: l.note });
       }
       const refs = resolved.map((r) => r.article.ref);
-      const [prices, stock] = await Promise.all([pricesOf(refs), stockAt(depot.no, refs)]);
+      const [prices, stock] = await Promise.all([pricesOf(refs, db), stockAt(depot.no, refs, db)]);
       const lines = [];
       for (const r of resolved) {
         const line = additionLineFromArticle(r.article, { qty: r.qty, note: r.note, gamme: r.gamme, price: prices.get(r.article.ref), stockAtEntry: stock.get(r.article.ref)?.qty || 0, by, at });
         const same = lines.find((x) => x.key === line.key); // même article saisi par sa référence et par son code-barres
         if (same) same.qty += line.qty; else lines.push(line);
       }
-      const add = addStore.create({ kind: 'addition', depot: depot.name, depotNo: depot.no, status: 'submitted', comment: cleanText(req.body?.comment, 500), lines }, by);
+      const add = addStore.create({ kind: 'addition', database: db, depot: depot.name, depotNo: depot.no, status: 'submitted', comment: cleanText(req.body?.comment, 500), lines }, by);
       const noPu = lines.filter((l) => !(l.puHt > 0));
-      audit(req, 'ajout de quantité envoyé', add, `${add.depot} · ${lines.length} ligne(s) · +${lines.reduce((s, l) => s + l.qty, 0)}${noPu.length ? ` · ${noPu.length} sans PU HT : ${noPu.map((l) => l.ref).join(', ')}` : ''}`);
+      audit(req, 'ajout de quantité envoyé', add, `${db} · ${add.depot} · ${lines.length} ligne(s) · +${lines.reduce((s, l) => s + l.qty, 0)}${noPu.length ? ` · ${noPu.length} sans PU HT : ${noPu.map((l) => l.ref).join(', ')}` : ''}`);
       res.json({ ...additionSummary(add), noPuRefs: noPu.map((l) => l.ref) });
     } catch (e) { fail(res, e, 'Envoi impossible'); }
   });
@@ -490,24 +564,35 @@ export function createInventoryRouter({
     res.json(additionView(req, add));
   });
 
+  // Ajout antérieur au choix de base : base principale.
+  const dbOf = (add) => String(add.database || mainDatabase()).toUpperCase();
   const buildAdditionReview = async (add) => {
+    const db = dbOf(add);
     const refs = [...new Set(add.lines.map((l) => l.ref))];
     const [stockNow, gammeStock, stockAll, prices, activity] = await Promise.all([
-      stockAt(add.depotNo, refs),
-      gammeStockOf(add.depotNo, add.lines).catch(() => new Map()),
-      stockAllOf(refs),
-      pricesOf(refs),
-      activityAllOf(refs).catch(() => new Map()),
+      stockAt(add.depotNo, refs, db),
+      gammeStockOf(add.depotNo, add.lines, db).catch(() => new Map()),
+      stockAllOf(refs, db),
+      pricesOf(refs, db),
+      activityAllOf(refs, db).catch(() => new Map()),
     ]);
-    return computeAdditionReview(add, { stockNow, gammeStock, stockAll, prices, activity, reportingEnabled: isReportingEnabled() });
+    return computeAdditionReview(add, { stockNow, gammeStock, stockAll, prices, activity, reportingEnabled: !!reportingOn(db) });
+  };
+  // Service d'ajustement de la base de l'ajout : il doit écrire dans cette base, sinon validation bloquée.
+  const additionSageStatus = async (db) => {
+    const api = stockApiFor(db);
+    if (!api) return { ok: false, database: db, error: `Aucun service d’ajustement Sage pour ${db} (SAGE_STOCK_API_URL_${db.replace(/\W/g, '_')}).` };
+    const s = await api.status().catch((e) => ({ ok: false, error: e.message }));
+    const mismatch = !!(s.ok && s.database && s.database.toUpperCase() !== db);
+    return { ...s, expected: db, mismatch, error: mismatch ? `Le service d’ajustement écrit dans ${s.database}, pas dans ${db}.` : s.error || '' };
   };
 
   router.get('/additions/:id/review', needManager, async (req, res) => {
     try {
       const add = addStore.get(req.params.id);
       if (!add) return res.status(404).json({ error: 'Ajout introuvable.' });
-      const review = await buildAdditionReview(add);
-      res.json({ addition: { ...additionSummary(add), history: add.history || [], closedReason: add.closedReason || '' }, ...review, reportingEnabled: isReportingEnabled() });
+      const [review, sage] = await Promise.all([buildAdditionReview(add), additionSageStatus(dbOf(add))]);
+      res.json({ addition: { ...additionSummary(add), database: dbOf(add), history: add.history || [], closedReason: add.closedReason || '' }, ...review, sage, reportingEnabled: !!reportingOn(dbOf(add)) });
     } catch (e) { fail(res, e, 'Contrôle impossible'); }
   });
 
@@ -534,33 +619,28 @@ export function createInventoryRouter({
     if (validating.has(id)) return res.status(409).json({ error: 'Validation déjà en cours pour cet ajout.' });
     validating.add(id);
     try {
-      const scoped = scopedDatabase();
-      if (scoped) return res.status(409).json({ error: `Base Sage ${scoped} ouverte en consultation : revenez sur ${readDatabase()} pour valider.` });
       const add = addStore.get(id);
       if (!add) return res.status(404).json({ error: 'Ajout introuvable.' });
       if (!['submitted', 'partial'].includes(add.status)) return res.status(409).json({ error: 'Cet ajout est déjà clos.' });
+      const db = dbOf(add);
       const review = await buildAdditionReview(add);
       const plan = planAdditions(review, req.body?.decisions || {});
       if (plan.error) return res.status(400).json({ error: plan.error, undecided: plan.undecided });
+      const api = stockApiFor(db);
       if (plan.apply.length) {
-        if (!sageApi) return res.status(503).json({ error: 'Service d’ajustement Sage non configuré (SAGE_STOCK_API_URL) : aucune modification faite.' });
-        const status = await sageApi.status().catch((e) => ({ ok: false, error: e.message }));
-        if (!status.ok) return res.status(503).json({ error: `Service d’ajustement Sage injoignable : ${status.error || 'erreur inconnue'}. Aucune modification faite.` });
-        const read = readDatabase();
-        if (read && status.database && status.database.toUpperCase() !== read.toUpperCase()) {
-          return res.status(409).json({ error: `Le service d’ajustement écrit dans ${status.database} alors que House Insight lit ${read} : validation bloquée.` });
-        }
+        const status = await additionSageStatus(db);
+        if (!status.ok || status.mismatch) return res.status(status.mismatch ? 409 : 503).json({ error: `${status.error || 'Service d’ajustement Sage injoignable.'} Aucune modification faite.` });
       }
       const by = userOf(req);
       const results = [];
       const mark = (key, done) => addStore.update(id, (cur) => { const l = cur.lines.find((x) => x.key === key); if (l) l.done = done; return {}; });
       for (const row of plan.apply) {
         // Stock relu juste avant l'envoi : quantité envoyée = stock Sage actuel + quantité ajoutée.
-        const fresh = (await stockAt(add.depotNo, [row.ref])).get(row.ref)?.qty ?? row.stockNow;
+        const fresh = (await stockAt(add.depotNo, [row.ref], db)).get(row.ref)?.qty ?? row.stockNow;
         const realQty = Math.round((fresh + row.qty) * 100) / 100;
         let r;
         try {
-          r = await sageApi.push({ depot: add.depot, ref: row.ref, realQty, user: by });
+          r = await api.push({ depot: add.depot, ref: row.ref, realQty, user: by });
         } catch (e) { r = { ok: false, error: e.message }; }
         const done = { at: new Date().toISOString(), by, how: 'sage', ok: !!r.ok, stockBefore: fresh, sentQty: realQty, error: r.ok ? '' : cleanText(r.error, 300) };
         mark(row.key, done);

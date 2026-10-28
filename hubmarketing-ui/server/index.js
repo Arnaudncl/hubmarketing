@@ -2321,15 +2321,15 @@ campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
 // Inventaires magasin (pages /inventaire et /inventaire/direction) : mêmes comptes et droits que Campagnes.
 // L'ajustement du stock passe par SageStockApi (Objets Métiers) : SAGE_STOCK_API_URL dans server.env.
 const SAGE_STOCK_API_URL = String(process.env.SAGE_STOCK_API_URL || 'http://127.0.0.1:5300').trim().replace(/\/+$/, '');
-const sageStockApi = SAGE_STOCK_API_URL ? {
+const createSageStockClient = (baseUrl) => ({
   status: async () => {
-    const response = await fetchWithTimeout(`${SAGE_STOCK_API_URL}/api/sage/config/database`, { headers: { Accept: 'application/json' } }, 5000);
-    if (!response.ok) return { ok: false, url: SAGE_STOCK_API_URL, error: `HTTP ${response.status}` };
+    const response = await fetchWithTimeout(`${baseUrl}/api/sage/config/database`, { headers: { Accept: 'application/json' } }, 5000);
+    if (!response.ok) return { ok: false, url: baseUrl, error: `HTTP ${response.status}` };
     const json = await response.json().catch(() => ({}));
-    return { ok: true, url: SAGE_STOCK_API_URL, database: String(json?.activeDatabaseName || json?.ActiveDatabaseName || '') };
+    return { ok: true, url: baseUrl, database: String(json?.activeDatabaseName || json?.ActiveDatabaseName || '') };
   },
   push: async ({ depot, ref, realQty, user }) => {
-    const response = await fetchWithTimeout(`${SAGE_STOCK_API_URL}/api/sage/inventory/validate`, {
+    const response = await fetchWithTimeout(`${baseUrl}/api/sage/inventory/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ depotCode: depot, articleRef: ref, realQty, userId: user, deviceId: 'house-insight-inventaire' }),
@@ -2337,7 +2337,8 @@ const sageStockApi = SAGE_STOCK_API_URL ? {
     if (response.ok) return { ok: true };
     return { ok: false, error: (await response.text().catch(() => '')).replace(/^"|"$/g, '') || `HTTP ${response.status}` };
   },
-} : null;
+});
+const sageStockApi = SAGE_STOCK_API_URL ? createSageStockClient(SAGE_STOCK_API_URL) : null;
 app.use('/api/inventaire', createInventoryRouter({
   dataDir: OFFLINE_CACHE_DIR,
   identify: (req) => campaignsRouter.identify(req),
@@ -2350,6 +2351,20 @@ app.use('/api/inventaire', createInventoryRouter({
   stockTable: TABLE_STOCK,
   gammeTable: TABLE_ARTGAMME,
   gamStockTable: TABLE_GAMSTOCK,
+  // Ajouts de quantité : base au choix (lectures SQL dans la base demandée) ; écriture seulement par un
+  // SageStockApi branché sur cette base (SAGE_STOCK_API_URL_HOUSE_TEST pour HOUSE_TEST), jamais en basculant le service partagé.
+  databases: ['HOUSE', 'HOUSE_TEST'],
+  runQueryOn: async (database, query, params = {}, { reporting = false } = {}) => {
+    const req = (await getScopedSagePool(database, { reporting })).request();
+    Object.entries(params).forEach(([k, v]) => req.input(k, v));
+    return (await req.query(query)).recordset;
+  },
+  sageApiFor: (database) => {
+    const db = String(database || '').toUpperCase();
+    const url = String(process.env[`SAGE_STOCK_API_URL_${db.replace(/\W/g, '_')}`] || '').trim().replace(/\/+$/, '');
+    if (url) return createSageStockClient(url);
+    return db === String(globalSageDatabase() || '').toUpperCase() ? sageStockApi : null;
+  },
   depotNames: String(process.env.INVENTORY_DEPOTS || 'NORMANDIE,MAGENTA,EXPO MA').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
   readDatabase: () => globalSageDatabase(),
   scopedDatabase: () => scopedSageDatabase(),

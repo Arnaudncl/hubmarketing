@@ -187,7 +187,7 @@ export function additionSellerView(add) {
 export function additionSummary(add) {
   const lines = add.lines || [];
   return {
-    id: add.id, kind: 'addition', number: add.number, depot: add.depot, status: add.status, statusLabel: ADD_STATUS[add.status] || add.status,
+    id: add.id, kind: 'addition', number: add.number, database: add.database || '', depot: add.depot, status: add.status, statusLabel: ADD_STATUS[add.status] || add.status,
     comment: add.comment || '', createdAt: add.createdAt, createdBy: add.createdBy, submittedAt: add.createdAt, submittedBy: add.createdBy,
     validatedAt: add.validatedAt || null, validatedBy: add.validatedBy || '',
     lines: lines.length, qty: lines.reduce((s, l) => s + num(l.qty), 0), noPu: lines.filter((l) => !(l.puHt > 0) && !isDone(l)).length,

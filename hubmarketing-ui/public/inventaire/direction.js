@@ -68,7 +68,7 @@ function renderList() {
   $('#list').innerHTML = rows.length ? rows.map((inv) => (inv.kind === 'addition' ? `
     <button class="inv${inv.id === state.selected ? ' on' : ''}" data-id="${esc(inv.id)}" data-kind="addition">
       <div class="row between"><span class="tag">${esc(inv.number)}</span><span class="chip ${ADD_STATUS_TONE[inv.status] ?? ''}">${esc(inv.statusLabel)}</span></div>
-      <div style="font-weight:600;margin-top:4px" class="ellipsis">${esc(inv.depot)} · Ajout de quantité${inv.noPu ? ` · <span style="color:var(--red)">${inv.noPu} sans PU HT</span>` : ''}</div>
+      <div style="font-weight:600;margin-top:4px" class="ellipsis">${esc(inv.depot)} · Ajout de quantité${/TEST/.test(inv.database) ? ` · <span style="color:#b45309">${esc(inv.database)}</span>` : ''}${inv.noPu ? ` · <span style="color:var(--red)">${inv.noPu} sans PU HT</span>` : ''}</div>
       <div class="muted small">${inv.lines} article(s) · +${fmtQty(inv.qty)} · par ${esc(inv.createdBy)}</div>
       <div class="muted small">${frDateTime(inv.createdAt)}</div>
     </button>` : `
@@ -106,10 +106,12 @@ function renderAddReview() {
   const und = addDec.undecided(rv).length;
   const apply = addDec.apply(rv);
   const chosen = addDec.chosen(rv);
+  // Le service d'ajustement doit écrire dans la base de l'ajout (HOUSE ou HOUSE_TEST).
+  const sageOk = !!(rv.sage?.ok && !rv.sage.mismatch);
   main.innerHTML = `<div class="stack">
     <div class="card">
       <div class="row between wrap" style="align-items:flex-start">
-        <div class="grow"><div class="row wrap"><span class="tag">${esc(add.number)}</span><span class="chip ${ADD_STATUS_TONE[add.status] ?? ''}">${esc(add.statusLabel)}</span></div>
+        <div class="grow"><div class="row wrap"><span class="tag">${esc(add.number)}</span><span class="chip ${ADD_STATUS_TONE[add.status] ?? ''}">${esc(add.statusLabel)}</span><span class="chip ${/TEST/.test(add.database) ? 'amber' : ''}"><i class="fa-solid fa-database"></i> ${esc(add.database)}</span></div>
           <h2 class="title" style="margin-top:6px">${esc(add.depot)} · Ajout de quantité</h2>
           <div class="muted small">Saisi par <b>${esc(add.createdBy)}</b> le ${frDateTime(add.createdAt)}${add.validatedAt ? ` · traité par ${esc(add.validatedBy)} le ${frDateTime(add.validatedAt)}` : ''}</div>
           ${add.comment ? `<div class="small" style="margin-top:6px"><i class="fa-regular fa-message"></i> ${esc(add.comment)}</div>` : ''}
@@ -126,6 +128,7 @@ function renderAddReview() {
       <div class="kpi ${und ? 'warn' : ''}"><span>Alertes à trancher</span><b>${fmtInt(und)}</b></div>
     </div>
     ${!reportingEnabled ? '<div class="card warn small">Base de reporting indisponible : contrôle achats/ventes non fait.</div>' : ''}
+    ${editable && can('inventory.validate') && !sageOk ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> Entrée Sage indisponible pour ${esc(add.database)} : ${esc(rv.sage?.error || 'service injoignable.')} Les coloris et les lignes ignorées restent traitables.</div>` : ''}
     ${totals.noPu ? `<div class="card warn small"><i class="fa-solid fa-triangle-exclamation"></i> <b>${totals.noPu} article(s) sans PU HT</b> : renseignez le prix d'achat dans la fiche article Sage puis actualisez, ou ignorez la ligne.</div>` : ''}
     ${totals.manual ? `<div class="card small"><i class="fa-solid fa-palette"></i> ${totals.manual} article(s) à gamme : saisissez l'entrée de stock dans Sage sur le bon coloris, puis choisissez « Saisi dans Sage ».</div>` : ''}
     <div class="tbl-wrap"><table class="tbl"><thead><tr>
@@ -152,7 +155,7 @@ function renderAddReview() {
       <div class="small" style="color:#cbd5e1">${editable ? `<b style="color:#fff">${apply.length}</b> entrée(s) Sage prête(s)${und ? ` · <b style="color:#fcd34d">${und} alerte(s) à trancher</b>` : ''} · les lignes sans décision restent en attente` : esc(add.statusLabel)}</div>
       <div class="row wrap">
         ${add.status === 'submitted' && can('inventory.validate') ? '<button class="btn danger sm" data-act="add-reject"><i class="fa-solid fa-xmark"></i> Rejeter</button>' : ''}
-        ${editable && can('inventory.validate') ? `<button class="btn primary" data-act="add-validate" ${(apply.length && !sageReady()) || und || !chosen.length ? 'disabled' : ''}><i class="fa-solid fa-check-double"></i> Valider et ajuster Sage</button>` : ''}
+        ${editable && can('inventory.validate') ? `<button class="btn primary" data-act="add-validate" ${(apply.length && !sageOk) || und || !chosen.length ? 'disabled' : ''}><i class="fa-solid fa-check-double"></i> Valider et ajuster Sage</button>` : ''}
       </div>
     </div>
   </div>`;
@@ -536,7 +539,7 @@ main.addEventListener('click', async (e) => {
   else if (act === 'add-refresh') { await refreshSage(); openAddReview(state.selected); }
   else if (act === 'add-decide') { addDec.set(b.dataset.key, b.dataset.v); renderAddReview(); }
   else if (act === 'add-reject') { if (await rejectAddition(state.selected)) { await refreshList(); openAddReview(state.selected); } }
-  else if (act === 'add-validate') { if (await validateAddition({ review: state.addReview, dec: addDec, sage: state.sage })) { await refreshList(); openAddReview(state.selected); } }
+  else if (act === 'add-validate') { if (await validateAddition({ review: state.addReview, dec: addDec, sage: state.addReview.sage })) { await refreshList(); openAddReview(state.selected); } }
   else if (act === 'validate') doValidate();
   else if (act === 'recount') doRecount();
   else if (act === 'cancel') doClose(false);
