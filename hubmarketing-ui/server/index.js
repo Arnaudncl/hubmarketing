@@ -2404,8 +2404,10 @@ sageAdminUser = (req) => campaignsRouter.adminUser(req);
 
 // Portail http://house/ : tuiles des outils autorisés pour le compte connecté (session Campagnes).
 // H-Flow (port 80, autre adresse donc autre cookie) est ouvert avec un ticket à usage unique qu'il
-// échange ici depuis la même machine. PORTAL_HFLOW_URL (server.env) : adresse de H-Flow pour les postes.
-const PORTAL_HFLOW_URL = String(process.env.PORTAL_HFLOW_URL || 'http://192.168.20.64/').trim().replace(/\/*$/, '/');
+// échange ici depuis la même machine. PORTAL_HFLOW_URL (server.env) : adresse de H-Flow pour les postes ;
+// à défaut, le port 80 du nom ou de l'adresse utilisé pour ouvrir le portail (suit un changement d'IP).
+const PORTAL_HFLOW_URL = String(process.env.PORTAL_HFLOW_URL || '').trim().replace(/\/*$/, '/');
+const portalHflowUrl = (req) => (PORTAL_HFLOW_URL !== '/' ? PORTAL_HFLOW_URL : `http://${req.hostname}/`);
 const portalTickets = createTicketStore();
 app.get('/api/portal/me', (req, res) => {
   const { who, username, status, code, error } = campaignsRouter.identify(req);
@@ -2422,7 +2424,7 @@ app.get('/api/portal/open/hflow', (req, res) => {
   if (!canAccessApp(who, 'hflow')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à H-Flow non autorisé pour ce compte.');
   const ticket = portalTickets.issue({ username: who.username, displayName: who.displayName || '', isAdmin: who.permissions.has('admin'), role: who.hflowRole || (who.permissions.has('admin') ? 'admin' : 'vendeur') });
   campaignsRouter.log({ user: who.displayName || who.username, action: 'Ouverture H-Flow depuis le portail' });
-  res.redirect(302, `${PORTAL_HFLOW_URL}api/auth/hi-sso?t=${ticket}`);
+  res.redirect(302, `${portalHflowUrl(req)}api/auth/hi-sso?t=${ticket}`);
 });
 // Droits H-Flow relus pour les sessions nominatives, même après modification de rôle.
 app.get('/api/portal/hflow-access/:username', (req,res) => {

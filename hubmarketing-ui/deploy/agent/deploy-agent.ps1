@@ -1,4 +1,4 @@
-# House Insight - agent de deploiement (serveur central 192.168.20.64 / PCARNAUD2)
+# House Insight - agent de deploiement (serveur central 192.168.21.90 / PCARNAUD2)
 #
 # Lance chaque minute par la tache planifiee "HouseInsightDeployAgent" (compte SYSTEM).
 # Surveille <racine>\incoming\deploy-request.json depose par le poste de developpement

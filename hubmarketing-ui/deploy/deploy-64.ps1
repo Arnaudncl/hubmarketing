@@ -1,4 +1,4 @@
-# House Insight - deploiement sur le serveur central (PCARNAUD2 / 192.168.20.64)
+# House Insight - deploiement sur le serveur central (PCARNAUD2 / 192.168.21.90)
 #
 #   npm run deploy:64              -> genere l'installeur puis le deploie
 #   npm run deploy:64 -- -SkipBuild -> deploie l'installeur deja genere (version de package.json)
@@ -10,7 +10,7 @@
 param(
   [switch]$SkipBuild,
   [string]$ShareRoot = '\\PCARNAUD2\Server-H01\house-insight',
-  [string]$ServerUrl = 'http://192.168.20.64:4000',
+  [string]$ServerUrl = 'http://PCARNAUD2:4000',
   [int]$TimeoutMinutes = 10
 )
 

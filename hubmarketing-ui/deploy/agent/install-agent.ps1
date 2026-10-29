@@ -1,6 +1,6 @@
 # House Insight - installation de l'agent de deploiement (A LANCER UNE SEULE FOIS sur la .64)
 #
-# Sur PCARNAUD2 (192.168.20.64), en bureau a distance :
+# Sur PCARNAUD2 (192.168.21.90), en bureau a distance :
 #   clic droit sur ce fichier > "Executer avec PowerShell" (en administrateur), ou :
 #   powershell -ExecutionPolicy Bypass -File "<chemin>\install-agent.ps1"
 #

@@ -1,4 +1,4 @@
-# House Insight - deploiement RAPIDE de l'interface seule sur la .64 (PCARNAUD2 / 192.168.20.64)
+# House Insight - deploiement RAPIDE de l'interface seule sur la .64 (PCARNAUD2 / 192.168.21.90)
 #
 #   npm run deploy:64:ui              -> vite build puis copie de dist/ vers la .64
 #   npm run deploy:64:ui -- -SkipBuild -> copie le dist/ deja genere
@@ -13,7 +13,7 @@
 param(
   [switch]$SkipBuild,
   [string]$ShareRoot = '\\PCARNAUD2\Server-H01\house-insight',
-  [string]$ServerUrl = 'http://192.168.20.64:4000'
+  [string]$ServerUrl = 'http://PCARNAUD2:4000'
 )
 
 $ErrorActionPreference = 'Stop'
