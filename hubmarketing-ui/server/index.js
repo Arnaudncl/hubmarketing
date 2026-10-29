@@ -30,6 +30,7 @@ import { createNativeArticleClient } from './modules/article-creation/native-cli
 import { createArticleSql } from './modules/article-creation/sage-sql.js';
 import { createSageSalesClient } from './modules/sales/client.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
+import { createPushService } from './modules/push/service.js';
 import {
   SAGE_DB_COOKIE,
   runInSageDbScope,
@@ -1024,14 +1025,23 @@ const isPrivateLanOrigin = (origin = '') => {
     return false;
   }
 };
-const corsOptions = {
-  origin(origin, callback) {
-    if (!origin) return callback(null, true);
-    if (CORS_ALLOW_ALL || allowedOrigins.includes('*')) return callback(null, true);
-    if (allowedOrigins.includes(origin)) return callback(null, true);
-    if (CORS_ALLOW_PRIVATE_LAN && isPrivateLanOrigin(origin)) return callback(null, true);
-    return callback(new Error(`CORS blocked for origin: ${origin}`));
-  },
+// Same-origin: the page was served by this server under the name in Host (e.g. outils.house-store.com).
+const isSameOrigin = (origin = '', host = '') => {
+  try {
+    return !!host && new URL(String(origin)).host.toLowerCase() === String(host).toLowerCase();
+  } catch {
+    return false;
+  }
+};
+const corsOptions = (req, callback) => {
+  const origin = req.headers.origin;
+  const allow = !origin
+    || CORS_ALLOW_ALL || allowedOrigins.includes('*')
+    || allowedOrigins.includes(origin)
+    || isSameOrigin(origin, req.headers.host)
+    || (CORS_ALLOW_PRIVATE_LAN && isPrivateLanOrigin(origin));
+  if (!allow) return callback(new Error(`CORS blocked for origin: ${origin}`));
+  return callback(null, { origin: true });
 };
 // CORS is only required for API routes; keep static web assets outside this middleware
 // to avoid blocking same-origin browser module/style requests on intranet hostnames.
@@ -2316,6 +2326,14 @@ const campaignsRouter = createCampaignsRouter({
   },
 });
 app.use('/api/campaigns', campaignsRouter);
+// Notifications push des applis installées sur smartphone (abonnements par appareil, destinataires selon les droits).
+const pushService = createPushService({
+  dataDir: OFFLINE_CACHE_DIR,
+  identify: (req) => campaignsRouter.identify(req),
+  accessFor: (name) => campaignsRouter.accessFor(name),
+  log: (entry) => campaignsRouter.log(entry),
+});
+app.use('/api/push', pushService.router);
 campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
 
 // Inventaires magasin (pages /inventaire et /inventaire/direction) : mêmes comptes et droits que Campagnes.
@@ -2360,6 +2378,7 @@ app.use('/api/inventaire', createInventoryRouter({
     return (await req.query(query)).recordset;
   },
   stockEntry: createNativeArticleClient({ receiptDir: path.join(OFFLINE_CACHE_DIR, 'inventaire', 'sage-receipts') }),
+  notify: pushService.notify,
   depotNames: String(process.env.INVENTORY_DEPOTS || 'NORMANDIE,MAGENTA,EXPO MA').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
   readDatabase: () => globalSageDatabase(),
   scopedDatabase: () => scopedSageDatabase(),
@@ -12478,6 +12497,12 @@ app.use('/articles', (req, res, next) => {
 const PORTAL_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'portail');
 app.get(['/portail', '/portail/'], (_req, res) => res.sendFile(path.join(PORTAL_PAGE_DIR, 'index.html')));
 app.use('/portail', express.static(PORTAL_PAGE_DIR, { index: false, maxAge: 0 }));
+// Appli installable : service worker à la racine (portée / : portail, Magasin, Campagnes) et manifest.
+app.get('/sw.js', (_req, res) => {
+  res.set({ 'Service-Worker-Allowed': '/', 'Cache-Control': 'no-cache' });
+  res.type('application/javascript').sendFile(path.join(PORTAL_PAGE_DIR, 'sw.js'));
+});
+app.get('/manifest.webmanifest', (_req, res) => res.type('application/manifest+json').sendFile(path.join(PORTAL_PAGE_DIR, 'manifest.webmanifest')));
 // Messagerie interne (page /chat et bulle /chat/widget.js incluse dans Campagnes et House Insight).
 app.use('/chat', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'chat'), { maxAge: 0 }));
 // Studio Canva : volet produits (le volet Canva est ouvert à côté par House Insight).
@@ -19191,6 +19216,19 @@ if (HTTPS_ENABLED) {
         console.log(`[https] certificat local chargé: ${HTTPS_CERT_PATH}`);
       }
     });
+    // Certificat renouvelé sur disque (Let's Encrypt, tous les ~60 jours) : rechargé sans redémarrer le serveur.
+    let certStamp = fs.existsSync(HTTPS_CERT_PATH) ? fs.statSync(HTTPS_CERT_PATH).mtimeMs : 0;
+    setInterval(() => {
+      try {
+        const stamp = fs.statSync(HTTPS_CERT_PATH).mtimeMs;
+        if (stamp === certStamp) return;
+        httpsServer.setSecureContext({ key: fs.readFileSync(HTTPS_KEY_PATH, 'utf8'), cert: fs.readFileSync(HTTPS_CERT_PATH, 'utf8') });
+        certStamp = stamp;
+        console.log(`[https] certificat rechargé: ${HTTPS_CERT_PATH}`);
+      } catch (error) {
+        console.warn(`[https] rechargement du certificat impossible: ${error?.message || error}`);
+      }
+    }, 10 * 60_000).unref();
     httpsServer.on('error', (error) => {
       httpsRuntimeState.ready = false;
       httpsRuntimeState.error = error?.message || 'HTTPS server error';

@@ -53,6 +53,8 @@ export function createInventoryRouter({
   // Pont Objets Métiers (HouseArticleBridge) : input { operation: 'stock-entry', database, requestId, stockEntry } -> reçu
   // { ok, piece, uncertain, error }. Mouvement d'entrée dans la base demandée, coloris compris.
   stockEntry = null,
+  // Notifications push : notify(match(who), { title, body, url, tag }, { exclude }) ; ne bloque jamais l'action.
+  notify = () => {},
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
@@ -87,6 +89,10 @@ export function createInventoryRouter({
   const needManager = (req, res, next) => (isManager(req) ? next() : res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: 'Réservé à la direction.' }));
   const audit = (req, action, inv, detail = '') => log({ user: userOf(req), action: `Inventaire · ${action}`, campaignName: inv?.number || '', detail });
   const fail = (res, e, what) => res.status(500).json({ error: `${what} : ${e.message}` });
+  // Destinataires des notifications : la direction (validation) et les vendeurs (comptage, hors direction).
+  const isDirection = (who) => who.permissions.has('inventory.validate') && canAccessApp(who, 'inventory');
+  const isSeller = (who) => who.permissions.has('inventory.count') && !who.permissions.has('inventory.validate') && canAccessApp(who, 'inventory');
+  const notifyFrom = (req, match, payload) => notify(match, { url: '/inventaire/', ...payload }, { exclude: req.invUser.username });
 
   // Base explicite (ajouts de quantité) : '' = base lue par House Insight, avec la base de session administrateur.
   const mainDatabase = () => String(readDatabase() || '').trim().toUpperCase();
@@ -554,6 +560,11 @@ export function createInventoryRouter({
       const add = addStore.create({ kind: 'addition', database: db, depot: depot.name, depotNo: depot.no, status: 'submitted', comment: cleanText(req.body?.comment, 500), lines }, by);
       const noPu = lines.filter((l) => !(l.puHt > 0));
       audit(req, 'ajout de quantité envoyé', add, `${db} · ${add.depot} · ${lines.length} ligne(s) · +${lines.reduce((s, l) => s + l.qty, 0)}${noPu.length ? ` · ${noPu.length} sans PU HT : ${noPu.map((l) => l.ref).join(', ')}` : ''}`);
+      notifyFrom(req, isDirection, {
+        title: `Ajout de quantité à valider · ${add.number}`,
+        body: `${by} · ${add.depot}${db === mainDatabase() ? '' : ` (${db})`} · ${lines.length} article(s), +${lines.reduce((s, l) => s + l.qty, 0)}${noPu.length ? ` · ${noPu.length} sans PU HT` : ''}`,
+        tag: `addition-${add.id}`,
+      });
       res.json({ ...additionSummary(add), noPuRefs: noPu.map((l) => l.ref) });
     } catch (e) { fail(res, e, 'Envoi impossible'); }
   });
@@ -706,6 +717,11 @@ export function createInventoryRouter({
         lines: rows.map((a) => lineFromArticle(a)),
       }, userOf(req));
       audit(req, 'demande créée', inv, `${inv.depot} · ${SCOPE_TYPES[scope.type]} · ${inv.lines.length} article(s)`);
+      notifyFrom(req, isSeller, {
+        title: `Nouvelle demande d'inventaire · ${inv.depot}`,
+        body: `${inv.number} · ${inv.lines.length} article(s) à compter${inv.dueDate ? ` avant le ${inv.dueDate.split('-').reverse().join('/')}` : ''}${inv.note ? ` · ${inv.note}` : ''}`,
+        tag: `inventory-${inv.id}`,
+      });
       res.json(summary(inv));
     } catch (e) { fail(res, e, 'Création impossible'); }
   });
@@ -854,6 +870,11 @@ export function createInventoryRouter({
     });
     if (out.error) return res.status(out.status || 400).json({ error: out.error });
     audit(req, 'envoyé à la direction', out.inv);
+    notifyFrom(req, isDirection, {
+      title: `Inventaire à valider · ${out.inv.number}`,
+      body: `${by} · ${out.inv.depot} · ${out.inv.lines.filter((l) => l.counted !== null).length} article(s) compté(s)`,
+      tag: `inventory-${out.inv.id}`,
+    });
     res.json(summary(out.inv));
   });
 

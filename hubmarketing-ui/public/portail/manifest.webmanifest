@@ -1,0 +1,21 @@
+{
+  "id": "/portail/",
+  "name": "House Store · Outils",
+  "short_name": "House Store",
+  "description": "Magasin, inventaires et outils House Store.",
+  "lang": "fr",
+  "start_url": "/portail/?source=app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f1f5f9",
+  "theme_color": "#0f172a",
+  "icons": [
+    { "src": "/portail/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/portail/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/portail/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Magasin", "url": "/inventaire/", "icons": [{ "src": "/portail/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

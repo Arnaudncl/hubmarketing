@@ -157,6 +157,8 @@ export function createCampaignsRouter({
     return { who, username: session?.username || '' };
   };
   router.identify = identify;
+  // Droits actuels d'un compte, hors requête (destinataires des notifications push).
+  router.accessFor = (name) => resolveAccess(accessStore.get(), name, { envAdmins });
   router.hasAccount = (name) => accessStore.get().users.some(u => u.username === normalizeUser(name)) || router.isEnvAdmin(name);
   router.log = (entry) => accessStore.log(entry);
   router.use((req, res, next) => {
