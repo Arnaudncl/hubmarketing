@@ -311,6 +311,12 @@ async function askAddition(code, { fromCamera = false, gammeNo = null, quiet = f
     return e.status !== 404;
   }
   beep(true);
+  // Article choisi : la recherche disparaît, il ne reste derrière la fenêtre que la liste à ajouter.
+  clearTimeout(addSearchTimer);
+  Object.assign(addSearch, { q: '', rows: [], loading: false, error: '' });
+  const codeInput = $('#addCode');
+  if (codeInput) codeInput.value = '';
+  renderAddResults();
   const st = { qty: 1, gammeNo: gammeNo || info.gammeNo || (info.gammes.length === 1 ? info.gammes[0].no : null) };
   const m = modal({
     title: `<span class="mono">${esc(info.ref)}</span> · quantité ajoutée`,
@@ -390,6 +396,7 @@ async function openInventory(id) {
     state.current = await api(`/${id}`);
     state.filter = state.current.lines.some((l) => l.counted === null) ? 'todo' : 'all';
     state.lineQuery = '';
+    Object.assign(invSearch, { q: '', rows: [], loading: false, error: '' });
     if (state.tab !== 'inventaires') setTab('inventaires');
     else render();
   } catch (e) { toast(e.message, 'err'); }
@@ -438,7 +445,8 @@ function renderCount() {
     ${editable ? `<div class="row">
       <div class="search">${icon('search', 19)}<input id="scan" class="field" placeholder="Filtrer l'inventaire (réf, nom...) ou scanner" value="${esc(state.lineQuery)}" autocomplete="off" autocapitalize="characters" enterkeyhint="done" aria-label="Filtrer ou scanner une référence"></div>
       <button class="btn amber square" data-act="scan-count" aria-label="Scanner avec la caméra">${icon('qr-code', 22)}</button>
-    </div>` : '<div class="inv-alert">Inventaire envoyé à la direction : il n’est plus modifiable.</div>'}
+    </div>
+    <div id="invResults" class="stack" style="gap:8px"></div>` : '<div class="inv-alert">Inventaire envoyé à la direction : il n’est plus modifiable.</div>'}
     <div class="depot-card"><span>Dépôt à inventorier :</span><b>${esc(inv.depot)}</b></div>
     <div class="stock-filters">${[['todo', 'À compter'], ['done', 'Comptés'], ['all', 'Tous']].map(([k, l]) => `<button data-act="filter" data-f="${k}" class="${state.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="lines"></div>
@@ -450,20 +458,72 @@ function renderCount() {
   </section>`;
   const scan = $('#scan');
   if (scan) {
-    // Saisie libre = filtre ; Entrée (douchette) = +1 sur la référence ou le code-barres scanné.
-    scan.addEventListener('input', () => { state.lineQuery = scan.value; renderLines(); });
-    scan.addEventListener('keydown', (e) => {
+    // Saisie libre = filtre des lignes + recherche Sage par référence ou désignation ;
+    // Entrée (douchette) = référence ou code-barres exact, sinon résultats de recherche.
+    scan.addEventListener('input', () => {
+      state.lineQuery = scan.value;
+      renderLines();
+      clearTimeout(invSearchTimer);
+      invSearchTimer = setTimeout(() => runInvSearch(scan.value), 300);
+    });
+    scan.addEventListener('keydown', async (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
+      clearTimeout(invSearchTimer);
       const code = scan.value.trim();
-      scan.value = '';
-      state.lineQuery = '';
-      if (code) askQuantity(code);
-      else renderLines();
+      if (!code) { renderLines(); return; }
+      if (!(await askQuantity(code, { quiet: true }))) runInvSearch(code);
     });
     if (!matchMedia('(pointer:coarse)').matches) scan.focus();
   }
   renderLines();
+  renderInvResults();
+}
+// Recherche Sage depuis la saisie d'inventaire (même recherche que l'ajout de quantité, dépôt de l'inventaire).
+// L'inventaire compte par référence : un bouton « Compter » par article, coloris confondus.
+const invSearch = { q: '', rows: [], loading: false, error: '' };
+let invSearchTimer;
+async function runInvSearch(q) {
+  invSearch.q = q.trim();
+  if (invSearch.q.length < 2) { Object.assign(invSearch, { rows: [], error: '' }); renderInvResults(); return; }
+  invSearch.loading = true;
+  renderInvResults();
+  const asked = invSearch.q;
+  try {
+    const out = await api(`/additions/search?q=${encodeURIComponent(asked)}&depot=${encodeURIComponent(state.current.depot)}`);
+    if (asked !== invSearch.q) return;
+    invSearch.rows = out.rows;
+    invSearch.error = '';
+  } catch (e) { invSearch.error = e.message; }
+  invSearch.loading = false;
+  renderInvResults();
+}
+function clearInvSearch() {
+  clearTimeout(invSearchTimer);
+  Object.assign(invSearch, { q: '', rows: [], loading: false, error: '' });
+  state.lineQuery = '';
+  const scan = $('#scan');
+  if (scan) scan.value = '';
+  renderInvResults();
+  renderLines();
+}
+function renderInvResults() {
+  const box = $('#invResults');
+  if (!box) return;
+  if (invSearch.q.length < 2) { box.innerHTML = ''; return; }
+  if (invSearch.loading && !invSearch.rows.length) { box.innerHTML = '<p class="muted small" style="margin:0">Recherche dans Sage…</p>'; return; }
+  if (invSearch.error) { box.innerHTML = `<p class="small" style="margin:0;color:var(--red)">${esc(invSearch.error)}</p>`; return; }
+  if (!invSearch.rows.length) { box.innerHTML = '<p class="muted small" style="margin:0">Aucun article Sage ne correspond.</p>'; return; }
+  const inScope = new Set(state.current.lines.map((l) => l.ref));
+  box.innerHTML = `<div class="row between"><span class="lbl" style="margin:0">${invSearch.rows.length} article(s) dans Sage</span><button class="link-btn" data-act="inv-search-clear">Effacer</button></div>` + invSearch.rows.map((r) => `<article class="item">
+    <div class="row between" style="align-items:center;gap:8px">
+      <div class="grow">
+        <div class="row wrap" style="gap:5px"><span class="tag">${esc(r.ref)}</span>${r.family ? `<span class="chip green">${esc(r.family)}</span>` : ''}${r.gamme ? `<span class="chip blue">${r.gammes.length} coloris</span>` : ''}${inScope.has(r.ref) ? '<span class="chip">Dans l’inventaire</span>' : ''}</div>
+        <h3>${esc(r.name)}</h3>
+      </div>
+      <button class="btn primary sm" data-act="inv-pick" data-ref="${esc(r.ref)}">${icon('plus', 14)}Compter</button>
+    </div>
+  </article>`).join('');
 }
 function renderLines() {
   const inv = state.current;
@@ -538,12 +598,18 @@ async function countCode(code, change) {
 // Fenêtre de quantité au scan : unités ou cartons (information libre Sage « unités par colis »).
 // Unités par colis vides : le vendeur peut les renseigner (enregistrées dans Sage) ; une valeur déjà
 // renseignée ne se modifie qu'avec les droits direction (contrôlé aussi par le serveur).
-async function askQuantity(code, { fromCamera = false } = {}) {
+// Renvoie true si l'article a été trouvé (quiet : pas de message si introuvable, la page bascule sur la recherche).
+async function askQuantity(code, { fromCamera = false, quiet = false } = {}) {
   const inv = state.current;
-  if (!inv || inv.status !== 'open') return;
+  if (!inv || inv.status !== 'open') return true;
   let info;
-  try { info = await api(`/${inv.id}/lookup?code=${encodeURIComponent(code)}`); } catch (e) { beep(false); toast(e.message, 'err'); return; }
+  try { info = await api(`/${inv.id}/lookup?code=${encodeURIComponent(code)}`); } catch (e) {
+    if (!(quiet && e.status === 404)) { beep(false); toast(e.message, 'err'); }
+    return e.status !== 404;
+  }
   beep(true);
+  // Article choisi : recherche et filtre effacés, il ne reste derrière la fenêtre que les lignes de l'inventaire.
+  clearInvSearch();
   const canChangePack = state.me.permissions.some((p) => ['inventory.request', 'inventory.validate'].includes(p));
   const st = { unit: 'unit', qty: 1, editPack: !info.unitsPerPack };
   const m = modal({
@@ -796,6 +862,8 @@ view.addEventListener('click', (e) => {
   else if (act === 'sale-open') salesTab?.openDocument(b.dataset.id).then(() => setTab('vente')).catch(e => toast(e.message, 'err'));
   else if (act === 'add-label') addLabel(ref);
   else if (act === 'open-inv') openInventory(b.dataset.id);
+  else if (act === 'inv-pick') askQuantity(b.dataset.ref);
+  else if (act === 'inv-search-clear') clearInvSearch();
   else if (act === 'free') startFree();
   else if (act === 'add-open') openAddition();
   else if (act === 'add-back') { state.adding = null; render(); refreshList(); }
