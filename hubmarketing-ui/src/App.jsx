@@ -1044,6 +1044,19 @@ const API_BASE = (() => {
   }
   return "/api";
 })();
+// Modules House autonomes accessibles par les onglets de la barre du haut (même serveur, autre port).
+// Campagnes est servi par House Insight lui-même (/campagne) ; H-Flow et H-Social ont leur propre port.
+const HOUSE_MODULE_TABS = [
+  { id: "insight", label: "House Insight" },
+  { id: "campagne", label: "Campagnes", path: "/campagne" },
+  { id: "hflow", label: "H-Flow", port: 4310 },
+  { id: "hsocial", label: "H-Social", port: 4320 },
+];
+const houseModuleUrl = (tab) => {
+  const api = new URL(API_BASE, typeof window === "undefined" ? "http://127.0.0.1:4000" : window.location.href);
+  if (tab.path) return new URL(tab.path, api.origin).href;
+  return `${api.protocol}//${api.hostname}:${tab.port}/`;
+};
 const SUPERVISOR_BASES = (() => {
   const envBasesRaw = String(import.meta?.env?.VITE_SUPERVISOR_BASES || "").trim();
   if (envBasesRaw) {
@@ -46252,6 +46265,12 @@ export default function App() {
         .hi-gt-name{font-size:12px;font-weight:700;color:#fff;line-height:1;font-family:'Roboto Slab',Georgia,serif;letter-spacing:-.02em}
         .hi-gt-sub{font-size:10px;color:rgba(255,255,255,.58);line-height:1}
         .hi-gt-sep{flex:1}
+        .hi-gt-modules{display:flex;align-items:center;gap:2px;margin-left:10px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1)}
+        .hi-gt-module{height:24px;padding:0 11px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:rgba(255,255,255,.72);text-decoration:none;white-space:nowrap;transition:background .15s,color .15s}
+        .hi-gt-module:hover{background:rgba(255,255,255,.1);color:#fff}
+        .hi-gt-module.is-active{background:#fff;color:#231f20}
+        .hi-gt-module span{font-size:10px;opacity:.6}
+        @media (max-width: 1280px){ .hi-gt-module{padding:0 8px} .hi-gt-module span{display:none} }
         .hi-gt-link{font-size:11px;color:rgba(255,255,255,.78);padding:0 6px;font-weight:600}
         .hi-gt-search{position:relative;flex:0 1 420px;min-width:220px;margin-left:8px}
         .hi-gt-search-field{display:flex;align-items:center;gap:8px;height:34px;padding:0 6px 0 12px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);transition:background .15s,border-color .15s}
@@ -46397,6 +46416,17 @@ export default function App() {
             style={{ height: isWebMobile ? 30 : 36, width: "auto", display: "block" }}
           />
         </div>
+        {!isWebMobile && (
+          <nav className="hi-gt-modules" aria-label="Modules House">
+            {HOUSE_MODULE_TABS.map((tab) => tab.id === "insight" ? (
+              <span key={tab.id} className="hi-gt-module is-active" aria-current="page">{tab.label}</span>
+            ) : (
+              <a key={tab.id} className="hi-gt-module" href={houseModuleUrl(tab)} target="_blank" rel="noopener noreferrer" title={`Ouvrir ${tab.label} dans un nouvel onglet`}>
+                {tab.label} <span aria-hidden="true">↗</span>
+              </a>
+            ))}
+          </nav>
+        )}
         <div className="hi-gt-sep"/>
         {!isWebMobile && <div className="hi-gt-link">{am.label}</div>}
         {!isWebMobile && (
