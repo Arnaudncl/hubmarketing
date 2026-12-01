@@ -17,6 +17,8 @@ encaissements-email-service/node_modules/
 .env.*
 !*.env.example
 *.local
+# Clés API saisies depuis l'interface (générateur de templates) : voir template-gen-config.example.json
+hubmarketing-ui/server/modules/template-generator/template-gen-config.json
 
 # Manual backup files created during edits
 *.bak
