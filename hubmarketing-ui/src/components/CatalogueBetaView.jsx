@@ -2,21 +2,16 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import CatalogueInsights from "./CatalogueInsights.jsx";
 import SendToCampaignButton from "./SendToCampaignButton.jsx";
 
-// Nouvelle direction visuelle pour le Catalogue Produits (opt-in, voir le bouton
-// "bêta" dans ProductsModule). Consomme le MEME état/logique que l'écran
-// classique (props issues de `catalogueBetaProps` dans App.jsx) : aucune donnee
-// n'est dupliquee ou simulee ici, seule la presentation change.
+// Ecran unique du Catalogue Produits (l'ancienne interface classique a ete
+// supprimee). Toute la logique/etat vit dans ProductsModule (App.jsx) et
+// arrive ici via `catalogueBetaProps` : seule la presentation est ici.
 //
-// Perimetre couvert : recherche, tri, filtres (etat / categorie Sage /
-// categorie Presta / fournisseur), pagination, vue Liste/Cartes, selection
-// multiple + sync Presta de la selection, sync stocks en masse, export XLSX
-// de la selection. La fiche produit en tiroir affiche le meme ProductModal
-// que l'ecran classique (docked=true, voir renderProductPanel dans
-// catalogueBetaProps) : edition directe, galerie, prix/marge, declinaisons,
-// texte produit/IA, sync Sage<->Presta - rien n'est duplique ni simule.
-// Pas encore porte ici (toujours disponible via "revenir au classique") :
-// designation Presta en masse, changement de categorie en masse, export
-// Photoshop data-driven, scanner code-barres.
+// Perimetre : recherche + scanner code-barres, tri, filtres (etat / categories
+// Sage multiples / categorie Presta / fournisseur), pagination, vue
+// Liste/Cartes, selection multiple + actions en masse (sync Presta,
+// publication, declinaisons, designation et categorie Presta, export
+// Photoshop data-driven, Remotion, export XLSX), sync stocks en masse.
+// La fiche produit en tiroir affiche le meme ProductModal (docked=true).
 
 const T = {
   bg: "#F5F7FB",
@@ -69,6 +64,11 @@ const menuStyle = {
 const menuItem = {
   display: "block", width: "100%", textAlign: "left", padding: "8px 10px", borderRadius: 7,
   border: "none", background: "none", fontSize: 12.5, color: T.textPrimary, cursor: "pointer",
+};
+// Bouton secondaire de la barre de sélection (actions en masse).
+const selBtn = {
+  height: 30, padding: "0 12px", borderRadius: 8, border: `1px solid ${T.border}`,
+  background: T.surface, color: T.textPrimary, fontSize: 12, fontWeight: 600, cursor: "pointer",
 };
 
 function statusForStock(stock, stockMin) {
@@ -145,6 +145,13 @@ export default function CatalogueBetaView({
   onRefreshData = null,
   money = (n) => `${n} F`, mojibakeFix = (s) => s, ProductThumb = () => null,
   API_BASE = "",
+  updateSelectedRowsDesignationPresta = null, catalogManualDesignationState = { loading: false, error: "", success: "" },
+  openCategoryBulkModal = null, categoryBulkState = { loading: false, error: "", success: "" },
+  unlinkSelectedRowsDeclinations = null, catalogManualGroupState = { error: "", success: "" },
+  photoshopTemplatesState = { loading: false, error: "", rows: [] }, selectedPhotoshopTemplateId = "", setSelectedPhotoshopTemplateId = () => {},
+  openPhotoshopTemplateManager = null, exportPhotoshopDataDriven = null, photoshopExportState = { loading: false, error: "", success: "" },
+  onOpenScanner = null,
+  remotionCount = 0, sendSelectedToRemotion = null,
 }) {
   const kpis = useMemo(() => (
     KPI_ORDER.map((meta) => {
@@ -188,6 +195,14 @@ export default function CatalogueBetaView({
   const [openId, setOpenId] = useState(null);
   const [catExpanded, setCatExpanded] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(true);
+
+  // Catégories Sage : sélection multiple. `cat` peut être "all", une chaîne (vue classique) ou un tableau.
+  const selectedCats = Array.isArray(cat) ? cat : (cat && cat !== "all" ? [cat] : []);
+  const toggleCat = (name) => {
+    const next = selectedCats.includes(name) ? selectedCats.filter((c) => c !== name) : [...selectedCats, name];
+    setCat(next.length ? next : "all");
+    setPage(1);
+  };
 
   const [openChild, setOpenChild] = useState(null); // déclinaison ouverte dans le tiroir (produit enfant)
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
@@ -317,7 +332,7 @@ export default function CatalogueBetaView({
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-start" }}>
         <div style={{ flex: "1 1 260px" }}>
           <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.02em", color: T.textPrimary }}>Catalogue Produits</div>
-          <div style={{ fontSize: 13.5, color: T.textSecondary, marginTop: 2 }}>Gérez, filtrez et synchronisez vos produits — nouvelle interface en test.</div>
+          <div style={{ fontSize: 13.5, color: T.textSecondary, marginTop: 2 }}>Gérez, filtrez et synchronisez vos produits.</div>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -372,12 +387,25 @@ export default function CatalogueBetaView({
                 <button
                   style={menuItem}
                   onClick={() => {
-                    setSearch(""); setFilter("all"); setCat("all"); setCatPresta("all"); setCatalogSupplierFilter("all");
+                    setSearch(""); setFilter("in_stock"); setCat("all"); setCatPresta("all"); setCatalogSupplierFilter("all");
                     setColFilters((prev) => ({ ...prev, priceMin: "", priceMax: "", stockMin: "", stockMax: "", published: "all" }));
                     setPage(1);
                     setOpenMenu(null);
                   }}
                 >Réinitialiser les filtres</button>
+                <button
+                  style={menuItem}
+                  onClick={() => {
+                    setPhotoshopSelection(new Set(groupedFiltered.map((p) => Number(p?.id || 0)).filter(Boolean)));
+                    setOpenMenu(null);
+                  }}
+                >{`Tout sélectionner (${groupedFiltered.length})`}</button>
+                {typeof onOpenScanner === "function" && (
+                  <button style={menuItem} onClick={() => { onOpenScanner(); setOpenMenu(null); }}>Scanner un code-barres</button>
+                )}
+                {typeof openPhotoshopTemplateManager === "function" && (
+                  <button style={menuItem} onClick={() => { openPhotoshopTemplateManager(); setOpenMenu(null); }}>Gérer les templates Photoshop</button>
+                )}
                 {onRefreshData && (
                   <button style={menuItem} onClick={() => { onRefreshData(); setOpenMenu(null); }}>Rafraîchir les données</button>
                 )}
@@ -508,6 +536,13 @@ export default function CatalogueBetaView({
             placeholder="Nom, référence, catégorie, fournisseur…"
             style={{ border: "none", outline: "none", background: "none", fontSize: 13, color: T.textPrimary, flex: 1, minWidth: 0, fontFamily: "inherit" }}
           />
+          {typeof onOpenScanner === "function" && (
+            <button
+              onClick={onOpenScanner}
+              title="Scanner un code-barres"
+              style={{ border: "none", background: "none", cursor: "pointer", fontSize: 15, padding: 0, color: T.textSecondary }}
+            >📷</button>
+          )}
         </div>
         <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ ...selectStyle, width: "auto", minWidth: 170 }}>
           <option value="name_asc">Nom A-Z</option>
@@ -561,16 +596,42 @@ export default function CatalogueBetaView({
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <span style={fieldLabelStyle}>Catégorie Sage</span>
-            <select value={catalogCategoryOptions.includes(cat) ? cat : "all"} onChange={(e) => { setCat(e.target.value); setPage(1); }} style={selectStyle}>
-              <option value="all">Toutes catégories</option>
-              {catalogCategoryOptions.map((c) => <option key={c} value={c}>{mojibakeFix(c)}</option>)}
+            <select
+              value="__add"
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "all") setCat("all");
+                else if (v !== "__add" && !selectedCats.includes(v)) setCat([...selectedCats, v]);
+                setPage(1);
+              }}
+              style={selectStyle}
+            >
+              <option value="__add" disabled>
+                {selectedCats.length ? `${selectedCats.length} catégorie(s) sélectionnée(s)` : "Toutes catégories"}
+              </option>
+              {selectedCats.length > 0 && <option value="all">Toutes catégories (réinitialiser)</option>}
+              {catalogCategoryOptions.filter((c) => !selectedCats.includes(c)).map((c) => <option key={c} value={c}>+ {mojibakeFix(c)}</option>)}
             </select>
+            {selectedCats.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                {selectedCats.map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => toggleCat(c)}
+                    title="Retirer cette catégorie"
+                    style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 999, border: `1px solid ${T.primary}`, background: "transparent", color: T.primary, fontSize: 11, fontWeight: 600, cursor: "pointer" }}
+                  >
+                    {mojibakeFix(c)} ×
+                  </button>
+                ))}
+              </div>
+            )}
             {(catExpanded ? catalogCategoryCounts : catalogCategoryCounts.slice(0, 5)).map(([name, count]) => (
               <label key={name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}>
                 <input
                   type="checkbox"
-                  checked={cat === name}
-                  onChange={() => { setCat(cat === name ? "all" : name); setPage(1); }}
+                  checked={selectedCats.includes(name)}
+                  onChange={() => toggleCat(name)}
                   style={{ accentColor: T.primary }}
                 />
                 <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mojibakeFix(name)}</span>
@@ -695,7 +756,68 @@ export default function CatalogueBetaView({
               >
                 Vider
               </button>
-              <span style={{ marginLeft: "auto", fontSize: 11, color: T.textSecondary }}>Désignation et catégorie en masse restent dans l'interface classique pour l'instant.</span>
+              {typeof unlinkSelectedRowsDeclinations === "function" && (
+                <button onClick={unlinkSelectedRowsDeclinations} title="Retirer les liens manuels de déclinaisons sur la sélection" style={selBtn}>
+                  Délier
+                </button>
+              )}
+              {typeof updateSelectedRowsDesignationPresta === "function" && (
+                <button
+                  onClick={updateSelectedRowsDesignationPresta}
+                  disabled={catalogManualDesignationState.loading}
+                  title="Modifier la désignation PrestaShop pour la sélection"
+                  style={{ ...selBtn, opacity: catalogManualDesignationState.loading ? 0.6 : 1 }}
+                >
+                  {catalogManualDesignationState.loading ? "Màj…" : `Désignation Presta (${selectedPhotoshopRows.length})`}
+                </button>
+              )}
+              {typeof openCategoryBulkModal === "function" && (
+                <button
+                  onClick={openCategoryBulkModal}
+                  disabled={categoryBulkState.loading}
+                  title="Changer la catégorie PrestaShop pour la sélection"
+                  style={{ ...selBtn, opacity: categoryBulkState.loading ? 0.6 : 1 }}
+                >
+                  {`Catégorie Presta (${selectedPhotoshopRows.length})`}
+                </button>
+              )}
+              {typeof exportPhotoshopDataDriven === "function" && (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <select
+                    value={selectedPhotoshopTemplateId}
+                    onChange={(e) => setSelectedPhotoshopTemplateId(e.target.value)}
+                    disabled={photoshopTemplatesState.loading || (photoshopTemplatesState.rows || []).length === 0}
+                    title="Template Photoshop"
+                    style={{ height: 30, borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface, fontSize: 12, padding: "0 6px", maxWidth: 160, fontFamily: "inherit" }}
+                  >
+                    {(photoshopTemplatesState.rows || []).length === 0 && (
+                      <option value="">{photoshopTemplatesState.loading ? "Chargement…" : "Aucun template"}</option>
+                    )}
+                    {(photoshopTemplatesState.rows || []).map((t) => (
+                      <option key={t.id} value={String(t.id || "")}>{mojibakeFix(String(t.name || t.id || "Template"))}</option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={exportPhotoshopDataDriven}
+                    disabled={photoshopExportState.loading || !selectedPhotoshopTemplateId}
+                    style={{ ...selBtn, opacity: (photoshopExportState.loading || !selectedPhotoshopTemplateId) ? 0.6 : 1 }}
+                  >
+                    {photoshopExportState.loading ? "Export…" : `Photoshop (${selectedPhotoshopRows.length})`}
+                  </button>
+                </span>
+              )}
+              {remotionCount > 0 && typeof sendSelectedToRemotion === "function" && (
+                <button onClick={sendSelectedToRemotion} style={{ ...selBtn, background: "#6366f1", borderColor: "#6366f1", color: "#fff" }}>
+                  {`Remotion (${remotionCount})`}
+                </button>
+              )}
+              {[catalogManualDesignationState, categoryBulkState, catalogManualGroupState, photoshopExportState, { error: photoshopTemplatesState.error }]
+                .filter((s) => s && (s.error || s.success))
+                .map((s, i) => (
+                  <span key={`bulk-status-${i}`} role="status" style={{ flexBasis: "100%", fontSize: 11, color: s.error ? T.danger : T.success }}>
+                    {s.error || s.success}
+                  </span>
+                ))}
               {(declinationLinkState?.error || declinationLinkState?.success) && (
                 <span role="status" style={{ flexBasis: "100%", fontSize: 11, color: declinationLinkState.error ? T.danger : T.success }}>
                   {declinationLinkState.error || declinationLinkState.success}

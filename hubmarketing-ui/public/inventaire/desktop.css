@@ -1,0 +1,45 @@
+/* Magasin sur PC (House Insight installé, navigateur d'un poste) : pleine largeur, menu à gauche,
+   listes d'articles en colonnes. Chargé en dernier ; rien ne change sous 1024 px (smartphones). */
+@media (min-width: 1024px) {
+  html, body { background: #f1f5f9; }
+  .shell { max-width: none; margin: 0; box-shadow: none; background: #f1f5f9; }
+  .topbar { padding: 12px 24px; }
+  .topbar h1 { font-size: 17px; }
+  .header-actions { gap: 6px; }
+  .header-actions .icon-btn { width: 40px; border-radius: 10px; }
+
+  /* Barre du bas -> menu latéral fixe sous l'en-tête. */
+  .bottomnav {
+    top: var(--magasin-topbar-h, 69px); bottom: 0; left: 0; transform: none;
+    width: 216px; max-width: none; padding: 16px 12px;
+    flex-direction: column; justify-content: flex-start; gap: 4px;
+    border-top: 0; border-right: 1px solid #e2e8f0; box-shadow: none; background: #fff;
+  }
+  .bottomnav button, .bottomnav a {
+    flex: none; position: relative; flex-direction: row; justify-content: flex-start; gap: 12px;
+    padding: 11px 14px; border-radius: 12px; font-size: 13px; text-align: left;
+  }
+  .bottomnav button:hover, .bottomnav a:hover { background: #f1f5f9; color: #0f172a; }
+  .bottomnav button.on { background: #f2f9f4; color: #008f4c; }
+  .bottomnav button:active, .bottomnav a:active { transform: none; }
+  .bottomnav .badge-dot { position: static; margin-left: auto; }
+
+  .content { margin-left: 216px; padding: 24px 32px 48px; max-width: 1480px; }
+
+  /* Listes d'articles et de documents : plusieurs colonnes. */
+  .stock-results, #addResults, #invResults, #saleHistory {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; align-items: start;
+  }
+  .stock-results > :not(.item), #addResults > :not(.item):not(.doc-card),
+  #invResults > :not(.item):not(.doc-card), #saleHistory > :not(.item):not(.doc-card) { grid-column: 1 / -1; }
+  .stock-filters { flex-wrap: wrap; overflow: visible; -webkit-mask-image: none !important; mask-image: none !important; cursor: default; }
+  .stock-tools select { max-width: 260px; }
+
+  /* Loupe en bas à droite ; barre de recherche en haut de la zone de contenu. */
+  .fab-search { right: 28px; bottom: 28px; }
+  .quick-search { top: calc(var(--magasin-topbar-h, 69px) + 12px); left: 216px; max-width: 640px; }
+  #toasts { left: calc(50% + 108px); }
+
+  .modal { max-width: 560px; }
+  .modal.wide { max-width: 1100px; }
+}

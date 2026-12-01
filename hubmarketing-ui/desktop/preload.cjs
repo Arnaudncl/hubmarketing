@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("desktopShell", {
   quitApp: () => ipcRenderer.invoke("desktop:quit-app"),
   openModuleWindow: (moduleId) => ipcRenderer.invoke("desktop:open-module-window", String(moduleId || "")),
   openCanvaStudio: (campaignId) => ipcRenderer.invoke("desktop:open-canva-studio", String(campaignId || "")),
+  openHSocial: () => ipcRenderer.invoke("desktop:open-hsocial"),
   // Recherche tapée dans Bulle : la fenêtre principale calcule les suggestions et ouvre la fiche.
   onBulleSearch: (callback) => {
     const handler = (_event, payload) => callback(payload || {});
@@ -30,6 +31,12 @@ contextBridge.exposeInMainWorld("bulleShell", {
   hide: () => ipcRenderer.send("bulle:hide"),
   showMenu: () => ipcRenderer.send("bulle:show-menu"),
   focus: () => ipcRenderer.send("bulle:focus"),
+  blur: () => ipcRenderer.send("bulle:blur"),
+  // Agrandit la fenêtre pour la fiche article, puis la remet à sa taille et à sa place.
+  setExpanded: (expanded) => ipcRenderer.send("bulle:set-expanded", !!expanded),
+  // Redimensionnement de la fiche par sa poignée (taille mémorisée à la fin du geste).
+  resizeBy: (dw, dh) => ipcRenderer.send("bulle:resize-by", Number(dw) || 0, Number(dh) || 0),
+  resizeEnd: () => ipcRenderer.send("bulle:resize-end"),
   search: (requestId, query) => ipcRenderer.send("bulle:search", Number(requestId) || 0, String(query || "")),
   onSearchResults: (callback) => {
     const handler = (_event, payload) => callback(payload || {});
@@ -50,5 +57,19 @@ contextBridge.exposeInMainWorld("studioShell", {
   prefetch: (items) => ipcRenderer.invoke("studio:prefetch", Array.isArray(items) ? items : []),
   startDrag: (url) => ipcRenderer.send("studio:start-drag", String(url || "")),
   copyImage: (url, name) => ipcRenderer.invoke("studio:copy-image", String(url || ""), String(name || "")),
+});
+
+// H-Social (onglet Studio) : Canva à côté, exports reçus dans le bac, glisser vers Canva.
+// Le processus principal n'accepte ces appels que de la vue H-Social.
+contextBridge.exposeInMainWorld("hsocialShell", {
+  setCanva: (shown) => ipcRenderer.send("hsocial:set-canva", !!shown),
+  prefetch: (items) => ipcRenderer.invoke("hsocial:prefetch", Array.isArray(items) ? items : []),
+  startDrag: (id) => ipcRenderer.send("hsocial:start-drag", String(id || "")),
+  copyImage: (id, name) => ipcRenderer.invoke("hsocial:copy-image", String(id || ""), String(name || "")),
+  onVisuals: (callback) => {
+    const handler = (_event, payload) => callback(payload || {});
+    ipcRenderer.on("hsocial:visuals", handler);
+    return () => ipcRenderer.removeListener("hsocial:visuals", handler);
+  },
 });
 

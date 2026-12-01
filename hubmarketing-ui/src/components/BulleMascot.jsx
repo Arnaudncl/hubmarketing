@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import ProductSheetDrawer from "./ProductSheetDrawer.jsx";
 import poseIdle from "../assets/bulle/bulle-idle.png";
 import poseBlink from "../assets/bulle/bulle-blink.png";
 import poseWave from "../assets/bulle/bulle-wave.png";
@@ -19,6 +20,7 @@ const C = {
 
 const STORAGE_KEY = "hi-bulle-mascot-collapsed";
 const POLL_MS = 60_000;
+const BUBBLE_AUTO_HIDE_MS = 15_000; // la bulle des encaissements s'efface seule, sauf si la souris est dessus
 
 const todayIso = () => {
   const d = new Date();
@@ -27,6 +29,13 @@ const todayIso = () => {
 
 // Franc Pacifique : pas de décimales, suffixe "XPF".
 const fmtXpf = (v) => `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 }).format(Math.round(Number(v) || 0))} XPF`;
+// Même présentation que money() dans House Insight, pour la fiche article.
+const fmtSheetMoney = (n) => `${Number(n || 0).toLocaleString("fr-FR")} F`;
+
+// Ouverture au survol de la loupe : petit délai pour ne pas réagir à un simple passage de souris.
+const SEARCH_HOVER_OPEN_MS = 150;
+const SEARCH_HOVER_CLOSE_MS = 450;
+const pointerOverBulle = () => !!document.querySelector(".hi-bulle-btn:hover, .hi-bulle-loupe:hover, .hi-bulle-bubble:hover, .hi-bulle-sheet:hover");
 
 const fmtTime = (iso) => {
   if (!iso) return "";
@@ -79,22 +88,41 @@ const CSS = `
 .hi-bulle-close { position: absolute; top: 5px; right: 7px; width: 18px; height: 18px; border: 0; border-radius: 50%;
   background: transparent; color: rgba(29,29,27,.55); font-size: 14px; line-height: 1; cursor: pointer; }
 .hi-bulle-close:hover { background: rgba(0,0,0,.1); color: #1d1d1b; }
-.hi-bulle-find { right: 27px; font-size: 10.5px; }
-.hi-bulle-bubble--search { width: 280px; max-width: 280px; padding: 8px; cursor: default; }
-.hi-bulle-search { position: relative; display: flex; align-items: center; gap: 7px; background: #fff; border-radius: 12px;
+.hi-bulle-col { display: flex; flex-direction: column; align-items: center; gap: 4px; pointer-events: none; }
+.hi-bulle-col > * { pointer-events: auto; }
+.hi-bulle-loupe { width: 32px; height: 32px; border: 0; border-radius: 50%; background: ${C.roof}; color: #1d1d1b; font-size: 13px;
+  cursor: pointer; box-shadow: 0 3px 8px rgba(0,0,0,.2); transition: transform .12s ease-out; }
+.hi-bulle-loupe:hover, .hi-bulle-loupe.is-on { transform: scale(1.1); }
+.hi-bulle-loupe:focus-visible { outline: 2px solid #1d1d1b; outline-offset: 2px; }
+.hi-bulle--desktop .hi-bulle-bubble { margin-bottom: 88px; }
+/* Barre posée à côté de la loupe, suggestions au-dessus : elle ne bouge pas pendant la saisie. */
+.hi-bulle--desktop .hi-bulle-bubble--search { position: fixed; left: 122px; bottom: 6px; z-index: 2; margin: 0; display: flex;
+  flex-direction: column-reverse; max-height: calc(100vh - 12px); animation: none; }
+.hi-bulle-bubble--search::before { bottom: 7px; }
+.hi-bulle-sheet { position: fixed; left: 122px; top: 6px; right: 6px; bottom: 6px; z-index: 1; border-radius: 14px; overflow: hidden;
+  background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.25); user-select: text; }
+.hi-bulle-sheet .psd { position: absolute; inset: 0; width: auto; z-index: auto; border: 0; box-shadow: none; animation: none; }
+/* Poignée de redimensionnement : coin haut-droit (Bulle, en bas à gauche, reste fixe). */
+.hi-bulle-resize { position: absolute; top: 0; right: 0; width: 16px; height: 16px; z-index: 2; cursor: nesw-resize;
+  touch-action: none; border-top-right-radius: 14px; background:
+  linear-gradient(225deg, transparent 3px, rgba(29,29,27,.28) 3px, rgba(29,29,27,.28) 4.5px, transparent 4.5px,
+    transparent 7px, rgba(29,29,27,.28) 7px, rgba(29,29,27,.28) 8.5px, transparent 8.5px); }
+.hi-bulle-resize:hover, .hi-bulle-resize.is-on { background-color: rgba(37,185,215,.18); }
+.hi-bulle-bubble--search { box-sizing: border-box; width: 296px; max-width: 296px; padding: 8px; cursor: default; }
+.hi-bulle-search { flex-shrink: 0; position: relative; display: flex; align-items: center; gap: 7px; background: #fff; border-radius: 12px;
   padding: 0 30px 0 10px; height: 36px; box-shadow: inset 0 0 0 1.5px rgba(29,29,27,.15); }
 .hi-bulle-search > i { font-size: 12px; color: rgba(29,29,27,.5); }
 .hi-bulle-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 13px;
   font-weight: 600; color: #1d1d1b; }
 .hi-bulle-search .hi-bulle-close { top: 9px; right: 6px; }
-.hi-bulle-hits { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
-.hi-bulle-hit { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; text-align: left; border: 0; border-radius: 10px;
+.hi-bulle-hits { margin-bottom: 6px; display: flex; flex-direction: column-reverse; gap: 2px; min-height: 0; overflow-y: auto; }
+.hi-bulle-hit { flex-shrink: 0; display: grid; grid-template-columns: auto 1fr; column-gap: 8px; text-align: left; border: 0; border-radius: 10px;
   padding: 5px 8px; background: transparent; color: #1d1d1b; font: inherit; cursor: pointer; }
 .hi-bulle-hit.is-sel { background: rgba(255,255,255,.78); }
 .hi-bulle-hit-ref { font-size: 11.5px; font-weight: 900; font-variant-numeric: tabular-nums; }
 .hi-bulle-hit-name { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hi-bulle-hit-meta { grid-column: 1 / -1; font-size: 10.5px; color: rgba(29,29,27,.7); }
-.hi-bulle-hint { margin: 7px 4px 2px; font-size: 11px; font-style: italic; color: rgba(29,29,27,.75); }
+.hi-bulle-hint { flex-shrink: 0; margin: 2px 4px 6px; font-size: 11px; font-style: italic; color: rgba(29,29,27,.75); }
 .hi-bulle-coin { position: absolute; left: 50%; top: -8px; transform: translateX(-50%); white-space: nowrap; z-index: 1;
   font-size: 12px; font-weight: 900; color: #fff; background: ${C.accent2}; border-radius: 999px;
   padding: 2px 9px; box-shadow: 0 4px 10px rgba(230,25,122,.35); animation: hi-bulle-coin 2.4s ease-out forwards; pointer-events: none; }
@@ -142,8 +170,9 @@ function useIdleGesture(enabled) {
 const BULLE_HIT_KIND_LABELS = { client: "Client", sale: "Vente", purchase: "Achat" };
 
 // Barre de recherche d'article de la fenêtre bureau. Les suggestions viennent de la fenêtre principale
-// (catalogue en mémoire) ; Entrée ouvre la fiche dans House Insight. Se ferme sur Échap ou perte du focus.
-function BulleSearch({ shell, onClose }) {
+// (catalogue en mémoire). Un article s'affiche à côté de Bulle ; un client ou un document s'ouvre dans
+// House Insight. Se ferme sur Échap, perte du focus, ou quand la souris part alors que rien n'est saisi.
+function BulleSearch({ shell, onClose, onPickProduct, onTextChange, hoverProps }) {
   const [query, setQuery] = useState("");
   const [reply, setReply] = useState({ query: null, results: [], catalogReady: true });
   const [index, setIndex] = useState(0);
@@ -159,6 +188,7 @@ function BulleSearch({ shell, onClose }) {
       setReply({
         query: String(payload.query ?? ""),
         results: Array.isArray(payload.results) ? payload.results : [],
+        productTotal: Number(payload.productTotal) || 0,
         catalogReady: payload.catalogReady !== false,
       });
       setIndex(0);
@@ -184,15 +214,26 @@ function BulleSearch({ shell, onClose }) {
   // Réponse périmée (saisie modifiée depuis) : on ne l'affiche pas.
   const fresh = q.length >= 2 && reply.query === q;
   const results = fresh ? reply.results : [];
+  useEffect(() => { onTextChange(q.length > 0); }, [q, onTextChange]);
+  const listRef = useRef(null);
+  useEffect(() => {
+    listRef.current?.querySelector(".is-sel")?.scrollIntoView({ block: "nearest" });
+  }, [index]);
   const open = (item) => {
+    if (item?.sheet) {
+      onPickProduct(item.sheet);
+      onClose();
+      return;
+    }
     // Client / document : la cible est codée dans query (le shell bureau ne relaie que id, ref, query).
     shell.openProduct(item ? { id: item.id, ref: item.openQuery ? "" : item.ref, query: item.openQuery || q } : { query: q });
     onClose();
   };
   const onKeyDown = (e) => {
     if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
-    if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, Math.max(results.length - 1, 0))); return; }
-    if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); return; }
+    // Liste ouverte vers le haut : le premier résultat touche la barre, la flèche haut s'en éloigne.
+    if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.min(i + 1, Math.max(results.length - 1, 0))); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); return; }
     if (e.key === "Enter") {
       e.preventDefault();
       if (results[index]) open(results[index]);
@@ -205,9 +246,14 @@ function BulleSearch({ shell, onClose }) {
   else if (!fresh) hint = "Recherche…";
   else if (!reply.catalogReady) hint = "Catalogue pas encore chargé : ouvrez House Insight une fois.";
   else if (results.length === 0) hint = "Aucun résultat. Entrée : chercher dans le catalogue.";
+  else if (reply.productTotal > 0) {
+    const shown = results.filter((r) => !r.kind || r.kind === "product").length;
+    const count = `${reply.productTotal} article${reply.productTotal > 1 ? "s" : ""}`;
+    hint = shown < reply.productTotal ? `${shown} premiers sur ${count} : précisez la recherche.` : count;
+  }
 
   return (
-    <div className="hi-bulle-bubble hi-bulle-bubble--search">
+    <div className="hi-bulle-bubble hi-bulle-bubble--search" {...hoverProps}>
       <div className="hi-bulle-search">
         <i className="fa-solid fa-magnifying-glass" aria-hidden="true" />
         <input
@@ -222,7 +268,7 @@ function BulleSearch({ shell, onClose }) {
         <button type="button" className="hi-bulle-close" onClick={onClose} aria-label="Fermer la recherche">×</button>
       </div>
       {results.length > 0 && (
-        <div className="hi-bulle-hits" role="listbox">
+        <div className="hi-bulle-hits" role="listbox" ref={listRef}>
           {results.map((r, i) => (
             <button
               key={`${r.id}-${r.ref}`}
@@ -251,28 +297,102 @@ function BulleSearch({ shell, onClose }) {
 
 // desktop : rendu dans la fenêtre transparente "Bulle sur le bureau" (coquille Electron, window.bulleShell).
 export default function BulleMascot({ apiBase, size = 110, desktop = false }) {
-  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [collapsed, setCollapsed] = useState(readCollapsed); // choix de l'utilisateur (×), mémorisé
+  const [autoHidden, setAutoHidden] = useState(false); // effacement automatique, non mémorisé
+  const [bubbleHovered, setBubbleHovered] = useState(false);
   const [data, setData] = useState({ loading: true, amount: 0, regs: 0, updatedAt: null, error: "" });
   const [party, setParty] = useState(null); // { delta, id }
   const lastAmountRef = useRef(null);
   const partyTimerRef = useRef(null);
   const dragRef = useRef(null); // { x, y, moved } pendant un glisser
+  const resizeRef = useRef(null); // { x, y } pendant un redimensionnement de la fiche
   const suppressClickRef = useRef(false);
   const shell = desktop && typeof window !== "undefined" ? window.bulleShell : null;
   const [searchOpen, setSearchOpen] = useState(false);
+  const [sheet, setSheet] = useState(null); // { product, status, unitCostHt, marginLabel }
+  const closeSheet = useCallback(() => setSheet(null), []);
   const searchOpenRef = useRef(false);
   useEffect(() => { searchOpenRef.current = searchOpen; }, [searchOpen]);
+  const searchPinnedRef = useRef(false); // ouverte au clic ou par le menu : le départ de la souris ne la ferme pas
+  const searchHasTextRef = useRef(false);
+  const searchTimerRef = useRef(null);
+  const onSearchText = useCallback((hasText) => { searchHasTextRef.current = hasText; }, []);
   const closeSearch = useCallback(() => {
+    window.clearTimeout(searchTimerRef.current);
+    searchPinnedRef.current = false;
+    searchHasTextRef.current = false;
     setSearchOpen(false);
-    if (shell) shell.setInteractive(false);
-  }, [shell]);
+  }, []);
+  const pinSearch = useCallback(() => {
+    window.clearTimeout(searchTimerRef.current);
+    searchPinnedRef.current = true;
+    setSearchOpen(true);
+  }, []);
 
   // Clic droit > "Rechercher un article…" (menu de la coquille).
   useEffect(() => {
     if (!shell?.onStartSearch) return undefined;
-    const off = shell.onStartSearch(() => setSearchOpen(true));
+    const off = shell.onStartSearch(pinSearch);
     return () => { if (typeof off === "function") off(); };
-  }, [shell]);
+  }, [shell, pinSearch]);
+
+  // Survol de la loupe et de la barre : ouvre après un court délai, referme si la souris part sans saisie
+  // (et rend alors le clavier à l'application en cours, la barre le lui ayant pris).
+  const searchHoverProps = shell ? {
+    onPointerEnter: () => {
+      shell.setInteractive(true);
+      window.clearTimeout(searchTimerRef.current);
+      if (!searchOpenRef.current) searchTimerRef.current = window.setTimeout(() => setSearchOpen(true), SEARCH_HOVER_OPEN_MS);
+    },
+    onPointerLeave: () => {
+      window.clearTimeout(searchTimerRef.current);
+      if (!searchOpenRef.current) {
+        shell.setInteractive(pointerOverBulle());
+        return;
+      }
+      searchTimerRef.current = window.setTimeout(() => {
+        if (searchPinnedRef.current || searchHasTextRef.current) return;
+        closeSearch();
+        if (shell.blur) shell.blur();
+      }, SEARCH_HOVER_CLOSE_MS);
+    },
+  } : {};
+  useEffect(() => () => window.clearTimeout(searchTimerRef.current), []);
+
+  // La fenêtre grandit pour la fiche (coquille récente ; sinon la fiche tient dans la fenêtre actuelle).
+  const sheetOpen = !!sheet;
+  useEffect(() => { if (shell?.setExpanded) shell.setExpanded(sheetOpen); }, [shell, sheetOpen]);
+  // Un élément retiré sous la souris ne déclenche pas pointerleave : on recale l'état après chaque changement.
+  const bubbleVisible = !collapsed && !autoHidden && !(shell && searchOpen) && !sheet;
+  useEffect(() => {
+    if (shell && !searchOpen) shell.setInteractive(pointerOverBulle());
+  }, [shell, searchOpen, sheetOpen, bubbleVisible]);
+
+  // Le délai repart à chaque réapparition de la bulle et quand la souris la quitte.
+  useEffect(() => {
+    if (!bubbleVisible) {
+      setBubbleHovered(false);
+      return undefined;
+    }
+    if (bubbleHovered) return undefined;
+    const timer = window.setTimeout(() => setAutoHidden(true), BUBBLE_AUTO_HIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [bubbleVisible, bubbleHovered]);
+
+  // Actions de la fiche qui ont besoin de House Insight : on y bascule et on libère le bureau.
+  const openFullFromSheet = () => {
+    shell.openProduct({ id: sheet?.product?.id, ref: sheet?.product?.displayRef || sheet?.product?.ref, query: "@full" });
+    closeSheet();
+  };
+  useEffect(() => {
+    if (!shell) return undefined;
+    const onOpenSupplier = (e) => {
+      shell.openProduct({ query: `@supplier:${String(e?.detail?.name || "")}` });
+      closeSheet();
+    };
+    window.addEventListener("hub:open-supplier", onOpenSupplier);
+    return () => window.removeEventListener("hub:open-supplier", onOpenSupplier);
+  }, [shell, closeSheet]);
 
   const load = useCallback(async (signal, force = false) => {
     const day = todayIso();
@@ -294,6 +414,7 @@ export default function BulleMascot({ apiBase, size = 110, desktop = false }) {
       if (prev != null && amount > prev + 0.5) {
         window.clearTimeout(partyTimerRef.current);
         setParty({ delta: amount - prev, id: Date.now() });
+        setAutoHidden(false); // nouvel encaissement : la bulle se remontre (sauf si masquée par ×)
         partyTimerRef.current = window.setTimeout(() => setParty(null), 2600);
       }
       lastAmountRef.current = amount;
@@ -320,9 +441,40 @@ export default function BulleMascot({ apiBase, size = 110, desktop = false }) {
 
   // Fenêtre bureau : la souris ne traverse plus la fenêtre quand elle survole Bulle ou sa bulle,
   // et glisser Bulle déplace la fenêtre (un simple clic garde son effet habituel).
-  const hoverProps = shell ? {
+  const sheetHoverProps = shell ? {
     onPointerEnter: () => shell.setInteractive(true),
-    onPointerLeave: () => { if (!dragRef.current && !searchOpenRef.current) shell.setInteractive(false); },
+    onPointerLeave: () => { if (!dragRef.current && !resizeRef.current && !searchOpenRef.current) shell.setInteractive(false); },
+  } : {};
+  // Poignée de la fiche : chaque déplacement agrandit/réduit la fenêtre (dh > 0 = plus haute, vers le haut).
+  const [resizing, setResizing] = useState(false);
+  const resizeProps = shell?.resizeBy ? {
+    onPointerDown: (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      resizeRef.current = { x: e.screenX, y: e.screenY };
+      setResizing(true);
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* capture indisponible */ }
+    },
+    onPointerMove: (e) => {
+      const r = resizeRef.current;
+      if (!r) return;
+      const dx = e.screenX - r.x;
+      const dy = e.screenY - r.y;
+      if (!dx && !dy) return;
+      r.x = e.screenX;
+      r.y = e.screenY;
+      shell.resizeBy(dx, -dy);
+    },
+    onPointerUp: () => {
+      if (!resizeRef.current) return;
+      resizeRef.current = null;
+      setResizing(false);
+      if (shell.resizeEnd) shell.resizeEnd();
+    },
+  } : null;
+  if (resizeProps) resizeProps.onPointerCancel = resizeProps.onPointerUp;
+  const hoverProps = shell ? {
+    ...sheetHoverProps,
     // Clic droit : menu Ouvrir House Insight / Rechercher un article / Actualiser / Masquer (coquille 1.0.163+).
     onContextMenu: (e) => {
       e.preventDefault();
@@ -363,10 +515,10 @@ export default function BulleMascot({ apiBase, size = 110, desktop = false }) {
       suppressClickRef.current = false;
       return;
     }
-    setCollapsed((c) => {
-      writeCollapsed(!c);
-      return !c;
-    });
+    const next = !collapsed && !autoHidden; // affichée : on masque ; effacée ou masquée : on réaffiche
+    writeCollapsed(next);
+    setCollapsed(next);
+    setAutoHidden(false);
   };
 
   const sleeping = !data.loading && !data.error && data.regs === 0;
@@ -379,46 +531,88 @@ export default function BulleMascot({ apiBase, size = 110, desktop = false }) {
   return (
     <div className={cls} aria-live="polite">
       <style>{CSS}</style>
-      <button
-        type="button"
-        className="hi-bulle-btn"
-        onClick={toggle}
-        {...hoverProps}
-        {...dragProps}
-        title={shell
-          ? "Clic : afficher / masquer · Glisser : déplacer · Double-clic : ouvrir House Insight · Clic droit : menu"
-          : collapsed ? `Encaissé aujourd'hui : ${fmtXpf(data.amount)}` : "Masquer la bulle"}
-        aria-label={`Bulle, mascotte House, encaissements du jour ${fmtXpf(data.amount)}`}
-      >
-        {party && <span key={party.id} className="hi-bulle-coin">+{fmtXpf(party.delta)}</span>}
-        {sleeping && <span className="hi-bulle-zz">z<small>z</small></span>}
-        <div className="hi-bulle-stage" style={{ width: size }}>
-          <div className="hi-bulle-body" style={{ height: Math.round(size * POSE_RATIO) }}>
-            {/* Toutes les poses restent montées : changement instantané, sans rechargement d'image. */}
-            {Object.entries(POSES).map(([key, src]) => (
-              <img key={key} src={src} alt="" draggable={false} className={`hi-bulle-pose${pose === key ? " is-on" : ""}`} />
-            ))}
+      <div className="hi-bulle-col">
+        <button
+          type="button"
+          className="hi-bulle-btn"
+          onClick={toggle}
+          {...hoverProps}
+          {...dragProps}
+          title={shell
+            ? "Clic : afficher / masquer · Glisser : déplacer · Double-clic : ouvrir House Insight · Clic droit : menu"
+            : collapsed ? `Encaissé aujourd'hui : ${fmtXpf(data.amount)}` : "Masquer la bulle"}
+          aria-label={`Bulle, mascotte House, encaissements du jour ${fmtXpf(data.amount)}`}
+        >
+          {party && <span key={party.id} className="hi-bulle-coin">+{fmtXpf(party.delta)}</span>}
+          {sleeping && <span className="hi-bulle-zz">z<small>z</small></span>}
+          <div className="hi-bulle-stage" style={{ width: size }}>
+            <div className="hi-bulle-body" style={{ height: Math.round(size * POSE_RATIO) }}>
+              {/* Toutes les poses restent montées : changement instantané, sans rechargement d'image. */}
+              {Object.entries(POSES).map(([key, src]) => (
+                <img key={key} src={src} alt="" draggable={false} className={`hi-bulle-pose${pose === key ? " is-on" : ""}`} />
+              ))}
+            </div>
+            <div className="hi-bulle-shadow" />
           </div>
-          <div className="hi-bulle-shadow" />
-        </div>
-      </button>
+        </button>
+        {shell && (
+          <button
+            type="button"
+            className={`hi-bulle-loupe${searchOpen ? " is-on" : ""}`}
+            onClick={pinSearch}
+            {...searchHoverProps}
+            aria-label="Rechercher un article, un client ou un document"
+            title="Rechercher"
+          >
+            <i className="fa-solid fa-magnifying-glass" aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
-      {shell && searchOpen && <BulleSearch shell={shell} onClose={closeSearch} />}
-
-      {!collapsed && !(shell && searchOpen) && (
-        <div className="hi-bulle-bubble" onClick={() => load(undefined, true)} title="Cliquer pour actualiser" {...hoverProps}>
-          <button type="button" className="hi-bulle-close" onClick={(e) => { e.stopPropagation(); toggle(); }} aria-label="Masquer">×</button>
-          {shell && (
-            <button
-              type="button"
-              className="hi-bulle-close hi-bulle-find"
-              onClick={(e) => { e.stopPropagation(); setSearchOpen(true); }}
-              aria-label="Rechercher un article"
-              title="Rechercher un article"
-            >
-              <i className="fa-solid fa-magnifying-glass" aria-hidden="true" />
-            </button>
+      {shell && sheet && (
+        <div className="hi-bulle-sheet" {...sheetHoverProps}>
+          {resizeProps && (
+            <div
+              className={`hi-bulle-resize${resizing ? " is-on" : ""}`}
+              {...resizeProps}
+              title="Glisser pour redimensionner"
+              aria-hidden="true"
+            />
           )}
+          <ProductSheetDrawer
+            key={`${sheet.product?.id}-${sheet.product?.ref}`}
+            product={sheet.product}
+            onClose={closeSheet}
+            onOpenFull={openFullFromSheet}
+            apiBase={apiBase}
+            money={fmtSheetMoney}
+            status={sheet.status}
+            unitCostHt={sheet.unitCostHt}
+            marginLabel={sheet.marginLabel}
+          />
+        </div>
+      )}
+
+      {shell && searchOpen && (
+        <BulleSearch
+          shell={shell}
+          onClose={closeSearch}
+          onPickProduct={setSheet}
+          onTextChange={onSearchText}
+          hoverProps={searchHoverProps}
+        />
+      )}
+
+      {bubbleVisible && (
+        <div
+          className="hi-bulle-bubble"
+          onClick={() => load(undefined, true)}
+          title="Cliquer pour actualiser"
+          {...hoverProps}
+          onPointerEnter={() => { setBubbleHovered(true); if (shell) shell.setInteractive(true); }}
+          onPointerLeave={(e) => { setBubbleHovered(false); hoverProps.onPointerLeave?.(e); }}
+        >
+          <button type="button" className="hi-bulle-close" onClick={(e) => { e.stopPropagation(); toggle(); }} aria-label="Masquer">×</button>
           <div className="hi-bulle-label">Encaissé aujourd'hui</div>
           <div className="hi-bulle-amount">
             {data.loading ? "…" : data.error && lastAmountRef.current == null ? "—" : fmtXpf(data.amount)}

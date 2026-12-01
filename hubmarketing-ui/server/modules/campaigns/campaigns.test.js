@@ -105,6 +105,16 @@ test('API : compte gérant House Insight connecté, sans droit de créer les pro
     assert.equal((await call(`/${c.campaign.id}/strategy`, { method: 'PUT', cookie, body: { budget: 100000 } })).status, 403);
     for (let i = 0; i < 5; i++) await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: 'mauvais' } });
     assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: secretPwd } })).status, 429);
+    // Blocage écoulé : une seule erreur ne rebloque pas, le bon mot de passe passe ensuite.
+    const realNow = Date.now;
+    const later = realNow() + 5 * 60 * 1000 + 1000;
+    Date.now = () => later;
+    try {
+      assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: 'mauvais' } })).status, 401);
+      assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'gerant.test', password: secretPwd } })).status, 200);
+    } finally {
+      Date.now = realNow;
+    }
     assert.equal((await call('/me', { cookie: `${cookie}x` })).status, 401);
   } finally {
     server.close();
@@ -717,6 +727,42 @@ test('reporting : périodes (campagne, fin plafonnée, N-1) et assemblage CMUP p
   assert.match(sql, /DO_Type IN \(1, 2, 3\)/); // commandes clients
   assert.match(sql, /DL_PieceBC = l\.DO_Piece/); // commande déjà transformée : ignorée
   assert.match(sql, /DL_DateBC/); // datée du jour de la commande
+});
+
+test('reporting : articles transférés à la démarque suivante comptés jusqu’à la veille de celle-ci', async () => {
+  const { transferredItems, reportQueryGroups, assembleReport } = await import('./report.js');
+  const campaign = {
+    id: 'm', name: 'Matelas', startDate: '2026-11-07', endDate: '2026-12-06',
+    items: [{ ref: 'K1', remisePct: 20 }, { ref: 'K2', remisePct: 20 }],
+    promotions: [{ intitule: 'MATELAS -20%', promoId: 136, created: true, refs: ['K1', 'K2'] }],
+    overlapTransferred: [
+      // Ancien transfert (sans until ni items) : veille du début de la campagne suivante.
+      { refs: ['T1', 'T2', 'K1'], toCampaignId: 'next', toName: 'Tout le magasin', at: '2026-11-26T21:44:28.356Z' },
+      // Nouveau transfert : until et remise enregistrés.
+      { refs: ['T3'], toCampaignId: 'gone', toName: 'Autre', at: '2026-11-20T10:00:00.000Z', until: '2026-11-19', items: [{ ref: 'T3', name: 'Sommier', remisePct: 30 }] },
+    ],
+  };
+  const extra = transferredItems(campaign, (id) => (id === 'next' ? '2026-11-27' : null));
+  assert.deepEqual(extra.map((i) => [i.ref, i.transferred.until, i.remisePct]), [['T1', '2026-11-26', 20], ['T2', '2026-11-26', 20], ['T3', '2026-11-19', 30]]);
+  assert.deepEqual(extra[0].promotion, { intitule: 'MATELAS -20%', promoId: 136, created: true });
+  // Campagne suivante supprimée : date du transfert.
+  assert.equal(transferredItems(campaign)[0].transferred.until, '2026-11-26');
+
+  const periods = { from: '2026-11-07', to: '2026-11-27', prevFrom: '2026-10-17', prevTo: '2026-11-06' };
+  assert.deepEqual(reportQueryGroups(campaign, periods, extra), [
+    { to: '2026-11-27', refs: ['K1', 'K2'] },
+    { to: '2026-11-26', refs: ['T1', 'T2'] },
+    { to: '2026-11-19', refs: ['T3'] },
+  ]);
+  // Période demandée plus courte que le transfert : fin de la période.
+  assert.deepEqual(reportQueryGroups(campaign, { ...periods, to: '2026-11-10' }, extra).map((g) => g.to), ['2026-11-10']);
+
+  const report = assembleReport({ campaign, periods, extraItems: extra, rows: [{ ref: 'T1', depot: 10, period: 'cur', qty: 3, amountHt: 300, amountTtc: 333, cost: 0, qtyCost: 0, docs: 3 }] });
+  assert.deepEqual(report.items.map((i) => i.ref), ['K1', 'K2', 'T1', 'T2', 'T3']);
+  const t1 = report.items[2];
+  assert.equal(t1.cur.qty, 3);
+  assert.equal(t1.transferred.toName, 'Tout le magasin');
+  assert.equal(report.items[0].transferred, undefined);
 });
 
 test('API reporting : refusé à l’équipe de vente, chiffres pour le gérant', async () => {

@@ -1050,12 +1050,34 @@ const HOUSE_MODULE_TABS = [
   { id: "insight", label: "House Insight" },
   { id: "campagne", label: "Campagnes", path: "/campagne" },
   { id: "hflow", label: "H-Flow", port: 4310 },
+  // Même H-Flow, écran de connexion réservé aux comptes vendeur (tableau des Sorties).
+  { id: "hflow-vendeur", label: "H-Flow Vendeur", port: 4310, portPath: "/vendeur" },
   { id: "hsocial", label: "H-Social", port: 4320 },
 ];
 const houseModuleUrl = (tab) => {
   const api = new URL(API_BASE, typeof window === "undefined" ? "http://127.0.0.1:4000" : window.location.href);
   if (tab.path) return new URL(tab.path, api.origin).href;
-  return `${api.protocol}//${api.hostname}:${tab.port}/`;
+  // H-Flow et H-Social ne servent qu'en http : ne pas reprendre le https de House Insight (smartphone, port 4443).
+  return `http://${api.hostname}:${tab.port}${tab.portPath || "/"}`;
+};
+// Outils du portail (server/modules/portal/apps.js), affichés en iframe dans House Insight.
+// La vraie liste vient de /api/portal/me (droits du compte) ; celle-ci ne sert que si le serveur ne répond pas.
+// Chaque outil revérifie la session et les droits de son côté (même cookie que House Insight).
+const HOUSE_TOOL_FALLBACK = [
+  { id: "campagnes", label: "Campagnes", path: "/campagne" },
+  { id: "inventaire", label: "Magasin", path: "/inventaire" },
+  { id: "inventaire-direction", label: "Inventaire", path: "/inventaire/direction" },
+  { id: "articles", label: "Création d’articles", path: "/articles/" },
+  { id: "hflow", label: "H-Flow", path: "/api/portal/open/hflow" },
+];
+// Outils hors portail, gardés dans la barre (H-Flow Vendeur, H-Social).
+const HOUSE_TOOL_EXTRAS = HOUSE_MODULE_TABS.filter((tab) => ["hflow-vendeur", "hsocial"].includes(tab.id));
+// Une page https (House Insight sur :4443) ne peut pas afficher un outil en http (H-Flow, H-Social) :
+// le navigateur le bloque, l'outil s'ouvre alors dans un nouvel onglet.
+const houseToolEmbeddable = (tab) => {
+  if (typeof window === "undefined") return false;
+  const httpOnly = tab.id === "hflow" || !!tab.port;
+  return !(window.location.protocol === "https:" && (httpOnly || new URL(houseModuleUrl(tab)).protocol === "http:"));
 };
 const SUPERVISOR_BASES = (() => {
   const envBasesRaw = String(import.meta?.env?.VITE_SUPERVISOR_BASES || "").trim();
@@ -3528,6 +3550,12 @@ function mapPrestaProducts(
 }
 
 const PRODUCT_SHEET_WIDTH = 460; // doit rester aligné sur la largeur de .psd (ProductSheetDrawer.css)
+const BULLE_SEARCH_MAX_PRODUCTS = 100; // chaque résultat porte sa fiche : on borne ce qui transite vers Bulle
+// Champs lus par ProductSheetDrawer et collectProductRefs, envoyés à la fenêtre de Bulle.
+const BULLE_SHEET_FIELDS = ["id", "ref", "displayRef", "name", "refs", "variantRefs", "variations", "imageProxyUrl", "imageUrl",
+  "stock", "stockSage", "stockPresta", "presta", "priceShop", "priceSageTtc", "priceTTC", "salesSage", "salesPresta",
+  "supplier", "supplierRef", "categorySage", "category", "categoryPresta", "dimensions", "dimensionsSage",
+  "firstArrivalAt", "lastArrivalAt", "productUrl"];
 const stockStatus = p => p.stock === 0 ? {label:"Rupture", c:T.red} : p.stock <= p.stockMin ? {label:"Critique", c:T.orange} : {label:"OK", c:T.green};
 const PRICE_MISMATCH_ROWS_CACHE = new WeakMap();
 const getPriceMismatchRows = p => {
@@ -6491,7 +6519,7 @@ function ProductModal({
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
                     <thead>
                       <tr style={{ background: "#f8fafc" }}>
-                        {["", "Déclinaisons", "Impact sur le prix (HT)", "Prix final (HT)", "Quantité", "", "Défaut"].map((h, i) => (
+                        {["", "Déclinaisons", "Impact sur le prix (HT)", "Prix final (HT)", "Prix final (TTC)", "Quantité", "", "Défaut"].map((h, i) => (
                           <th key={`${h}-${i}`} style={{ textAlign: "left", padding: "10px 12px", color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 1.1 }}>{h}</th>
                         ))}
                       </tr>
@@ -6505,6 +6533,8 @@ function ProductModal({
                         const quantityVal = edit.quantity !== undefined ? edit.quantity : String(v.stock ?? 0);
                         const isDirty = edit.priceImpactHt !== undefined || edit.quantity !== undefined;
                         const finalHt = Math.max(0, toNum(product.basePriceHt || 0) + toNum(priceImpactVal || 0));
+                        // Même arrondi que le TTC calculé au chargement des déclinaisons (taux de la fiche PrestaShop).
+                        const finalTtc = Math.round(finalHt * (1 + toNum(product.taxRate || 0) / 100));
                         return (
                           <tr key={comboId} style={{ borderTop: "1px solid rgba(226,232,240,.88)" }}>
                             <td style={{ padding: "8px 12px" }}>
@@ -6523,6 +6553,7 @@ function ProductModal({
                               />
                             </td>
                             <td style={{ padding: "8px 12px", color: "#334155", fontWeight: 700 }}>{money(finalHt)}</td>
+                            <td style={{ padding: "8px 12px", color: "#0f172a", fontWeight: 800 }}>{money(finalTtc)}</td>
                             <td style={{ padding: "8px 12px" }}>
                               <input
                                 type="number"
@@ -6568,7 +6599,7 @@ function ProductModal({
                         );
                       })}
                       {(product.variations || []).length === 0 && (
-                        <tr><td colSpan={7} style={{ padding: "14px 12px", color: "#94a3b8", fontStyle: "italic" }}>Aucune déclinaison pour ce produit.</td></tr>
+                        <tr><td colSpan={8} style={{ padding: "14px 12px", color: "#94a3b8", fontStyle: "italic" }}>Aucune déclinaison pour ce produit.</td></tr>
                       )}
                     </tbody>
                   </table>
@@ -10072,8 +10103,8 @@ function ProductsModule({
 }) {
   const [search, setSearch]   = useState("");
   const [catalogScannerOpen, setCatalogScannerOpen] = useState(false);
-  const [filter, setFilter]   = useState("all");
-  const [cat,    setCat]      = useState("all");
+  const [filter, setFilter]   = useState("in_stock");
+  const [cat,    setCat]      = useState("all"); // "all" | string | string[] (multi-sélection)
   const [catPresta, setCatPresta] = useState("all");
   const [catalogSupplierFilter, setCatalogSupplierFilter] = useState("all");
   const [sort,   setSort]     = useState("name_asc");
@@ -10267,13 +10298,6 @@ function ProductsModule({
   const [page, setPage]       = useState(1);
   const [catalogFiltersOpen, setCatalogFiltersOpen] = useState(false);
   const [catalogAdvancedOpen, setCatalogAdvancedOpen] = useState(false);
-  const [catalogBetaUI, setCatalogBetaUI] = useState(() => {
-    try { return localStorage.getItem("catalogBetaUI") === "1"; } catch { return false; }
-  });
-  const toggleCatalogBetaUI = useCallback((next) => {
-    setCatalogBetaUI(next);
-    try { localStorage.setItem("catalogBetaUI", next ? "1" : "0"); } catch {}
-  }, []);
   useEffect(() => {
     if (photoshopSelection.size > 0) setCatalogAdvancedOpen(true);
   }, [photoshopSelection]);
@@ -11108,46 +11132,47 @@ function ProductsModule({
     (value) => normalizeQueryText(mojibakeFix(String(value || "").trim())),
     []
   );
-  const matchCatalogCategoryFilter = useCallback((productCategory, selectedCategory) => {
-    if (selectedCategory === "all") return true;
-    const productNorm = normalizeCatalogCategoryValue(productCategory);
+  // Filtre "Catégorie Sage" : uniquement la famille Sage du produit. Un produit sans
+  // famille Sage (ex. produit PrestaShop seul, dont `category` retombe sur la
+  // catégorie Presta) est regroupé sous CATALOG_NO_SAGE_FAMILY.
+  const CATALOG_NO_SAGE_FAMILY = "Non classé SAGE";
+  const catalogSageFamilyOf = useCallback((product) => {
+    const raw = String(product?.categorySage || "").trim();
+    return raw || CATALOG_NO_SAGE_FAMILY;
+  }, []);
+  const matchSingleCatalogCategory = useCallback((productFamily, selectedCategory) => {
+    if (!selectedCategory || selectedCategory === "all") return true;
+    const productNorm = normalizeCatalogCategoryValue(productFamily);
     const selectedNorm = normalizeCatalogCategoryValue(selectedCategory);
-    if (!productNorm || !selectedNorm) return false;
-    if (productNorm === selectedNorm) return true;
-    if (productNorm.includes(selectedNorm) || selectedNorm.includes(productNorm)) return true;
-    const singular = (txt) => (txt.endsWith("s") ? txt.slice(0, -1) : txt);
-    const selectedSingular = singular(selectedNorm);
-    if (selectedSingular && productNorm.includes(selectedSingular)) return true;
-    const selectedTokens = selectedNorm.split(/\s+/).map(singular).filter(Boolean);
-    if (selectedTokens.length && selectedTokens.every((token) => productNorm.includes(token))) return true;
-    return false;
+    return !!productNorm && productNorm === selectedNorm;
   }, [normalizeCatalogCategoryValue]);
-  const catalogCategoryOptions = (() => {
+  // `cat` vaut "all", une catégorie (string) ou une sélection multiple (tableau, vide = toutes).
+  const matchCatalogCategoryFilter = useCallback((productFamily, selectedCategory) => {
+    if (Array.isArray(selectedCategory)) {
+      if (!selectedCategory.length) return true;
+      return selectedCategory.some((one) => matchSingleCatalogCategory(productFamily, one));
+    }
+    return matchSingleCatalogCategory(productFamily, selectedCategory);
+  }, [matchSingleCatalogCategory]);
+  // [libellé, nombre] par famille Sage, triés A→Z ; "Non classé SAGE" toujours en dernier.
+  const catalogCategoryCounts = useMemo(() => {
     const byNorm = new Map();
     (PRODUCTS || []).forEach((p) => {
-      const raw = String(p?.category || "").trim();
-      const norm = normalizeCatalogCategoryValue(raw);
-      if (!raw || !norm || byNorm.has(norm)) return;
-      byNorm.set(norm, raw);
-    });
-    CATS.forEach((label) => {
+      const label = catalogSageFamilyOf(p);
       const norm = normalizeCatalogCategoryValue(label);
-      if (!norm || byNorm.has(norm)) return;
-      byNorm.set(norm, label);
+      if (!norm) return;
+      const cur = byNorm.get(norm);
+      if (cur) cur[1] += 1; else byNorm.set(norm, [label, 1]);
     });
-    return [...byNorm.values()].sort((a, b) => (
-      String(mojibakeFix(a || "")).localeCompare(String(mojibakeFix(b || "")), "fr", { sensitivity: "base" })
-    ));
-  })();
-  const catalogCategoryCounts = useMemo(() => {
-    const counts = new Map();
-    (PRODUCTS || []).forEach((p) => {
-      const raw = String(p?.category || "").trim();
-      if (!raw) return;
-      counts.set(raw, (counts.get(raw) || 0) + 1);
-    });
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }, [PRODUCTS]);
+    const noFamilyNorm = normalizeCatalogCategoryValue(CATALOG_NO_SAGE_FAMILY);
+    return [...byNorm.entries()]
+      .sort(([na, [a]], [nb, [b]]) => (
+        (na === noFamilyNorm) - (nb === noFamilyNorm)
+        || String(mojibakeFix(a)).localeCompare(String(mojibakeFix(b)), "fr", { sensitivity: "base" })
+      ))
+      .map(([, entry]) => entry);
+  }, [PRODUCTS, catalogSageFamilyOf, normalizeCatalogCategoryValue]);
+  const catalogCategoryOptions = catalogCategoryCounts.map(([label]) => label);
   const catalogCategoryPrestaOptions = (() => {
     const values = new Set();
     (PRODUCTS || []).forEach((p) => {
@@ -11181,8 +11206,8 @@ function ProductsModule({
       const created = normalizeYmd(p.createdAt);
       const onlinePublished = getOnlinePublishedValue(p);
       return (
-        (filter==="all" || (filter==="sync"&&p.sage&&p.presta) || (filter==="unsync"&&(!p.sage||!p.presta)) || (filter==="rupture"&&p.stock===0) || (filter==="new"&&p.isNew) || (filter==="slow"&&p.daysInStock>150) || (filter==="promo_active" && hasActivePromotionForProduct(p)) || (filter==="promo_with_image" && hasActivePromotionForProduct(p) && hasCatalogImageForProduct(p)) || (filter==="price_mismatch" && hasPriceMismatch(p)) || (filter==="designation_mismatch" && hasDesignationMismatch(p)))
-        && matchCatalogCategoryFilter(p.category, cat)
+        (filter==="all" || (filter==="sync"&&p.sage&&p.presta) || (filter==="unsync"&&(!p.sage||!p.presta)) || (filter==="rupture"&&p.stock===0) || (filter==="in_stock"&&toNum(p.stock)>0) || (filter==="new"&&p.isNew) || (filter==="slow"&&p.daysInStock>150) || (filter==="promo_active" && hasActivePromotionForProduct(p)) || (filter==="promo_with_image" && hasActivePromotionForProduct(p) && hasCatalogImageForProduct(p)) || (filter==="price_mismatch" && hasPriceMismatch(p)) || (filter==="designation_mismatch" && hasDesignationMismatch(p)))
+        && matchCatalogCategoryFilter(catalogSageFamilyOf(p), cat)
         && (catPresta === "all" || String(p.categoryPresta || "").trim() === catPresta)
         && (catalogSupplierFilter === "all" || String(p.supplier || "").trim() === catalogSupplierFilter)
         && (
@@ -11299,7 +11324,7 @@ function ProductsModule({
       }
       return activeSortDirection === "desc" ? -cmp : cmp;
     });
-  }, [filter, cat, catPresta, catalogSupplierFilter, searchLc, colFilters, activeSortDirection, activeSortKey, getOnlinePublishedValue, hasActivePromotionForProduct, hasCatalogImageForProduct, matchCatalogCategoryFilter]);
+  }, [filter, cat, catPresta, catalogSupplierFilter, searchLc, colFilters, activeSortDirection, activeSortKey, getOnlinePublishedValue, hasActivePromotionForProduct, hasCatalogImageForProduct, matchCatalogCategoryFilter, catalogSageFamilyOf]);
   const groupedFiltered = useMemo(() => {
     const rows = Array.isArray(filtered) ? filtered : [];
     if (!rows.length) return [];
@@ -12966,6 +12991,7 @@ function ProductsModule({
     {id:"all",    label:"Tous",          count:PRODUCTS.length},
     {id:"sync",   label:"Synchronisés",  count:PRODUCTS.filter(p=>p.sage&&p.presta).length},
     {id:"unsync", label:"Non sync",      count:PRODUCTS.filter(p=>!p.sage||!p.presta).length},
+    {id:"in_stock",label:"En stock",     count:PRODUCTS.filter(p=>toNum(p.stock)>0).length},
     {id:"rupture",label:"Rupture",       count:PRODUCTS.filter(p=>p.stock===0).length},
     {id:"new",    label:"Nouveaux",      count:PRODUCTS.filter(p=>p.isNew).length},
     {id:"slow",   label:"Lente rotation",count:PRODUCTS.filter(p=>p.daysInStock>150).length},
@@ -13561,7 +13587,14 @@ function ProductsModule({
     onRefreshData,
     money, mojibakeFix, ProductThumb,
     API_BASE,
-    onBackToClassic: () => toggleCatalogBetaUI(false),
+    // Actions en masse reprises de l'ancienne interface classique.
+    updateSelectedRowsDesignationPresta, catalogManualDesignationState,
+    openCategoryBulkModal, categoryBulkState,
+    unlinkSelectedRowsDeclinations, catalogManualGroupState,
+    photoshopTemplatesState, selectedPhotoshopTemplateId, setSelectedPhotoshopTemplateId,
+    openPhotoshopTemplateManager, exportPhotoshopDataDriven, photoshopExportState,
+    onOpenScanner: () => setCatalogScannerOpen(true),
+    remotionCount: rSel.size, sendSelectedToRemotion,
   };
 
   return (
@@ -14778,1070 +14811,13 @@ function ProductsModule({
         </div>
       )}
 
-      <div style={{display:"flex",justifyContent:"flex-end",marginBottom:8}}>
-        <button
-          onClick={() => toggleCatalogBetaUI(!catalogBetaUI)}
-          style={{height:28,padding:"0 12px",borderRadius:999,border:`1px solid ${catalogBetaUI ? T.blue : T.border}`,background:catalogBetaUI ? T.blue+"12" : "#fff",color:catalogBetaUI ? T.blue : "#64748b",fontSize:11,fontWeight:800,cursor:"pointer"}}
-          title="Basculer entre l'interface classique et la nouvelle interface en test"
-        >
-          {catalogBetaUI ? "★ Nouvelle interface (bêta) — revenir au classique" : "Essayer la nouvelle interface (bêta)"}
-        </button>
-      </div>
-      {catalogBetaUI ? (
-        <CatalogueBetaView {...catalogueBetaProps} />
-      ) : (
-      <>
-      <div style={{display:"grid",gap:14,marginBottom:catalogMobile ? 12 : 18}}>
-        <GlassSection
-          title="Catalogue simplifié"
-          subtitle="Application des conseils UX du document: hiérarchie plus claire, filtres regroupés, actions avancées repliées et tableau allégé."
-          style={{borderRadius:catalogMobile ? 18 : 26}}
-        >
-          <div style={{display:"grid",gap:16}}>
-            <div style={{display:"flex",flexDirection:"column",gap:8}}>
-              <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-                <div style={{fontSize:26,fontWeight:900,letterSpacing:-1,color:"#0f172a",fontFamily:"'Montserrat','Open Sans',sans-serif",lineHeight:1}}>Catalogue Produits</div>
-                {(mismatchCount > 0 || designationMismatchCount > 0) && (
-                  <div style={{position:"relative"}}>
-                    <button
-                      onClick={() => setCatalogAlertsOpen(v => !v)}
-                      style={{height:28,padding:"0 10px",borderRadius:8,border:`1px solid ${T.orange}88`,background:catalogAlertsOpen ? `${T.orange}22` : `${T.orange}14`,color:T.orange,fontSize:11,fontWeight:800,cursor:"pointer",display:"flex",alignItems:"center",gap:5}}
-                      title="Alertes catalogue"
-                    >
-                      <span>⚠</span>
-                      <span>{(mismatchCount > 0 ? 1 : 0) + (designationMismatchCount > 0 ? 1 : 0)} alerte{(mismatchCount > 0 ? 1 : 0) + (designationMismatchCount > 0 ? 1 : 0) > 1 ? "s" : ""}</span>
-                    </button>
-                    {catalogAlertsOpen && (
-                      <div style={{position:"absolute",top:"calc(100% + 6px)",left:0,zIndex:50,background:"#fff",borderRadius:14,border:"1px solid rgba(203,213,225,.95)",boxShadow:"0 8px 32px rgba(15,23,42,.12)",minWidth:320,padding:10,display:"grid",gap:8}}>
-                        {mismatchCount > 0 && (
-                          <div style={{padding:"8px 10px",borderRadius:10,border:`1px solid ${T.orange}55`,background:`${T.orange}10`,display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}>
-                            <span style={{fontSize:11,fontWeight:700,color:T.ink}}>{mismatchCount} prix Sage ≠ Presta</span>
-                            <div style={{display:"flex",gap:6}}>
-                              <button onClick={() => { setFilter("price_mismatch"); setPriceListModalOpen(true); setCatalogAlertsOpen(false); }} style={{padding:"4px 8px",borderRadius:7,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontSize:10,cursor:"pointer",fontWeight:700}}>Voir</button>
-                              <button onClick={() => { setPriceListModalOpen(true); setCatalogAlertsOpen(false); }} style={{padding:"4px 8px",borderRadius:7,border:`1px solid ${T.green}55`,background:T.green+"1a",color:T.green,fontSize:10,cursor:"pointer",fontWeight:700}}>Corriger</button>
-                            </div>
-                          </div>
-                        )}
-                        {designationMismatchCount > 0 && (
-                          <div style={{padding:"8px 10px",borderRadius:10,border:"1px solid rgba(124,58,237,.35)",background:"rgba(124,58,237,.10)",display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}>
-                            <span style={{fontSize:11,fontWeight:700,color:T.ink}}>{designationMismatchCount} désig. ≠ Sage</span>
-                            <div style={{display:"flex",gap:6}}>
-                              <button onClick={() => { setFilter("designation_mismatch"); setCatalogAlertsOpen(false); }} style={{padding:"4px 8px",borderRadius:7,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontSize:10,cursor:"pointer",fontWeight:700}}>Filtrer</button>
-                              <button onClick={() => { syncCatalogDesignationsToPresta(); setCatalogAlertsOpen(false); }} style={{padding:"4px 8px",borderRadius:7,border:"1px solid rgba(124,58,237,.35)",background:"rgba(124,58,237,.14)",color:"#6d28d9",fontSize:10,cursor:"pointer",fontWeight:700}}>Corriger en série</button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {!catalogStatsOpen && (
-                <div style={{display:"flex",alignItems:"center",gap:5,flexWrap:"wrap"}}>
-                  {catalogSummaryTiles.map((tile) => {
-                    const abbrev = {
-                      "Parents visibles": "par",
-                      "Sync complète": "sync",
-                      "Promos en cours": "%",
-                      "Promos + image": "img+%",
-                      "Nouveaux": "nouv",
-                      "Ruptures": "rupt",
-                      "Prix non sync": "prix≠",
-                      "Désignation non sync": "désig≠",
-                      "Photos fournisseurs": "photos",
-                      "Sans description": "sans desc.",
-                    }[tile.label] || "";
-                    const handleClick = tile.onClick
-                      ? tile.onClick
-                      : (tile.filterId ? (() => { const next = String(filter||"")===String(tile.filterId)?"all":String(tile.filterId); setFilter(next); setPage(1); }) : undefined);
-                    return (
-                      <button
-                        key={`chip-${tile.label}`}
-                        onClick={handleClick}
-                        style={{height:26,padding:"0 9px",borderRadius:999,border:`1px solid ${tile.tone}44`,background:String(filter||"")===String(tile.filterId||"__")?`${tile.tone}22`:`${tile.tone}0f`,color:tile.tone,fontSize:11,fontWeight:800,cursor:handleClick?"pointer":"default",display:"flex",alignItems:"center",gap:4,whiteSpace:"nowrap"}}
-                        title={tile.label}
-                      >
-                        {tile.value}
-                        <span style={{fontSize:9,fontWeight:600,opacity:.7}}>{abbrev}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                )}
-                <button
-                  onClick={() => setCatalogStatsOpen(v => !v)}
-                  style={{marginLeft:"auto",height:26,padding:"0 10px",borderRadius:999,border:`1px solid ${catalogStatsOpen ? T.blue+"66" : T.border}`,background:catalogStatsOpen ? T.blue+"1a" : "#f8fafc",color:catalogStatsOpen ? T.blue : "#94a3b8",fontSize:10,fontWeight:800,cursor:"pointer",whiteSpace:"nowrap"}}
-                >
-                  {catalogStatsOpen ? "▲ Stats" : "▼ Stats"}
-                </button>
-              </div>
-              {catalogStatsOpen && (
-                <div style={{display:"grid",gridTemplateColumns:catalogPhone ? "repeat(2,minmax(0,1fr))" : "repeat(6,minmax(0,1fr))",gap:8}}>
-                  {catalogSummaryTiles.map((tile, idx) => (
-                    <StatTile
-                      key={tile.label}
-                      label={tile.label}
-                      value={tile.value}
-                      tone={tile.tone}
-                      subtitle={tile.subtitle || ""}
-                      emphasized={idx === 0}
-                      active={String(filter||"") === String(tile.filterId||"")}
-                      onClick={tile.onClick ? tile.onClick : (tile.filterId ? (() => { const next = String(filter||"")===String(tile.filterId)?"all":String(tile.filterId); setFilter(next); setPage(1); }) : null)}
-                      style={{padding:"12px 14px"}}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div style={{display:"grid",gridTemplateColumns:catalogMobile ? "1fr" : "minmax(0,1.6fr) minmax(460px,1fr)",gap:12}}>
-              <div style={{position:"relative"}}>
-                <span style={{position:"absolute",left:16,top:"50%",transform:"translateY(-50%)",color:"#94a3b8",fontSize:11,pointerEvents:"none",fontWeight:800}}>Recherche</span>
-                <input
-                  value={search}
-                  onChange={e=>changeCatalogSearch(e.target.value)}
-                  placeholder="Nom, référence, catégorie, fournisseur…"
-                  style={{width:"100%",height:48,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:16,padding:"0 116px 0 84px",color:"#0f172a",fontSize:13,outline:"none",boxSizing:"border-box",fontFamily:"inherit"}}
-                />
-                <UiActionButton
-                  type="button"
-                  onClick={() => setCatalogScannerOpen(true)}
-                  title="Scanner un code-barres"
-                  tone="secondary"
-                  size="sm"
-                  style={{position:"absolute",right:8,top:"50%",transform:"translateY(-50%)"}}
-                >
-                  Scanner
-                </UiActionButton>
-              </div>
-              <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
-                <select value={sort} onChange={e=>setSort(e.target.value)} style={{height:40,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:14,color:"#334155",fontSize:11,cursor:"pointer",outline:"none",fontFamily:"inherit",padding:"0 12px",minWidth:0}}>
-                  <option value="name_asc">Nom A-Z</option>
-                  <option value="name_desc">Nom Z-A</option>
-                  <option value="stock_desc">Stock d&eacute;croissant</option>
-                  <option value="stock_asc">Stock croissant</option>
-                  <option value="priceShop_desc">TTC d&eacute;croissant</option>
-                  <option value="priceShop_asc">TTC croissant</option>
-                  <option value="sales_desc">Ventes d&eacute;croissantes</option>
-                  <option value="days_desc">Rotation lente</option>
-                </select>
-                <div style={{position:"relative"}}>
-                  <UiActionButton
-                    onClick={() => setCatalogSyncMenuOpen(v => !v)}
-                    tone="primary"
-                    size="md"
-                    title="Actions de synchronisation"
-                    disabled={catalogStockSyncState.loading || catalogDesignationSyncState.loading || catalogTechnicalSyncState.loading}
-                  >
-                    {(catalogStockSyncState.loading || catalogDesignationSyncState.loading || catalogTechnicalSyncState.loading) ? "Sync..." : "Sync ▾"}
-                  </UiActionButton>
-                  {catalogSyncMenuOpen && (
-                    <div style={{position:"absolute",top:"calc(100% + 6px)",right:0,zIndex:50,background:"#fff",borderRadius:14,border:"1px solid rgba(203,213,225,.95)",boxShadow:"0 8px 32px rgba(15,23,42,.12)",minWidth:240,padding:8,display:"grid",gap:3}}>
-                      {[
-                        { label: catalogStockSyncState.loading ? "Sync stocks..." : `Sync stocks (${catalogStockSyncScope.refs.length})`, action: syncCatalogStocksToPresta, disabled: catalogStockSyncState.loading || catalogStockSyncScope.refs.length === 0, primary: true },
-                        { label: catalogDesignationSyncState.loading ? "Sync désig..." : `Sync désignations (${catalogDesignationSyncScope.rows.length})`, action: syncCatalogDesignationsToPresta, disabled: catalogDesignationSyncState.loading || catalogDesignationSyncScope.rows.length === 0, primary: false },
-                        { label: catalogTechnicalSyncState.loading ? "Sync tech..." : `Sync fiche technique (${catalogTechnicalSyncScope.rows.length})`, action: syncCatalogTechnicalFeaturesToPresta, disabled: catalogTechnicalSyncState.loading || catalogTechnicalSyncScope.rows.length === 0, primary: false },
-                        { label: `Panier export (${selectedPhotoshopRows.length})`, action: () => setCatalogBasketDrawerPinned(true), disabled: false, primary: false },
-                      ].map((item, i) => (
-                        <button
-                          key={`sync-menu-${i}`}
-                          onClick={() => { item.action(); setCatalogSyncMenuOpen(false); }}
-                          disabled={item.disabled}
-                          style={{padding:"7px 12px",borderRadius:10,border:`1px solid ${item.primary ? T.blue+"44" : T.border}`,background:item.primary ? T.blue+"0f" : "#fff",color:item.disabled ? "#94a3b8" : item.primary ? T.blue : T.ink,fontSize:11,fontWeight:700,cursor:item.disabled?"not-allowed":"pointer",textAlign:"left",opacity:item.disabled?.6:1}}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <UiActionButton onClick={() => setCatalogFiltersOpen(v => !v)} tone={catalogFiltersOpen ? "primary" : "secondary"} size="md" title="Ajoute une ligne de recherche par colonne dans le tableau">
-                  {catalogFiltersOpen ? "Masquer recherche colonnes" : "Recherche colonnes"}
-                </UiActionButton>
-                <UiActionButton onClick={() => setCatalogColumnsOpen(v => !v)} tone={catalogColumnsOpen ? "primary" : "secondary"} size="md">
-                  Colonnes
-                </UiActionButton>
-                <UiActionButton onClick={() => setCatalogAdvancedOpen(v => !v)} tone={catalogAdvancedOpen ? "primary" : "ghost"} size="md" title="Sélection multiple, déclinaisons, export Photoshop">
-                  {catalogAdvancedOpen ? "Masquer avancé" : "Avancé"}
-                </UiActionButton>
-              </div>
-            </div>
-
-            <div style={{fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>Filtres rapides</div>
-            <div style={{display:"grid",gridTemplateColumns:catalogMobile ? "1fr" : "minmax(200px,240px) minmax(200px,240px) minmax(200px,240px) minmax(200px,240px) 1fr",gap:10}}>
-              <label style={{display:"grid",gap:6,fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>
-                État
-                <select value={filter} onChange={e=>setFilter(e.target.value)} style={{height:42,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:14,color:"#334155",fontSize:12,outline:"none",padding:"0 12px",fontFamily:"inherit"}}>
-                  {STATUS.map(s => <option key={`catalog-status-${s.id}`} value={s.id}>{s.label} ({s.count})</option>)}
-                </select>
-              </label>
-              <label style={{display:"grid",gap:6,fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>
-                Catégorie Sage
-                <select value={cat} onChange={e=>setCat(e.target.value)} style={{height:42,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:14,color:"#334155",fontSize:12,outline:"none",padding:"0 12px",fontFamily:"inherit"}}>
-                  <option value="all">Toutes catégories</option>
-                  {catalogCategoryOptions.map(c => <option key={`catalog-cat-${c}`} value={c}>{mojibakeFix(c)}</option>)}
-                </select>
-              </label>
-              <label style={{display:"grid",gap:6,fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>
-                Catégorie Presta
-                <select value={catPresta} onChange={e=>setCatPresta(e.target.value)} style={{height:42,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:14,color:"#334155",fontSize:12,outline:"none",padding:"0 12px",fontFamily:"inherit"}}>
-                  <option value="all">Toutes catégories Presta</option>
-                  {catalogCategoryPrestaOptions.map(c => <option key={`catalog-cat-presta-${c}`} value={c}>{c}</option>)}
-                </select>
-              </label>
-              <label style={{display:"grid",gap:6,fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>
-                Fournisseur
-                <select value={catalogSupplierFilter} onChange={e=>setCatalogSupplierFilter(e.target.value)} style={{height:42,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:14,color:"#334155",fontSize:12,outline:"none",padding:"0 12px",fontFamily:"inherit"}}>
-                  <option value="all">Tous fournisseurs</option>
-                  {catalogSupplierOptions.map(s => <option key={`catalog-supplier-${s}`} value={s}>{mojibakeFix(s)}</option>)}
-                </select>
-              </label>
-              <div style={{display:"flex",gap:8,alignItems:"end",flexWrap:"wrap"}}>
-                <UiActionButton onClick={() => { setFilter("price_mismatch"); setPriceListModalOpen(true); }} tone="secondary" size="md" title="Filtre les prix non synchronisés et ouvre l'outil de correction">
-                  Corriger prix non sync
-                </UiActionButton>
-                <div style={{fontSize:11,color:"#64748b",paddingBottom:4}}>
-                  {fmtCatalogInt(groupedFiltered.length)} parent(s) visibles · valeur stock {money(visibleStockValue)} · sélection {selectedPhotoshopRows.length} (voir Avancé)
-                </div>
-              </div>
-            </div>
-            {catalogColumnsOpen && (
-              <div style={{padding:14,borderRadius:18,border:"1px solid rgba(226,232,240,.95)",background:"#fff",display:"grid",gap:10}}>
-                <div style={{fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>Colonnes visibles</div>
-                <div style={{display:"grid",gridTemplateColumns:catalogPhone ? "1fr 1fr" : "repeat(6,minmax(0,1fr))",gap:10}}>
-                  {catalogColumnOptions.map((col) => (
-                    <label key={`catalog-col-${col.key}`} style={{display:"flex",alignItems:"center",gap:8,fontSize:12,color:"#334155",fontWeight:700}}>
-                      <input
-                        type="checkbox"
-                        checked={!!catalogVisibleColumns[col.key]}
-                        onChange={(e) => setCatalogVisibleColumns(prev => ({ ...prev, [col.key]: !!e.target.checked }))}
-                      />
-                      {col.label}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {catalogAdvancedOpen && (
-              <div style={{padding:14,borderRadius:18,border:"1px solid rgba(226,232,240,.95)",background:"linear-gradient(180deg, rgba(248,250,252,.94), rgba(255,255,255,.98))",display:"grid",gap:12}}>
-                <div style={{fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>Outils avancés</div>
-                <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
-                  <select
-                    value={selectedPhotoshopTemplateId}
-                    onChange={e=>setSelectedPhotoshopTemplateId(e.target.value)}
-                    disabled={photoshopTemplatesState.loading || (photoshopTemplatesState.rows || []).length === 0}
-                    style={{height:38,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:12,color:"#334155",fontSize:11,cursor:"pointer",outline:"none",fontFamily:"inherit",padding:"0 10px",minWidth:catalogPhone ? "100%" : 240}}
-                  >
-                    {(photoshopTemplatesState.rows || []).length === 0 && (
-                      <option value="">{photoshopTemplatesState.loading ? "Chargement templates..." : "Aucun template Photoshop"}</option>
-                    )}
-                    {(photoshopTemplatesState.rows || []).map(t => (
-                      <option key={`ps-template-${t.id}`} value={String(t.id || "")}>{mojibakeFix(String(t.name || t.id || "Template"))}</option>
-                    ))}
-                  </select>
-                  <UiActionButton onClick={openPhotoshopTemplateManager} tone="secondary" size="md">Gérer templates</UiActionButton>
-                  <UiActionButton onClick={() => setPhotoshopSelection(new Set(groupedFiltered.map(p => toNum(p?.id || 0)).filter(Boolean)))} tone="secondary" size="md" title="Sélectionne tous les produits actuellement visibles avec les filtres courants">{`Tout sélectionner (${groupedFiltered.length})`}</UiActionButton>
-                  <UiActionButton onClick={() => setPhotoshopSelection(new Set())} disabled={selectedPhotoshopRows.length === 0} tone="ghost" size="md">Vider sélection</UiActionButton>
-                  <UiActionButton
-                    onClick={linkSelectedRowsAsDeclinations}
-                    disabled={selectedPhotoshopRows.length < 2}
-                    tone="primary"
-                    size="md"
-                    title="Créer un groupe manuel de déclinaisons avec la sélection"
-                  >
-                    {`Lier déclinaisons (${selectedPhotoshopRows.length})`}
-                  </UiActionButton>
-                  <UiActionButton
-                    onClick={unlinkSelectedRowsDeclinations}
-                    disabled={selectedPhotoshopRows.length === 0}
-                    tone="secondary"
-                    size="md"
-                    title="Retirer les liens manuels de déclinaisons sur la sélection"
-                  >
-                    Délier sélection
-                  </UiActionButton>
-                  <UiActionButton
-                    onClick={updateSelectedRowsDesignationPresta}
-                    disabled={catalogManualDesignationState.loading || selectedPhotoshopRows.length === 0}
-                    loading={catalogManualDesignationState.loading}
-                    tone="secondary"
-                    size="md"
-                    title="Modifier la désignation PrestaShop pour la sélection"
-                  >
-                    {catalogManualDesignationState.loading ? "Màj..." : `Désignation Presta (${selectedPhotoshopRows.length})`}
-                  </UiActionButton>
-                  <UiActionButton
-                    onClick={openCategoryBulkModal}
-                    disabled={categoryBulkState.loading || selectedPhotoshopRows.length === 0}
-                    tone="secondary"
-                    size="md"
-                    title="Changer la catégorie PrestaShop pour la sélection"
-                  >
-                    {`Catégorie (${selectedPhotoshopRows.length})`}
-                  </UiActionButton>
-                  <UiActionButton
-                    onClick={syncSelectedRowsToPresta}
-                    disabled={catalogBulkSyncState.loading || selectedPhotoshopRows.length === 0}
-                    loading={catalogBulkSyncState.loading}
-                    tone="success"
-                    size="md"
-                    title="Envoyer vers PrestaShop tous les articles non liés de la sélection"
-                  >
-                    {catalogBulkSyncState.loading ? "Sync..." : `Sync Presta sélection (${selectedPhotoshopRows.length})`}
-                  </UiActionButton>
-                  <UiActionButton
-                    onClick={exportPhotoshopDataDriven}
-                    disabled={photoshopExportState.loading || selectedPhotoshopRows.length === 0 || !selectedPhotoshopTemplateId}
-                    loading={photoshopExportState.loading}
-                    tone="success"
-                    size="md"
-                  >
-                    {photoshopExportState.loading ? "Export..." : `Exporter Photoshop (${selectedPhotoshopRows.length})`}
-                  </UiActionButton>
-                  {rSel.size > 0 && (
-                    <button
-                      onClick={sendSelectedToRemotion}
-                      style={{height:32,padding:"0 12px",borderRadius:8,border:"none",background:"#6366f1",color:"#fff",fontSize:11,fontWeight:700,cursor:"pointer",display:"flex",alignItems:"center",gap:6}}
-                    >
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill="white" stroke="none"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                      Remotion ({rSel.size})
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </GlassSection>
-        {(rowSyncState.error || rowSyncState.success) && (
-          <UiFeedback tone={rowSyncState.error ? "error" : "success"} style={{marginTop:10}}>
-            {rowSyncState.error || rowSyncState.success}
-          </UiFeedback>
-        )}
-        {(rowPublishState.error || rowPublishState.success) && (
-          <UiFeedback tone={rowPublishState.error ? "error" : "success"} style={{marginTop:8}}>
-            {rowPublishState.error || rowPublishState.success}
-          </UiFeedback>
-        )}
-        {(catalogStockSyncState.error || catalogStockSyncState.success) && (
-          <UiFeedback tone={catalogStockSyncState.error ? "error" : "success"} style={{marginTop:8}}>
-            {catalogStockSyncState.error || catalogStockSyncState.success}
-          </UiFeedback>
-        )}
-        {(catalogDesignationSyncState.error || catalogDesignationSyncState.success) && (
-          <UiFeedback tone={catalogDesignationSyncState.error ? "error" : "success"} style={{marginTop:8}}>
-            {catalogDesignationSyncState.error || catalogDesignationSyncState.success}
-          </UiFeedback>
-        )}
-        {(catalogTechnicalSyncState.error || catalogTechnicalSyncState.success) && (
-          <UiFeedback tone={catalogTechnicalSyncState.error ? "error" : "success"} style={{marginTop:8}}>
-            {catalogTechnicalSyncState.error || catalogTechnicalSyncState.success}
-          </UiFeedback>
-        )}
-        {(catalogManualGroupState.error || catalogManualGroupState.success) && (
-          <UiFeedback tone={catalogManualGroupState.error ? "error" : "success"} style={{marginTop:8}}>
-            {catalogManualGroupState.error || catalogManualGroupState.success}
-          </UiFeedback>
-        )}
-        {(catalogManualDesignationState.error || catalogManualDesignationState.success) && (
-          <UiFeedback tone={catalogManualDesignationState.error ? "error" : "success"} style={{marginTop:8}}>
-            {catalogManualDesignationState.error || catalogManualDesignationState.success}
-          </UiFeedback>
-        )}
-        {(catalogBulkSyncState.error || catalogBulkSyncState.success) && (
-          <UiFeedback tone={catalogBulkSyncState.error ? "error" : "success"} style={{marginTop:8}}>
-            {catalogBulkSyncState.error || catalogBulkSyncState.success}
-          </UiFeedback>
-        )}
-        {(catalogStockSyncScope.refs.length > 0 || catalogDesignationSyncScope.rows.length > 0 || catalogTechnicalSyncScope.rows.length > 0) && !catalogStockSyncState.error && !catalogStockSyncState.success && !catalogDesignationSyncState.error && !catalogDesignationSyncState.success && !catalogTechnicalSyncState.error && !catalogTechnicalSyncState.success && (
-          <UiFeedback tone="info" style={{marginTop:8}}>
-            {[
-              catalogStockSyncScope.refs.length > 0 ? `${catalogStockSyncScope.refs.length} réf. stockables sur ${catalogStockSyncScope.productCount} parents` : null,
-              catalogDesignationSyncScope.rows.length > 0 ? `${catalogDesignationSyncScope.rows.length} désig. à corriger` : null,
-              catalogTechnicalSyncScope.rows.length > 0 ? `${catalogTechnicalSyncScope.rows.length} fiches tech. prêtes` : null,
-            ].filter(Boolean).join(" · ")}
-          </UiFeedback>
-        )}
-        {(photoshopTemplatesState.error || photoshopExportState.error || photoshopExportState.success) && (
-          <UiFeedback tone={photoshopTemplatesState.error || photoshopExportState.error ? "error" : "success"} style={{marginTop:8}}>
-            {photoshopTemplatesState.error || photoshopExportState.error || photoshopExportState.success}
-            {!!photoshopExportState.runDir && (
-              <span style={{display:"inline-block",marginLeft:8,color:T.ivoryMuted}}>Run: {photoshopExportState.runDir}</span>
-            )}
-            {!!photoshopExportState.csvPath && (
-              <span style={{display:"inline-block",marginLeft:8,color:T.ivoryMuted}}>CSV: {photoshopExportState.csvPath}</span>
-            )}
-            {!!photoshopExportState.jsxPath && (
-              <span style={{display:"inline-block",marginLeft:8,color:T.ivoryMuted}}>JSX: {photoshopExportState.jsxPath}</span>
-            )}
-          </UiFeedback>
-        )}
-      </div>
+      <CatalogueBetaView {...catalogueBetaProps} />
       <BarcodeScannerModal
         open={catalogScannerOpen}
         title="Scanner code-barres (catalogue)"
         onClose={() => setCatalogScannerOpen(false)}
         onDetected={onCatalogBarcodeDetected}
       />
-
-      {/* Table */}
-      <div style={{background:"#fff",borderRadius:22,overflow:"hidden",border:"1px solid rgba(226,232,240,.95)",boxShadow:"0 18px 40px rgba(15,23,42,.06)"}}>
-        <div style={{maxHeight:CATALOG_LIST_MAX_HEIGHT,overflowY:"auto"}}>
-        {catalogMobile ? (
-          <div style={{padding:10,display:"grid",gap:10}}>
-            {visibleRows.map((p, idx) => {
-              const ss = stockStatus(p);
-              const pt = promoType(p);
-              const m = resolveProductMarginPct(p);
-              const marginText = formatMarginPct(m, 1);
-              const marginColor = m < 0 ? T.red : T.green;
-              const isSelectedForPhotoshop = photoshopSelection.has(toNum(p?.id || 0));
-              const isInRemotion = isInRemotionSel(p);
-              const syncFlags = p?.syncFlags || null;
-              const children = Array.isArray(p?.children) ? p.children : [];
-              const hasGroupDetails = children.length > 1;
-              const groupKey = String(p?.groupKey || p?.primaryProductId || p?.id || "").trim();
-              const groupExpanded = !!(groupKey && expandedCatalogGroups.has(groupKey));
-              const groupUnsynced = children.filter((child) => !child?.presta);
-              const groupPrestaIds = new Set(children.filter((child) => !!child?.presta).map((child) => toNum(child?.id || 0)).filter(Boolean));
-              const groupNeedsMerge = hasGroupDetails && groupPrestaIds.size > 1 && !children.some((child) => !!child?.product?.hasVariants);
-              const sageLabel = syncFlags
-                ? (syncFlags.sageState === "ok" ? "Sage OK" : (syncFlags.sageState === "partial" ? "Sage partiel" : "Sage KO"))
-                : (p.sage ? "Sage OK" : "Sage KO");
-              const sageTone = syncFlags
-                ? (syncFlags.sageState === "ok" ? "success" : (syncFlags.sageState === "partial" ? "warning" : "danger"))
-                : (p.sage ? "success" : "danger");
-              const prestaLabel = syncFlags
-                ? (syncFlags.prestaState === "ok" ? "Presta OK" : (syncFlags.prestaState === "partial" ? "Presta partiel" : "Presta KO"))
-                : (p.presta ? "Presta OK" : "Presta KO");
-              const prestaTone = syncFlags
-                ? (syncFlags.prestaState === "ok" ? "success" : "warning")
-                : (p.presta ? "success" : "warning");
-              const modalProduct = resolvePrimaryProductFromRow(p);
-              return (
-                <div
-                  key={`mobile-row-${p.id}-${idx}`}
-                  draggable={true}
-                  onDragStart={e=>{
-                    const inSel = isInRemotionSel(p);
-                    const sel = remotionSelection instanceof Set ? remotionSelection : new Set();
-                    const items = inSel && sel.size > 1
-                      ? (PRODUCTS||[]).filter(x=>sel.has(toNum(x?.id||0))).map(buildRemotionProduct)
-                      : [buildRemotionProduct(p)];
-                    e.dataTransfer.setData("remotion/product", JSON.stringify(items.length===1?items[0]:items));
-                    e.dataTransfer.effectAllowed="copy";
-                  }}
-                  onClick={() => setModal(modalProduct || p)}
-                  onContextMenu={e => onProductContextMenu?.(modalProduct || p, e)}
-                  style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:14,padding:10,display:"grid",gap:8,cursor:"pointer",boxShadow:"0 8px 20px rgba(15,23,42,.06)"}}
-                >
-                  <div style={{display:"flex",alignItems:"center",gap:10}}>
-                    <input
-                      type="checkbox"
-                      checked={isSelectedForPhotoshop}
-                      onChange={e=>togglePhotoshopRowSelection(p, !!e.target.checked)}
-                      onClick={e=>e.stopPropagation()}
-                      style={{cursor:"pointer"}}
-                      title="Sélection multi-actions (liaison déclinaisons, désignation Presta, export Photoshop)"
-                    />
-                    {/* Remotion checkbox */}
-                    <div onClick={e=>{e.stopPropagation();toggleRemotionSel(p);}} title="Sélectionner pour Remotion" style={{width:22,height:22,borderRadius:6,border:`1.5px solid ${isInRemotion?"#6366f1":"#cbd5e1"}`,background:isInRemotion?"#6366f1":"#fff",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",flexShrink:0,transition:"all .12s"}}>
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill={isInRemotion?"white":"none"} stroke={isInRemotion?"white":"#6366f1"} strokeWidth="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    </div>
-                    <ProductThumb product={p} size={34}/>
-                    <div style={{minWidth:0,flex:1}}>
-                      <div style={{color:T.ink,fontWeight:700,fontSize:12,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{mojibakeFix(p.name)}</div>
-                      <div style={{display:"flex",gap:6,marginTop:2,flexWrap:"wrap",fontSize:10,color:T.ivoryMuted}}>
-                        <span style={{fontFamily:"'DM Mono',monospace",color:T.bronze}}>{p.displayRef ? mojibakeFix(p.displayRef) : "—"}</span>
-                        <span>{CAT_ICONS[mojibakeFix(p.category)] || "•"} {mojibakeFix(p.category)}</span>
-                      </div>
-                      <div style={{display:"flex",gap:4,marginTop:5,flexWrap:"wrap"}}>
-                        {p.isNew&&<UiStatusBadge label="Nouveau" tone="info" style={{fontSize:8}} />}
-                        {pt?.type==="slow"&&<UiStatusBadge label="Rotation lente" tone="warning" style={{fontSize:8}} />}
-                        <UiStatusBadge label={sageLabel} tone={sageTone} style={{fontSize:8}} />
-                        <UiStatusBadge label={prestaLabel} tone={prestaTone} style={{fontSize:8}} />
-                        {hasGroupDetails && <UiStatusBadge label={`${children.length} déclinaisons`} tone="secondary" style={{fontSize:8}} />}
-                      </div>
-                    </div>
-                  </div>
-                  {hasGroupDetails && groupExpanded && (
-                    <div style={{display:"grid",gap:5,padding:"8px 9px",borderRadius:10,border:`1px solid ${T.border}`,background:"#f8fafc"}}>
-                      {children.map((child) => (
-                        <div key={`mobile-child-${groupKey}-${child?.id}-${child?.ref}`} style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:10,color:T.inkDim}}>
-                          <span style={{fontFamily:"'DM Mono',monospace"}}>{mojibakeFix(child?.ref || "—")}</span>
-                          <span style={{display:"flex",gap:4}}>
-                            <UiStatusBadge label={child?.sage ? "Sage OK" : "Sage KO"} tone={child?.sage ? "success" : "danger"} style={{fontSize:8}} />
-                            <UiStatusBadge label={child?.presta ? "Presta OK" : "Presta KO"} tone={child?.presta ? "success" : "warning"} style={{fontSize:8}} />
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:6}}>
-                    <div style={{background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px"}}>
-                      <div style={{fontSize:9,color:T.ivoryMuted}}>Stock</div>
-                      <div style={{fontFamily:"'DM Mono',monospace",fontSize:14,color:ss.c,fontWeight:700}}>{p.stock} <span style={{fontSize:10,color:T.ivoryMuted}}>min {p.stockMin}</span></div>
-                    </div>
-                    <div style={{background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px"}}>
-                      <div style={{fontSize:9,color:T.ivoryMuted}}>Ventes</div>
-                      <div style={{fontFamily:"'DM Mono',monospace",fontSize:14,color:T.gold,fontWeight:700}}>{p.sales}</div>
-                    </div>
-                    <div style={{background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px"}}>
-                      <div style={{fontSize:9,color:T.ivoryMuted}}>HT / TTC</div>
-                      <div style={{fontFamily:"'DM Mono',monospace",fontSize:11,color:T.ink}}>{money(p.price)}</div>
-                      <div style={{fontFamily:"'DM Mono',monospace",fontSize:11,color:T.bronze}}>{money(p.priceShop)}</div>
-                    </div>
-                    <div style={{background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px"}}>
-                      <div style={{fontSize:9,color:T.ivoryMuted}}>Marge / Rotation</div>
-                      <div style={{fontFamily:"'DM Mono',monospace",fontSize:11,color:marginColor}}>{marginText}</div>
-                      <div style={{fontFamily:"'DM Mono',monospace",fontSize:11,color:T.ivoryMuted}}>{p.daysInStock}j</div>
-                    </div>
-                  </div>
-                  <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
-                    {hasGroupDetails && (
-                      <UiActionButton
-                        onClick={e=>{e.stopPropagation(); toggleCatalogGroup(p);}}
-                        tone="ghost"
-                        size="sm"
-                      >
-                        {groupExpanded ? "Masquer déclinaisons" : "Voir déclinaisons"}
-                      </UiActionButton>
-                    )}
-                    {(hasGroupDetails ? (groupUnsynced.length > 0 || groupNeedsMerge) : !p.presta) && (
-                      <UiActionButton
-                        onClick={e=>{e.stopPropagation(); hasGroupDetails ? syncGroupToPresta(p) : syncRowToPresta(p);}}
-                        disabled={rowSyncState.loadingId === toNum(p.id)}
-                        loading={rowSyncState.loadingId === toNum(p.id)}
-                        tone="secondary"
-                        size="sm"
-                      >
-                        {rowSyncState.loadingId === toNum(p.id) ? "Sync..." : (hasGroupDetails && groupNeedsMerge && groupUnsynced.length === 0 ? "Fusionner déclinaisons" : "Sync Presta")}
-                      </UiActionButton>
-                    )}
-                    {hasGroupDetails && (
-                      <UiActionButton
-                        onClick={e=>{e.stopPropagation(); openColorSyncPreview(p);}}
-                        tone="ghost"
-                        size="sm"
-                        title="Pilote: fusionner ces tailles en 1 fiche PrestaShop avec les couleurs Sage (Gamme) en second axe"
-                      >
-                        Sync Taille × Couleur (pilote)
-                      </UiActionButton>
-                    )}
-                    <UiActionButton
-                      onClick={e=>{e.stopPropagation();setModal(modalProduct || p);}}
-                      tone="primary"
-                      size="sm"
-                    >
-                      Fiche produit
-                    </UiActionButton>
-                    <UiActionButton
-                      onClick={e=>{e.stopPropagation(); if (p.productUrl) window.open(p.productUrl, "_blank", "noopener,noreferrer");}}
-                      tone="ghost"
-                      size="sm"
-                      >
-                      Ouvrir
-                    </UiActionButton>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-        <div style={{overflowX:"auto"}}>
-          <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
-            <thead>
-              <tr style={{background:"#f8fafc"}}>
-                {[
-                  { label: "Sel", visible: true },
-                  { label: "Produit", sortKey: "name", visible: true },
-                  { label: "Réf.", sortKey: "ref", visible: catalogVisibleColumns.ref },
-                  { label: "Catégorie", sortKey: "category", visible: catalogVisibleColumns.category },
-                  { label: "Catégorie Presta", sortKey: "categoryPresta", visible: catalogVisibleColumns.categoryPresta },
-                  { label: "Fournisseur", sortKey: "supplier", visible: catalogVisibleColumns.supplier },
-                  { label: "Ajout Sage", sortKey: "createdAt", visible: catalogVisibleColumns.createdAt },
-                  { label: "Stock", sortKey: "stock", visible: catalogVisibleColumns.stock },
-                  { label: "HT", sortKey: "price", visible: catalogVisibleColumns.price },
-                  { label: "TTC", sortKey: "priceShop", visible: catalogVisibleColumns.priceShop },
-                  { label: "Marge", sortKey: "margin", visible: catalogVisibleColumns.margin },
-                  { label: "Ventes", sortKey: "sales", visible: catalogVisibleColumns.sales },
-                  { label: "Rotation", sortKey: "days", visible: catalogVisibleColumns.rotation },
-                  { label: "Publié", sortKey: "published", visible: catalogVisibleColumns.published },
-                  { label: "Sync", sortKey: "sync", visible: catalogVisibleColumns.sync },
-                  { label: "", visible: true },
-                ].filter(({ visible }) => visible !== false).map(({ label, sortKey })=>(
-                  <th
-                    key={`${label}-${sortKey || "plain"}`}
-                    onClick={sortKey ? () => toggleSortBy(sortKey) : undefined}
-                    style={{
-                      padding:"14px 16px",
-                      textAlign:"left",
-                      color:sortKey && activeSortKey === sortKey ? "#0f172a" : "#94a3b8",
-                      fontWeight:700,
-                      fontSize:9,
-                      textTransform:"uppercase",
-                      letterSpacing:1.2,
-                      borderBottom:"1px solid rgba(226,232,240,.95)",
-                      whiteSpace:"nowrap",
-                      fontFamily:"inherit",
-                      background:sortKey && activeSortKey === sortKey ? "#eef2ff" : "#f8fafc",
-                      cursor:sortKey ? "pointer" : "default",
-                      userSelect:"none",
-                      position:"sticky",
-                      top:0,
-                      zIndex:2,
-                    }}
-                    title={sortKey ? `Trier par ${label.toLowerCase()}` : undefined}
-                  >
-                    {sortKey ? (
-                      <span style={{display:"inline-flex",alignItems:"center",gap:4,fontSize:9,fontWeight:700,textTransform:"uppercase",letterSpacing:1.2}}>
-                        <span>{label}</span>
-                        <span style={{opacity:activeSortKey === sortKey ? 1 : 0.55}}>{getSortIndicator(sortKey)}</span>
-                      </span>
-                    ) : label}
-                  </th>
-                ))}
-              </tr>
-              {catalogFiltersOpen && (
-              <tr style={{background:"#ffffff"}}>
-                <th style={{padding:"8px 8px",borderBottom:`1px solid ${T.border}`,background:T.bg,width:44}}>
-                  <input
-                    type="checkbox"
-                    checked={allVisibleSelected}
-                    onChange={e=>toggleSelectAllVisible(!!e.target.checked)}
-                    style={{cursor:"pointer"}}
-                    title="Sélectionner toute la page visible"
-                  />
-                </th>
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}}>
-                  <input
-                    value={draftColFilters.name}
-                    onChange={e=>setDraftColFilters(prev => ({ ...prev, name: e.target.value }))}
-                    onKeyDown={onFilterKeyDown}
-                    placeholder="Nom"
-                    style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                  />
-                </th>
-                {catalogVisibleColumns.ref && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}}>
-                  <input
-                    value={draftColFilters.ref}
-                    onChange={e=>setDraftColFilters(prev => ({ ...prev, ref: e.target.value }))}
-                    onKeyDown={onFilterKeyDown}
-                    placeholder="Chercher réf."
-                    style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                  />
-                </th>
-                )}
-                {catalogVisibleColumns.category && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}}>
-                  <input
-                    value={draftColFilters.category}
-                    onChange={e=>setDraftColFilters(prev => ({ ...prev, category: e.target.value }))}
-                    onKeyDown={onFilterKeyDown}
-                    placeholder="Chercher catégorie"
-                    style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                  />
-                </th>
-                )}
-                {catalogVisibleColumns.categoryPresta && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}}>
-                  <input
-                    value={draftColFilters.categoryPresta}
-                    onChange={e=>setDraftColFilters(prev => ({ ...prev, categoryPresta: e.target.value }))}
-                    onKeyDown={onFilterKeyDown}
-                    placeholder="Chercher catégorie Presta"
-                    style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                  />
-                </th>
-                )}
-                {catalogVisibleColumns.supplier && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}}>
-                  <input
-                    value={draftColFilters.supplier}
-                    onChange={e=>setDraftColFilters(prev => ({ ...prev, supplier: e.target.value }))}
-                    onKeyDown={onFilterKeyDown}
-                    placeholder="Fournisseur"
-                    style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                  />
-                </th>
-                )}
-                {catalogVisibleColumns.createdAt && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}}>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
-                    <input
-                      type="date"
-                      value={draftColFilters.dateFrom}
-                      onChange={e=>setDraftColFilters(prev => ({ ...prev, dateFrom: e.target.value }))}
-                      onKeyDown={onFilterKeyDown}
-                      style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"5px 6px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                    />
-                    <input
-                      type="date"
-                      value={draftColFilters.dateTo}
-                      onChange={e=>setDraftColFilters(prev => ({ ...prev, dateTo: e.target.value }))}
-                      onKeyDown={onFilterKeyDown}
-                      style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"5px 6px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                    />
-                  </div>
-                </th>
-                )}
-                {catalogVisibleColumns.stock && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}}>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
-                    <input
-                      value={draftColFilters.stockMin}
-                      onChange={e=>setDraftColFilters(prev => ({ ...prev, stockMin: e.target.value }))}
-                      onKeyDown={onFilterKeyDown}
-                      placeholder="Min."
-                      style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                    />
-                    <input
-                      value={draftColFilters.stockMax}
-                      onChange={e=>setDraftColFilters(prev => ({ ...prev, stockMax: e.target.value }))}
-                      onKeyDown={onFilterKeyDown}
-                      placeholder="Max"
-                      style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                    />
-                  </div>
-                </th>
-                )}
-                {catalogVisibleColumns.price && <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}} />}
-                {catalogVisibleColumns.priceShop && <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}} />}
-                {catalogVisibleColumns.margin && <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}} />}
-                {catalogVisibleColumns.sales && <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}} />}
-                {catalogVisibleColumns.rotation && <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`,background:T.bg}} />}
-                {catalogVisibleColumns.published && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`}}>
-                  <select
-                    value={draftColFilters.published}
-                    onChange={e=>setDraftColFilters(prev => ({ ...prev, published: e.target.value }))}
-                    style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                  >
-                    <option value="all">Tous</option>
-                    <option value="published">Publiés</option>
-                    <option value="unpublished">Non publiés</option>
-                    <option value="unknown">Inconnus</option>
-                  </select>
-                </th>
-                )}
-                {catalogVisibleColumns.sync && (
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`}}>
-                  <select
-                    value={draftColFilters.state}
-                    onChange={e=>setDraftColFilters(prev => ({ ...prev, state: e.target.value }))}
-                    style={{width:"100%",background:T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:"6px 8px",color:T.ink,fontSize:10,outline:"none",fontFamily:"inherit"}}
-                  >
-                    <option value="all">Tous</option>
-                    <option value="sync">Sync</option>
-                    <option value="unsync">Non sync</option>
-                    <option value="rupture">Rupture</option>
-                    <option value="low">Stock bas</option>
-                    <option value="ok">Stock OK</option>
-                    <option value="promo_active">Promo en cours</option>
-                    <option value="promo_with_image">Promo + image</option>
-                    <option value="price_mismatch">Prix non sync</option>
-                    <option value="designation_mismatch">Désignation non sync</option>
-                  </select>
-                </th>
-                )}
-                <th style={{padding:"8px 10px",borderBottom:`1px solid ${T.border}`}}>
-                  <div style={{display:"flex",gap:6,justifyContent:"flex-end"}}>
-                    <button onClick={applyColumnFilters} style={{padding:"6px 10px",borderRadius:8,border:"none",background:T.bronze,color:"#fff",fontSize:10,cursor:"pointer",fontWeight:700}}>Rechercher</button>
-                    <button onClick={resetColumnFilters} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,fontSize:10,cursor:"pointer"}}>Réinitialiser</button>
-                  </div>
-                </th>
-              </tr>
-              )}
-            </thead>
-            <tbody>
-              {visibleRows.map((p,idx)=>{
-                const ss=stockStatus(p); const pt=promoType(p);
-                const promoMeta = getActivePromotionMeta(p);
-                const promoBadge = getCatalogPromoBadge(promoMeta);
-                const m = resolveProductMarginPct(p);
-                const marginText = formatMarginPct(m, 1);
-                const marginColor = m < 0 ? T.red : T.green;
-                const isSelectedForPhotoshop = photoshopSelection.has(toNum(p?.id || 0));
-                const isInRemotion = isInRemotionSel(p);
-                const onlinePublished = getOnlinePublishedValue(p);
-                const publishLoading = rowPublishState.loadingId === toNum(p?.id || 0);
-                const publishIsUnknown = onlinePublished === null || onlinePublished === undefined;
-                const syncFlags = p?.syncFlags || null;
-                const children = Array.isArray(p?.children) ? p.children : [];
-                const hasGroupDetails = children.length > 1;
-                const groupKey = String(p?.groupKey || p?.primaryProductId || p?.id || "").trim();
-                const groupExpanded = !!(groupKey && expandedCatalogGroups.has(groupKey));
-                const groupUnsynced = children.filter((child) => !child?.presta);
-              const groupPrestaIds = new Set(children.filter((child) => !!child?.presta).map((child) => toNum(child?.id || 0)).filter(Boolean));
-              const groupNeedsMerge = hasGroupDetails && groupPrestaIds.size > 1 && !children.some((child) => !!child?.product?.hasVariants);
-                const modalProduct = resolvePrimaryProductFromRow(p);
-                const sageLabel = syncFlags
-                  ? (syncFlags.sageState === "ok" ? "Sage OK" : (syncFlags.sageState === "partial" ? "Sage partiel" : "Sage KO"))
-                  : (p.sage ? "Sage OK" : "Sage KO");
-                const sageTone = syncFlags
-                  ? (syncFlags.sageState === "ok" ? "success" : (syncFlags.sageState === "partial" ? "warning" : "danger"))
-                  : (p.sage ? "success" : "danger");
-                const prestaLabel = syncFlags
-                  ? (syncFlags.prestaState === "ok" ? "Presta OK" : (syncFlags.prestaState === "partial" ? "Presta partiel" : "Presta KO"))
-                  : (p.presta ? "Presta OK" : "Presta KO");
-                const prestaTone = syncFlags
-                  ? (syncFlags.prestaState === "ok" ? "success" : "warning")
-                  : (p.presta ? "success" : "warning");
-                return (
-                  <React.Fragment key={`${p.id}-${groupKey || idx}`}>
-                  <tr
-                    key={p.id}
-                    draggable={true}
-                    onDragStart={e=>{
-                      const inSel = isInRemotionSel(p);
-                      const sel = remotionSelection instanceof Set ? remotionSelection : new Set();
-                      const items = inSel && sel.size > 1
-                        ? (PRODUCTS||[]).filter(x=>sel.has(toNum(x?.id||0))).map(buildRemotionProduct)
-                        : [buildRemotionProduct(p)];
-                      e.dataTransfer.setData("remotion/product", JSON.stringify(items.length===1?items[0]:items));
-                      e.dataTransfer.effectAllowed="copy";
-                    }}
-                    onClick={()=>setModal(modalProduct || p)}
-                    onContextMenu={e=>onProductContextMenu?.(modalProduct || p, e)}
-                    style={{borderBottom:"1px solid rgba(226,232,240,.88)",cursor:"pointer",transition:"background .12s"}}
-                    onMouseEnter={e=>e.currentTarget.style.background="#f8fafc"}
-                    onMouseLeave={e=>e.currentTarget.style.background="transparent"}>
-                    <td style={{padding:"16px 10px"}}>
-                      <input
-                        type="checkbox"
-                        checked={isSelectedForPhotoshop}
-                        onChange={e=>togglePhotoshopRowSelection(p, !!e.target.checked)}
-                        onClick={e=>e.stopPropagation()}
-                        style={{cursor:"pointer"}}
-                        title="Sélection multi-actions (liaison déclinaisons, désignation Presta, export Photoshop)"
-                      />
-                      {/* Remotion ▶ */}
-                      <div onClick={e=>{e.stopPropagation();toggleRemotionSel(p);}} title={isInRemotion?"Retirer de la sélection Remotion":"Ajouter à la sélection Remotion"} style={{width:22,height:22,borderRadius:6,border:`1.5px solid ${isInRemotion?"#6366f1":"#cbd5e1"}`,background:isInRemotion?"#6366f1":"#fff",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",flexShrink:0,transition:"all .12s",marginTop:4}}>
-                        <svg width="10" height="10" viewBox="0 0 24 24" fill={isInRemotion?"white":"none"} stroke={isInRemotion?"white":"#6366f1"} strokeWidth="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                      </div>
-                    </td>
-                    <td style={{padding:"16px 16px"}}>
-                      <div style={{display:"flex",alignItems:"center",gap:12}}>
-                        <ProductThumb product={p} size={40}/>
-                        <div>
-                          <div style={{color:T.ink,fontWeight:600,fontSize:12,marginBottom:2}}>{mojibakeFix(p.name)}</div>
-                          <div style={{display:"flex",gap:4,flexWrap:"wrap"}}>
-                            {p.isNew&&<UiStatusBadge label="Nouveau" tone="info" style={{fontSize:8}} />}
-                            {pt?.type==="slow"&&<UiStatusBadge label="Rotation lente" tone="warning" style={{fontSize:8}} />}
-                            {promoBadge?.type === "active" && (
-                              <UiStatusBadge
-                                label={`${promoBadge.label}${promoBadge.remise > 0 ? ` -${promoBadge.remise}%` : ""}`}
-                                tone="danger"
-                                style={{fontSize:8}}
-                              />
-                            )}
-                            {hasGroupDetails && <UiStatusBadge label={`${children.length} déclinaisons`} tone="secondary" style={{fontSize:8}} />}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-                    {catalogVisibleColumns.ref && (
-                    <td style={{padding:"13px 14px",fontFamily:"'DM Mono',monospace",fontSize:10,color:T.bronze}}>
-                      <div style={{display:"flex",alignItems:"center",gap:6}}>
-                        {hasGroupDetails && (
-                          <button
-                            onClick={e=>{e.stopPropagation();toggleCatalogGroup(p);}}
-                            style={{width:18,height:18,borderRadius:999,border:`1px solid ${T.border}`,background:"#fff",color:T.inkDim,fontSize:10,cursor:"pointer",lineHeight:1}}
-                            title={groupExpanded ? "Masquer les déclinaisons" : "Afficher les déclinaisons"}
-                          >
-                            {groupExpanded ? "−" : "+"}
-                          </button>
-                        )}
-                        <span>{p.displayRef ? mojibakeFix(p.displayRef) : "—"}</span>
-                      </div>
-                    </td>
-                    )}
-                    {catalogVisibleColumns.category && (
-                    <td style={{padding:"13px 14px"}}>
-                      <span style={{background:T.panelRaised,borderRadius:6,padding:"3px 8px",fontSize:10,color:T.ivoryMuted}}>{CAT_ICONS[mojibakeFix(p.category)] || "•"} {mojibakeFix(p.category)}</span>
-                    </td>
-                    )}
-                    {catalogVisibleColumns.categoryPresta && (
-                    <td style={{padding:"13px 14px"}}>
-                      {p.categoryPresta ? (
-                        <span style={{background:T.blue+"12",borderRadius:6,padding:"3px 8px",fontSize:10,color:T.blue}}>{mojibakeFix(p.categoryPresta)}</span>
-                      ) : p.presta ? (
-                        <span style={{background:T.panelRaised,borderRadius:6,padding:"3px 8px",fontSize:10,color:T.ivoryMuted}} title="Aucune catégorie PrestaShop renseignée">Non classé</span>
-                      ) : (
-                        <span style={{fontSize:10,color:T.ivoryMuted}}>—</span>
-                      )}
-                    </td>
-                    )}
-                    {catalogVisibleColumns.supplier && (
-                    <td style={{padding:"13px 14px"}}>
-                      <div style={{fontSize:11,color:T.inkDim}}>{mojibakeFix(p.supplier || "—")}</div>
-                      {p.supplierRef && (
-                        <div style={{fontSize:9,color:T.ivoryMuted,fontFamily:"'DM Mono',monospace"}}>{mojibakeFix(p.supplierRef)}</div>
-                      )}
-                    </td>
-                    )}
-                    {catalogVisibleColumns.createdAt && (
-                    <td style={{padding:"13px 14px",fontSize:11,color:T.ivoryMuted,whiteSpace:"nowrap"}}>
-                      {p.createdAt ? formatDateFr(p.createdAt) : "—"}
-                    </td>
-                    )}
-                    {catalogVisibleColumns.stock && (
-                    <td style={{padding:"13px 14px"}}>
-                      <span style={{fontFamily:"'DM Mono',monospace",color:ss.c,fontWeight:500,fontSize:15}}>{p.stock}</span>
-                      <span style={{fontSize:9,color:T.ivoryMuted,display:"block"}}>min {p.stockMin}</span>
-                    </td>
-                    )}
-                    {catalogVisibleColumns.price && (
-                    <td style={{padding:"13px 14px",fontFamily:"'DM Mono',monospace",fontSize:11,color:T.inkDim,whiteSpace:"nowrap"}}>{money(p.price)}</td>
-                    )}
-                    {catalogVisibleColumns.priceShop && (
-                    <td style={{padding:"13px 14px",fontFamily:"'DM Mono',monospace",fontSize:11,color:T.bronze,fontWeight:500,whiteSpace:"nowrap"}}>{money(p.priceShop)}</td>
-                    )}
-                    {catalogVisibleColumns.margin && (
-                    <td style={{padding:"13px 14px",fontFamily:"'DM Mono',monospace",fontSize:11,color:marginColor}}>{marginText}</td>
-                    )}
-                    {catalogVisibleColumns.sales && (
-                    <td style={{padding:"13px 14px",fontFamily:"'DM Mono',monospace",fontSize:13,color:T.gold,fontWeight:500}}>
-                      {p.sales}
-                      <div style={{fontSize:9,marginTop:3,color:T.ivoryMuted}}>S:{p.salesSage || 0} P:{p.salesPresta || 0}</div>
-                    </td>
-                    )}
-                    {catalogVisibleColumns.rotation && (
-                    <td style={{padding:"13px 14px"}}>
-                      <div style={{display:"flex",alignItems:"center",gap:5}}>
-                        <div style={{width:38,height:3,background:T.panelRaised,borderRadius:2,overflow:"hidden"}}>
-                          <div style={{height:"100%",width:Math.max(4,100-p.daysInStock/2.5)+"%",background:p.daysInStock>150?T.orange:p.daysInStock>90?T.gold:T.green,borderRadius:2}}/>
-                        </div>
-                        <span style={{fontSize:9,color:T.ivoryMuted,fontFamily:"'DM Mono',monospace"}}>{p.daysInStock}j</span>
-                      </div>
-                    </td>
-                    )}
-                    {catalogVisibleColumns.published && (
-                    <td style={{padding:"13px 14px"}}>
-                      <label
-                        onClick={e=>e.stopPropagation()}
-                        style={{
-                          display:"inline-flex",
-                          alignItems:"center",
-                          gap:6,
-                          fontSize:10,
-                          color:publishIsUnknown ? T.ivoryMuted : (onlinePublished ? T.green : T.red),
-                          cursor:(!p.presta || publishLoading || hasGroupDetails) ? "not-allowed" : "pointer",
-                        }}
-                        title={!p.presta ? "Produit non synchronisé PrestaShop" : (hasGroupDetails ? "Publication groupée non éditable ici" : "Publier / dépublier sur PrestaShop")}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={!!onlinePublished}
-                          disabled={!p.presta || publishLoading || hasGroupDetails}
-                          onChange={e=>updateRowPublication(p, !!e.target.checked)}
-                          onClick={e=>e.stopPropagation()}
-                          style={{cursor:(!p.presta || publishLoading || hasGroupDetails) ? "not-allowed" : "pointer"}}
-                        />
-                        <span>{hasGroupDetails ? "Groupé" : (publishLoading ? "Màj..." : (publishIsUnknown ? "Inconnu" : (onlinePublished ? "Oui" : "Non")))}</span>
-                      </label>
-                    </td>
-                    )}
-                    {catalogVisibleColumns.sync && (
-                    <td style={{padding:"13px 14px"}}>
-                      <div style={{display:"flex",gap:4,flexWrap:"wrap"}}>
-                        <UiStatusBadge label={sageLabel} tone={sageTone} style={{fontSize:8}} />
-                        <UiStatusBadge label={prestaLabel} tone={prestaTone} style={{fontSize:8}} />
-                      </div>
-                    </td>
-                    )}
-                    <td style={{padding:"13px 14px"}}>
-                      <div style={{display:"flex",gap:6,justifyContent:"flex-end"}}>
-                        {(hasGroupDetails ? (groupUnsynced.length > 0 || groupNeedsMerge) : !p.presta) && (
-                          <UiActionButton
-                            onClick={e=>{e.stopPropagation(); hasGroupDetails ? syncGroupToPresta(p) : syncRowToPresta(p);}}
-                            disabled={rowSyncState.loadingId === toNum(p.id)}
-                            loading={rowSyncState.loadingId === toNum(p.id)}
-                            tone="secondary"
-                            size="sm"
-                            title={hasGroupDetails && groupNeedsMerge && groupUnsynced.length === 0 ? "Fusionner ces déclinaisons en 1 seule fiche PrestaShop" : "Synchroniser vers PrestaShop"}
-                          >
-                            {rowSyncState.loadingId === toNum(p.id) ? "Sync..." : (hasGroupDetails && groupNeedsMerge && groupUnsynced.length === 0 ? "Fusionner déclinaisons" : "Sync Presta")}
-                          </UiActionButton>
-                        )}
-                        {hasGroupDetails && (
-                          <UiActionButton
-                            onClick={e=>{e.stopPropagation(); openColorSyncPreview(p);}}
-                            tone="ghost"
-                            size="sm"
-                            title="Pilote: fusionner ces tailles en 1 fiche PrestaShop avec les couleurs Sage (Gamme) en second axe"
-                          >
-                            Taille×Couleur
-                          </UiActionButton>
-                        )}
-                        <UiActionButton onClick={e=>{e.stopPropagation();setModal(modalProduct || p);}} tone="primary" size="sm">
-                          Fiche
-                        </UiActionButton>
-                        <UiActionButton
-                          onClick={e=>{ e.stopPropagation(); onProductContextMenu?.(modalProduct || p, e); }}
-                          tone="ghost"
-                          size="sm"
-                          title="Plus d'actions"
-                        >...</UiActionButton>
-                      </div>
-                    </td>
-                  </tr>
-                  {hasGroupDetails && groupExpanded && (
-                    <tr style={{background:"#f8fafc",borderBottom:"1px solid rgba(226,232,240,.88)"}}>
-                      <td colSpan={catalogTableColSpan} style={{padding:"12px 14px"}}>
-                        <div style={{display:"grid",gap:6}}>
-                          <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>
-                            Déclinaisons du parent
-                          </div>
-                          <div style={{display:"grid",gap:4}}>
-                            {children.map((child) => {
-                              const publishedTxt = child?.onlinePublished === true
-                                ? "Publié"
-                                : (child?.onlinePublished === false ? "Non publié" : "Inconnu");
-                              return (
-                                <div
-                                  key={`group-child-${groupKey}-${child?.id}-${child?.ref}`}
-                                  style={{display:"grid",gridTemplateColumns:"minmax(120px,1fr) minmax(220px,2fr) auto auto auto",gap:8,alignItems:"center",padding:"7px 8px",borderRadius:8,border:`1px solid ${T.border}`,background:"#fff"}}
-                                >
-                                  <span style={{fontFamily:"'DM Mono',monospace",fontSize:10,color:T.bronze}}>{mojibakeFix(child?.ref || "—")}</span>
-                                  <span style={{fontSize:11,color:T.inkDim}}>{mojibakeFix(child?.name || "—")}</span>
-                                  <UiStatusBadge label={child?.sage ? "Sage OK" : "Sage KO"} tone={child?.sage ? "success" : "danger"} style={{fontSize:8}} />
-                                  <UiStatusBadge label={child?.presta ? "Presta OK" : "Presta KO"} tone={child?.presta ? "success" : "warning"} style={{fontSize:8}} />
-                                  <span style={{fontSize:10,color:child?.onlinePublished === true ? T.green : (child?.onlinePublished === false ? T.red : T.ivoryMuted)}}>{publishedTxt}</span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                  </React.Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        )}
-        </div>
-        {groupedFiltered.length===0&&<div style={{padding:48,textAlign:"center",color:T.ivoryMuted,fontStyle:"italic",fontFamily:"'Montserrat','Open Sans',sans-serif",fontSize:18}}>Aucun produit trouvé</div>}
-      </div>
-
-
-      <div style={{marginTop:12,display:"flex",justifyContent:"space-between",fontSize:catalogMobile ? 10 : 11,color:T.ivoryMuted,alignItems:"center",gap:12,flexWrap:"wrap"}}>
-        <span>{groupedFiltered.length} parent(s) · page {pageSafe}/{totalPages} · {visibleRows.length} lignes visibles · sélection multi-actions: {selectedPhotoshopRows.length}</span>
-        <span>Valeur stock visible : {money(groupedFiltered.reduce((s,p)=>s+p.priceShop*p.stock,0))}</span>
-        {totalPages > 1 && (
-          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-            <button onClick={()=>setPage(1)} disabled={pageSafe===1} style={{padding:catalogMobile ? "6px 10px" : "4px 8px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:pageSafe===1?"not-allowed":"pointer"}}>≪</button>
-            <button onClick={()=>setPage(p=>Math.max(1,p-1))} disabled={pageSafe===1} style={{padding:catalogMobile ? "6px 10px" : "4px 8px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:pageSafe===1?"not-allowed":"pointer"}}>Prec.</button>
-            <button onClick={()=>setPage(p=>Math.min(totalPages,p+1))} disabled={pageSafe===totalPages} style={{padding:catalogMobile ? "6px 10px" : "4px 8px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:pageSafe===totalPages?"not-allowed":"pointer"}}>Suiv.</button>
-            <button onClick={()=>setPage(totalPages)} disabled={pageSafe===totalPages} style={{padding:catalogMobile ? "6px 10px" : "4px 8px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:pageSafe===totalPages?"not-allowed":"pointer"}}>≫</button>
-          </div>
-        )}
-      </div>
-      </>
-      )}
 
       {(selectedPhotoshopRows.length > 0 || catalogBasketDrawerPinned) && (<>
       <div
@@ -43907,15 +42883,18 @@ export default function App() {
     const offSearch = shell.onBulleSearch(({ requestId, query }) => {
       const q = String(query || "").trim().toLowerCase();
       const fields = (p) => [p?.displayRef, p?.ref, p?.name, p?.variantRefs, p?.supplier, p?.supplierRef];
-      const matches = q.length < 2 ? [] : (PRODUCTS || [])
+      const found = q.length < 2 ? [] : (PRODUCTS || [])
         .filter((p) => fields(p).some((v) => String(v || "").toLowerCase().includes(q)))
         .sort((a, b) => {
-          // Référence qui commence par la saisie en premier, puis nom qui commence par la saisie.
+          // Référence qui commence par la saisie en premier, puis nom qui commence par la saisie ;
+          // à pertinence égale, les articles en stock passent avant les ruptures, puis ordre alphabétique.
           const rank = (p) => (String(p?.displayRef || p?.ref || "").toLowerCase().startsWith(q) ? 0
             : String(p?.name || "").toLowerCase().startsWith(q) ? 1 : 2);
-          return rank(a) - rank(b);
-        })
-        .slice(0, 6)
+          const inStock = (p) => (toNum(p?.stock || 0) > 0 ? 0 : 1);
+          return rank(a) - rank(b) || inStock(a) - inStock(b) || String(a?.name || "").localeCompare(String(b?.name || ""), "fr");
+        });
+      const matches = found
+        .slice(0, BULLE_SEARCH_MAX_PRODUCTS)
         .map((p) => ({
           kind: "product",
           id: toNum(p?.id || 0),
@@ -43923,9 +42902,16 @@ export default function App() {
           name: String(p?.name || ""),
           priceTtc: toNum(p?.priceTTC || 0),
           stock: toNum(p?.stock || 0),
+          // Bulle n'a pas le catalogue : tout ce qu'il faut à sa fiche article voyage avec le résultat.
+          sheet: {
+            product: JSON.parse(JSON.stringify(Object.fromEntries(BULLE_SHEET_FIELDS.map((key) => [key, p?.[key]])))),
+            status: stockStatus(p),
+            unitCostHt: Math.max(0, resolveUnitCostHt(p)),
+            marginLabel: formatMarginPct(resolveProductMarginPct(p), 1),
+          },
         }));
       const trimmed = String(query || "").trim();
-      const reply = (results) => shell.sendBulleSearchResults({ requestId, query: trimmed, results, catalogReady: (PRODUCTS || []).length > 0 });
+      const reply = (results) => shell.sendBulleSearchResults({ requestId, query: trimmed, results, productTotal: found.length, catalogReady: (PRODUCTS || []).length > 0 });
       // Articles tout de suite, puis clients et documents Sage quand le serveur répond (même requestId).
       reply(matches);
       if (trimmed.length < 2) return;
@@ -43967,11 +42953,21 @@ export default function App() {
         setSageRecord({ kind: "document", domain: toNum(domain), docType: toNum(docType), piece: pieceParts.join("|") });
         return;
       }
+      if (target.startsWith("@supplier:")) {
+        window.dispatchEvent(new CustomEvent("hub:open-supplier", { detail: { name: target.slice(10) } }));
+        return;
+      }
+      const wantsFull = target === "@full"; // "Fiche complète" depuis la fiche de Bulle
       const pid = toNum(id || 0);
       const product = (pid && (PRODUCTS || []).find((p) => toNum(p?.id || 0) === pid))
         || (ref && (PRODUCTS || []).find((p) => String(p?.displayRef || p?.ref || "") === String(ref)));
-      if (product) openCatalogFromSidebarSearch(product);
-      else if (query || ref) submitSidebarSearchToCatalog(String(query || ref));
+      if (product) {
+        openCatalogFromSidebarSearch(product);
+        if (wantsFull) setGlobalProductModal(product);
+      } else {
+        const fallback = wantsFull ? ref : (query || ref);
+        if (fallback) submitSidebarSearchToCatalog(String(fallback));
+      }
     });
     return () => {
       if (typeof offSearch === "function") offSearch();
@@ -45806,6 +44802,47 @@ export default function App() {
   const allowModuleWithoutLiveData = active === "profiles" || active === "services" || active === "runtime";
   const systemPanelsActive = active === "profiles" || active === "services" || active === "runtime";
   const am = MODULES.find(m=>m.id===active) || { label: "Interface" };
+  // ── Outils House en iframe (barre « Modules House ») ──
+  // Un outil déjà ouvert reste chargé en arrière-plan : on retrouve sa page en y revenant.
+  const [houseTools, setHouseTools] = useState(HOUSE_TOOL_FALLBACK);
+  const [activeHouseToolId, setActiveHouseToolId] = useState("");
+  const [openedHouseToolIds, setOpenedHouseToolIds] = useState([]);
+  // Barre des outils repliée sur l'outil affiché : elle se déplie au survol (ou au clavier)
+  // et se replie dès qu'un outil est choisi, même si la souris est encore dessus.
+  const [houseToolsMenuOpen, setHouseToolsMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!appAccessGranted) return undefined;
+    let cancelled = false;
+    fetch(`${API_BASE}/portal/me`, { credentials: "include", cache: "no-store", headers: { Accept: "application/json" } })
+      .then(async (res) => {
+        if (res.status === 403) return []; // compte connu, sans accès au portail
+        // 401 (ex. application de bureau sans session Campagnes) : on garde la liste de secours,
+        // chaque outil affiche alors sa propre connexion.
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        return (Array.isArray(data?.apps) ? data.apps : [])
+          .filter((app) => app?.id && app.id !== "house-insight" && app.href)
+          .map((app) => ({ id: String(app.id), label: String(app.label || app.id), path: String(app.href) }));
+      })
+      .then((list) => { if (!cancelled) setHouseTools(list); })
+      .catch(() => {}); // serveur injoignable : liste de secours
+    return () => { cancelled = true; };
+  }, [appAccessGranted]);
+  const houseToolTabs = useMemo(
+    () => [...houseTools, ...HOUSE_TOOL_EXTRAS.filter((extra) => !houseTools.some((tool) => tool.id === extra.id))],
+    [houseTools]
+  );
+  const activeHouseTool = houseToolTabs.find((tool) => tool.id === activeHouseToolId) || null;
+  const openHouseTool = useCallback((tool) => {
+    // Application de bureau : H-Social s'ouvre dans sa fenêtre, avec Canva à côté dans l'onglet Studio.
+    const openHSocial = window?.desktopShell?.openHSocial;
+    if (tool.id === "hsocial" && typeof openHSocial === "function") { openHSocial(); return; }
+    if (!houseToolEmbeddable(tool)) { window.open(houseModuleUrl(tool), "_blank", "noopener,noreferrer"); return; }
+    setOpenedHouseToolIds((prev) => (prev.includes(tool.id) ? prev : [...prev, tool.id]));
+    setActiveHouseToolId(tool.id);
+  }, []);
+  // Un clic dans le menu de House Insight referme l'outil affiché.
+  useEffect(() => { setActiveHouseToolId(""); }, [active]);
   const productContextPos = useMemo(() => {
     if (!productContextMenu.open) return { left: 0, top: 0 };
     const menuW = 260;
@@ -46269,6 +45306,19 @@ export default function App() {
         .hi-gt-module{height:24px;padding:0 11px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:rgba(255,255,255,.72);text-decoration:none;white-space:nowrap;transition:background .15s,color .15s}
         .hi-gt-module:hover{background:rgba(255,255,255,.1);color:#fff}
         .hi-gt-module.is-active{background:#fff;color:#231f20}
+        button.hi-gt-module,button.hi-mobile-module{border:0;font-family:inherit;cursor:pointer}
+        button.hi-gt-module{background:transparent}
+        .hi-gt-modules .hi-gt-module{transition:background .15s,color .15s,max-width .22s ease,opacity .18s ease,padding .22s ease}
+        .hi-gt-modules:not(.is-open) .hi-gt-module:not(.is-active){max-width:0;padding-left:0;padding-right:0;opacity:0;overflow:hidden;pointer-events:none}
+        .hi-gt-modules.is-open .hi-gt-module{max-width:220px;opacity:1}
+        .hi-gt-modules:not(.is-open) .hi-gt-module.is-active::after{content:"▾";margin-left:2px;font-size:10px;opacity:.55}
+        .hi-gt-modules:not(.is-open){gap:0}
+        .hi-tool-frames{flex:1;min-height:0;height:100%;display:flex;flex-direction:column;background:#fff}
+        .hi-tool-bar{flex-shrink:0;display:flex;align-items:center;gap:10px;padding:6px 12px;border-bottom:1px solid #e5e7eb;background:#f8fafc;font-size:12px;color:#475569}
+        .hi-tool-bar strong{color:#0f172a}
+        .hi-tool-bar button,.hi-tool-bar a{margin-left:auto;font:inherit;font-weight:700;color:#2563eb;background:none;border:0;cursor:pointer;text-decoration:none}
+        .hi-tool-bar a + button{margin-left:12px}
+        .hi-tool-frame{flex:1;min-height:0;width:100%;border:0;display:block}
         .hi-gt-module span{font-size:10px;opacity:.6}
         @media (max-width: 1280px){ .hi-gt-module{padding:0 8px} .hi-gt-module span{display:none} }
         .hi-gt-link{font-size:11px;color:rgba(255,255,255,.78);padding:0 6px;font-weight:600}
@@ -46389,6 +45439,12 @@ export default function App() {
           .hi-app-shell--web-mobile .hi-web-content{padding-bottom:78px}
           .hi-app-shell--web-mobile .hi-mobile-nav{height:66px}
           .hi-app-shell--web-mobile .hi-mobile-nav-item{font-size:8px}
+          .hi-mobile-modules{position:sticky;top:44px;z-index:1199;display:flex;gap:8px;padding:8px 10px;background:#231f20;border-bottom:1px solid rgba(255,255,255,.08);overflow-x:auto;scrollbar-width:none}
+          .hi-mobile-modules::-webkit-scrollbar{display:none}
+          .hi-mobile-module{flex:1 0 auto;min-height:36px;padding:0 14px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:13px;font-weight:700;color:#fff;text-decoration:none;white-space:nowrap;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)}
+          .hi-mobile-module:active{background:rgba(255,255,255,.18)}
+          .hi-mobile-module.is-active{background:#fff;color:#231f20}
+          .hi-mobile-module span{font-size:11px;opacity:.6}
         }
         @keyframes bounce{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-5px)}}
         @keyframes modalIn{from{opacity:0;transform:scale(.96) translateY(12px)}to{opacity:1;transform:scale(1) translateY(0)}}
@@ -46417,14 +45473,38 @@ export default function App() {
           />
         </div>
         {!isWebMobile && (
-          <nav className="hi-gt-modules" aria-label="Modules House">
-            {HOUSE_MODULE_TABS.map((tab) => tab.id === "insight" ? (
-              <span key={tab.id} className="hi-gt-module is-active" aria-current="page">{tab.label}</span>
-            ) : (
-              <a key={tab.id} className="hi-gt-module" href={houseModuleUrl(tab)} target="_blank" rel="noopener noreferrer" title={`Ouvrir ${tab.label} dans un nouvel onglet`}>
-                {tab.label} <span aria-hidden="true">↗</span>
-              </a>
-            ))}
+          <nav
+            className={`hi-gt-modules${houseToolsMenuOpen ? " is-open" : ""}`}
+            aria-label="Modules House"
+            onMouseEnter={() => setHouseToolsMenuOpen(true)}
+            onMouseLeave={() => setHouseToolsMenuOpen(false)}
+            onFocus={() => setHouseToolsMenuOpen(true)}
+            onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setHouseToolsMenuOpen(false); }}
+            onClickCapture={() => setHouseToolsMenuOpen(false)}
+          >
+            <button
+              type="button"
+              className={`hi-gt-module${activeHouseTool ? "" : " is-active"}`}
+              aria-current={activeHouseTool ? undefined : "page"}
+              onClick={() => setActiveHouseToolId("")}
+            >
+              House Insight
+            </button>
+            {houseToolTabs.map((tab) => {
+              const embeddable = houseToolEmbeddable(tab);
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`hi-gt-module${activeHouseToolId === tab.id ? " is-active" : ""}`}
+                  aria-current={activeHouseToolId === tab.id ? "page" : undefined}
+                  title={embeddable ? `Afficher ${tab.label}` : `Ouvrir ${tab.label} dans un nouvel onglet`}
+                  onClick={() => openHouseTool(tab)}
+                >
+                  {tab.label}{!embeddable && <span aria-hidden="true"> ↗</span>}
+                </button>
+              );
+            })}
           </nav>
         )}
         <div className="hi-gt-sep"/>
@@ -46618,6 +45698,24 @@ export default function App() {
           </button>
         )}
       </header>
+      {isWebMobile && (
+        // Smartphone : la barre du haut est trop étroite pour les onglets, ils passent sur une bande dessous.
+        <nav className="hi-mobile-modules" aria-label="Modules House">
+          <button type="button" className={`hi-mobile-module${activeHouseTool ? "" : " is-active"}`} onClick={() => setActiveHouseToolId("")}>
+            House Insight
+          </button>
+          {houseToolTabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`hi-mobile-module${activeHouseToolId === tab.id ? " is-active" : ""}`}
+              onClick={() => openHouseTool(tab)}
+            >
+              {tab.label}{!houseToolEmbeddable(tab) && <span aria-hidden="true"> ↗</span>}
+            </button>
+          ))}
+        </nav>
+      )}
       {sessionSageDb.scoped && (
         <div
           role="alert"
@@ -46799,7 +45897,30 @@ export default function App() {
         )}
 
         {/* ── CONTENT ── */}
-        <main className={`hi-main ${isWebMode ? "hi-main-web" : ""}`} style={{overflow:active==="studio"&&!isWebMode?"hidden":"auto"}}>
+        <main className={`hi-main ${isWebMode ? "hi-main-web" : ""}`} style={{overflow:activeHouseTool || (active==="studio"&&!isWebMode)?"hidden":"auto"}}>
+          {openedHouseToolIds.length > 0 && (
+            <div className="hi-tool-frames" style={{display: activeHouseTool ? "flex" : "none"}}>
+              {activeHouseTool && (
+                <div className="hi-tool-bar">
+                  <strong>{activeHouseTool.label}</strong>
+                  <a href={houseModuleUrl(activeHouseTool)} target="_blank" rel="noopener noreferrer">Nouvel onglet ↗</a>
+                  <button type="button" onClick={() => setActiveHouseToolId("")}>Fermer ✕</button>
+                </div>
+              )}
+              {houseToolTabs.filter((tool) => openedHouseToolIds.includes(tool.id)).map((tool) => (
+                <iframe
+                  key={tool.id}
+                  className="hi-tool-frame"
+                  title={tool.label}
+                  src={houseModuleUrl(tool)}
+                  // Caméra : scanner de codes-barres de Magasin / Inventaire.
+                  allow="camera; clipboard-read; clipboard-write; fullscreen"
+                  style={{display: tool.id === activeHouseToolId ? "block" : "none"}}
+                />
+              ))}
+            </div>
+          )}
+          <div style={{display: activeHouseTool ? "none" : "contents"}}>
           {isWebMode && !isWebMobile ? (
             <div className={`hi-web-shell ${webDesktopSidebarCollapsed ? "hi-web-shell--collapsed" : ""}`}>
               <aside className={`hi-web-sidebar ${webDesktopSidebarCollapsed ? "is-collapsed" : ""}`}>
@@ -46946,6 +46067,7 @@ export default function App() {
               </div>
             </>
           )}
+          </div>
         </main>
 
         {showDesktopSyncIndicator && (

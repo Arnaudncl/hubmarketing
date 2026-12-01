@@ -4,6 +4,7 @@ const {
   app, BrowserWindow, BaseWindow, WebContentsView, Menu, Tray, dialog, ipcMain, nativeImage, clipboard, shell, screen,
 } = require("electron");
 const { pathToFileURL } = require("url");
+const { createHSocialWindow } = require("./hsocial-window.cjs");
 
 let servicesStarted = false;
 let mainWindow = null;
@@ -602,7 +603,12 @@ function openModuleWindow(moduleId) {
 const BULLE_PREF_FILENAME = "bulle-widget.json";
 // Assez haut pour la barre de recherche et ses suggestions ; le vide autour reste traversé par la souris.
 const BULLE_SIZE = { width: 420, height: 380 };
+// Avec la fiche article à côté de Bulle : colonne de la mascotte (122 px) + fiche de 460 px + marge.
+const BULLE_EXPANDED_SIZE = { width: 588, height: 860 };
+// Taille minimale quand l'utilisateur redimensionne la fiche (poignée en haut à droite).
+const BULLE_EXPANDED_MIN_SIZE = { width: 122 + 340, height: 420 };
 let bulleWindow = null;
+let bulleRestorePos = null; // position de la fenêtre réduite, renseignée tant que la fiche est ouverte
 
 function bullePrefPath() {
   return path.join(app.getPath("userData"), BULLE_PREF_FILENAME);
@@ -674,9 +680,45 @@ function showBulleWindow() {
   win.setIgnoreMouseEvents(true, { forward: true });
   win.once("ready-to-show", () => win.showInactive());
   win.on("closed", () => {
-    if (bulleWindow === win) bulleWindow = null;
+    if (bulleWindow === win) {
+      bulleWindow = null;
+      bulleRestorePos = null;
+    }
+  });
+  // Lien "Boutique" de la fiche : navigateur du poste, pas une fenêtre Electron.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: "deny" };
   });
   loadAppInWindow(win, { standalone: "bulle", mode: "desktop" });
+}
+
+// Fiche ouverte : la fenêtre grandit vers le haut et la droite (Bulle reste en bas à gauche), en se
+// décalant si elle sortirait de l'écran. Fiche fermée : retour à la taille et à la place d'origine.
+function setBulleExpanded(expanded) {
+  if (!bulleWindow || bulleWindow.isDestroyed() || expanded === !!bulleRestorePos) return;
+  if (!expanded) {
+    bulleWindow.setBounds({ ...bulleRestorePos, ...BULLE_SIZE });
+    bulleRestorePos = null;
+    return;
+  }
+  const [x, y] = bulleWindow.getPosition();
+  bulleRestorePos = { x, y };
+  const wa = screen.getDisplayMatching(bulleWindow.getBounds()).workArea;
+  // Taille choisie par l'utilisateur (mémorisée), sinon taille par défaut.
+  const pref = readBullePref();
+  const prefW = Number(pref.sheetWidth);
+  const prefH = Number(pref.sheetHeight);
+  const wantW = Number.isFinite(prefW) ? Math.max(BULLE_EXPANDED_MIN_SIZE.width, prefW) : BULLE_EXPANDED_SIZE.width;
+  const wantH = Number.isFinite(prefH) ? Math.max(BULLE_EXPANDED_MIN_SIZE.height, prefH) : BULLE_EXPANDED_SIZE.height;
+  const width = Math.min(wantW, wa.width);
+  const height = Math.min(wantH, wa.height);
+  bulleWindow.setBounds({
+    x: Math.max(wa.x, Math.min(x, wa.x + wa.width - width)),
+    y: Math.max(wa.y, Math.min(y + BULLE_SIZE.height - height, wa.y + wa.height - height)),
+    width,
+    height,
+  });
 }
 
 // Envoie un message à la fenêtre principale, après son chargement si elle vient d'être (re)créée.
@@ -720,8 +762,38 @@ function registerBulleIpcHandlers() {
   });
   ipcMain.on("bulle:drag-end", (event) => {
     if (!isBulleSender(event)) return;
-    const [x, y] = bulleWindow.getPosition();
-    writeBullePref({ x, y });
+    const { x, y, height } = bulleWindow.getBounds();
+    // Déplacée fiche ouverte : on mémorise la place de la fenêtre réduite (même coin bas-gauche).
+    const pos = { x, y: y + height - BULLE_SIZE.height };
+    if (bulleRestorePos) bulleRestorePos = pos;
+    writeBullePref(pos);
+  });
+  // Poignée de la fiche (coin haut-droit) : le coin bas-gauche (Bulle) reste fixe,
+  // la fenêtre s'élargit vers la droite et grandit vers le haut, sans sortir de l'écran.
+  ipcMain.on("bulle:resize-by", (event, dw, dh) => {
+    if (!isBulleSender(event) || !bulleRestorePos) return;
+    const { x, y, width, height } = bulleWindow.getBounds();
+    const wa = screen.getDisplayMatching({ x, y, width, height }).workArea;
+    const bottom = y + height;
+    const maxW = Math.max(BULLE_EXPANDED_MIN_SIZE.width, wa.x + wa.width - x);
+    const maxH = Math.max(BULLE_EXPANDED_MIN_SIZE.height, bottom - wa.y);
+    const nextW = Math.round(Math.min(maxW, Math.max(BULLE_EXPANDED_MIN_SIZE.width, width + (Number(dw) || 0))));
+    const nextH = Math.round(Math.min(maxH, Math.max(BULLE_EXPANDED_MIN_SIZE.height, height + (Number(dh) || 0))));
+    if (nextW === width && nextH === height) return;
+    bulleWindow.setBounds({ x, y: bottom - nextH, width: nextW, height: nextH });
+  });
+  ipcMain.on("bulle:resize-end", (event) => {
+    if (!isBulleSender(event) || !bulleRestorePos) return;
+    const { width, height } = bulleWindow.getBounds();
+    writeBullePref({ sheetWidth: width, sheetHeight: height });
+  });
+  ipcMain.on("bulle:set-expanded", (event, expanded) => {
+    if (!isBulleSender(event)) return;
+    setBulleExpanded(!!expanded);
+  });
+  ipcMain.on("bulle:blur", (event) => {
+    if (!isBulleSender(event)) return;
+    bulleWindow.blur();
   });
   ipcMain.on("bulle:open-app", (event) => {
     if (!isBulleSender(event)) return;
@@ -785,6 +857,27 @@ const studioBaseUrl = () => remoteServerUrl || "http://127.0.0.1:4000";
 const studioUrl = (campaignId) => `${studioBaseUrl()}/studio/${campaignId ? `?campaign=${encodeURIComponent(campaignId)}` : ""}`;
 const CANVA_POPUP_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(canva\.com|google\.com|googleusercontent\.com|gstatic\.com|apple\.com|facebook\.com|microsoftonline\.com|live\.com|microsoft\.com)(:\d+)?\//i;
 
+function setupCanvaView(view) {
+  // Canva refuse certains navigateurs « intégrés » : on se présente comme Chrome.
+  view.webContents.setUserAgent(view.webContents.getUserAgent().replace(/\s(Electron|House Insight|hubmarketing-ui)\/\S+/gi, ""));
+  view.webContents.setWindowOpenHandler(({ url }) => {
+    if (CANVA_POPUP_HOSTS.test(url)) {
+      return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { partition: "persist:canva" } } };
+    }
+    shell.openExternal(url);
+    return { action: "deny" };
+  });
+}
+
+// H-Social a son propre port sur le même serveur que House Insight.
+const hsocialWindow = createHSocialWindow({
+  baseUrl: () => `http://${new URL(studioBaseUrl()).hostname}:4320`,
+  preload: preloadPath(),
+  icon: resolveWindowIcon,
+  setupCanvaView,
+  isForeignCanvaView: (contents) => !!studio && !studio.win.isDestroyed() && contents === studio.right.webContents,
+});
+
 function openCanvaStudio(campaignId = "") {
   if (studio && !studio.win.isDestroyed()) {
     if (campaignId) studio.left.webContents.loadURL(studioUrl(campaignId));
@@ -810,15 +903,7 @@ function openCanvaStudio(campaignId = "") {
   layout();
   win.on("resize", layout);
 
-  // Canva refuse certains navigateurs « intégrés » : on se présente comme Chrome.
-  right.webContents.setUserAgent(right.webContents.getUserAgent().replace(/\s(Electron|House Insight|hubmarketing-ui)\/\S+/gi, ""));
-  right.webContents.setWindowOpenHandler(({ url }) => {
-    if (CANVA_POPUP_HOSTS.test(url)) {
-      return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { partition: "persist:canva" } } };
-    }
-    shell.openExternal(url);
-    return { action: "deny" };
-  });
+  setupCanvaView(right);
   left.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
   // Téléchargements (dossier ZIP, exports Canva) : boîte « Enregistrer sous » standard.
   left.webContents.loadURL(studioUrl(campaignId));
@@ -855,6 +940,8 @@ async function studioDownload(sender, url, name) {
 
 function registerStudioIpcHandlers() {
   ipcMain.handle("desktop:open-canva-studio", async (_event, campaignId) => openCanvaStudio(String(campaignId || "")));
+  ipcMain.handle("desktop:open-hsocial", async () => hsocialWindow.open());
+  hsocialWindow.registerIpc();
   ipcMain.handle("studio:prefetch", async (event, items) => {
     if (!isStudioSender(event)) return { ok: false };
     const missing = [];
@@ -909,6 +996,10 @@ function buildTrayMenu() {
     {
       label: "Studio Canva",
       click: () => openCanvaStudio(),
+    },
+    {
+      label: "H-Social",
+      click: () => hsocialWindow.open(),
     },
     {
       label: "Bulle sur le bureau",

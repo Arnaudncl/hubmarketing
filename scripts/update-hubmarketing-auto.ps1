@@ -186,7 +186,19 @@ try {
   Write-ProgressState -Status "running" -Percent 94 -Step "install" -Message "Installation de la nouvelle version..."
   Write-Host "[HubMarketing] Installation nouvelle version..."
   $setupArgs = if ($Silent) { "/S" } else { "" }
-  Start-Process -FilePath $SetupPath -ArgumentList $setupArgs -Wait
+  # Attendre uniquement le processus du setup : `Start-Process -Wait` attend aussi
+  # les processus enfants, dont House Insight relance en fin d'installation, ce
+  # qui bloquait l'updater tant que l'application restait ouverte.
+  $startParams = @{ FilePath = $SetupPath; PassThru = $true }
+  if ($setupArgs) { $startParams.ArgumentList = $setupArgs }
+  $setupProc = Start-Process @startParams
+  $null = $setupProc.Handle # sans ce handle, ExitCode peut rester vide apres la sortie
+  if (-not $setupProc.WaitForExit(15 * 60 * 1000)) {
+    throw "Le setup ne s'est pas termine apres 15 minutes."
+  }
+  if ($setupProc.ExitCode -ne 0) {
+    throw "Le setup a retourne le code $($setupProc.ExitCode)."
+  }
 
   Write-ProgressState -Status "completed" -Percent 100 -Step "done" -Message "Mise a jour terminee."
   Write-Host "[HubMarketing] Mise a jour terminee."

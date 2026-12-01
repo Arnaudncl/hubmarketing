@@ -1,7 +1,7 @@
 {
   "name": "hubmarketing-ui",
   "private": true,
-  "version": "1.0.195",
+  "version": "1.0.205",
   "main": "desktop/main.cjs",
   "type": "module",
   "scripts": {
@@ -68,6 +68,11 @@
       "server/**/*",
       "!server/.offline-cache/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "dist/**/*",
+      "node_modules/@fortawesome/fontawesome-free/**/*",
+      "node_modules/jsbarcode/dist/**/*"
     ],
     "extraResources": [
       {

@@ -115,8 +115,59 @@ function finish(f) {
   };
 }
 
+// Articles transférés vers une démarque suivante (chevauchement, voir overlap.js) : retirés de la
+// campagne, ils y ont pourtant été vendus jusqu'à la veille de la démarque suivante et restent donc
+// dans son reporting, ventes comptées jusqu'à cette date (until) seulement.
+//  - until : enregistré au transfert ; sinon veille du début de la campagne suivante (startOf) ;
+//    sinon date du transfert.
+//  - remise / nom : conservés au transfert (items) ; anciens transferts : remise la plus fréquente
+//    des articles restants, promotion Sage de la campagne si elle n'en a qu'une.
+const up = (v) => String(v || '').trim().toUpperCase();
+export function transferredItems(campaign, startOf = () => null) {
+  const current = new Set((campaign?.items || []).map((i) => up(i.ref)));
+  const counts = new Map();
+  for (const i of campaign?.items || []) { const r = Number(i.remisePct) || 0; if (r > 0) counts.set(r, (counts.get(r) || 0) + 1); }
+  const defaultRemise = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || 0;
+  const created = (campaign?.promotions || []).filter((p) => p?.created && p?.promoId);
+  const defaultPromotion = created.length === 1 ? { intitule: created[0].intitule || '', promoId: created[0].promoId, created: true } : null;
+  const out = new Map();
+  for (const t of campaign?.overlapTransferred || []) {
+    const nextStart = startOf(t?.toCampaignId);
+    const atDay = String(t?.at || '').slice(0, 10);
+    const until = validYmd(t?.until) ? t.until : validYmd(nextStart) ? addDays(nextStart, -1) : validYmd(atDay) ? atDay : null;
+    if (!until) continue;
+    const kept = new Map((t.items || []).map((i) => [up(i?.ref), i]));
+    for (const raw of t.refs || []) {
+      const ref = up(raw);
+      if (!ref || current.has(ref)) continue; // revenu dans la campagne : compté normalement
+      if (out.has(ref) && out.get(ref).transferred.until >= until) continue;
+      const i = kept.get(ref) || {};
+      out.set(ref, {
+        ref,
+        name: i.name || '',
+        remisePct: Number(i.remisePct) || defaultRemise,
+        snapshot: i.snapshot || null,
+        promotion: defaultPromotion,
+        transferred: { toCampaignId: t.toCampaignId || null, toName: t.toName || '', at: t.at || null, until },
+      });
+    }
+  }
+  return [...out.values()];
+}
+
+// Groupes de références à interroger : articles de la campagne sur la période, articles transférés
+// jusqu'à leur date de transfert (fin plafonnée à la période demandée).
+export function reportQueryGroups(campaign, periods, extraItems = []) {
+  const groups = new Map();
+  const add = (ref, to) => { if (!groups.has(to)) groups.set(to, new Set()); groups.get(to).add(ref); };
+  for (const i of campaign?.items || []) { const ref = up(i.ref); if (ref) add(ref, periods.to); }
+  for (const i of extraItems) add(i.ref, i.transferred.until < periods.to ? i.transferred.until : periods.to);
+  return [...groups.entries()].map(([to, refs]) => ({ to, refs: [...refs] }));
+}
+
 // Assemble le rapport : produits de la campagne (même sans vente), remise, promotion Sage et chiffres.
-export function assembleReport({ campaign, rows = [], periods }) {
+// extraItems : articles transférés (transferredItems), ajoutés après ceux de la campagne.
+export function assembleReport({ campaign, rows = [], periods, extraItems = [] }) {
   const promoByRef = new Map();
   for (const p of campaign?.promotions || []) {
     for (const ref of p?.refs || []) promoByRef.set(String(ref).toUpperCase(), { intitule: p.intitule || '', promoId: p.promoId || null, created: !!p.created });
@@ -134,15 +185,16 @@ export function assembleReport({ campaign, rows = [], periods }) {
     f.byDepot[depot] = (f.byDepot[depot] || 0) + n(r.qty);
     figures.set(ref, entry);
   }
-  const items = (campaign?.items || []).map((i) => {
+  const items = [...(campaign?.items || []), ...extraItems].map((i) => {
     const ref = String(i.ref || '').toUpperCase();
     const f = figures.get(ref) || { cur: emptyFigures(), prev: emptyFigures() };
     return {
       ref,
       name: i.name || '',
       remisePct: Number(i.remisePct) || 0,
-      promotion: promoByRef.get(ref) || null,
+      promotion: promoByRef.get(ref) || i.promotion || null,
       snapshot: i.snapshot || null,
+      ...(i.transferred ? { transferred: i.transferred } : {}),
       cur: finish(f.cur),
       prev: finish(f.prev),
     };

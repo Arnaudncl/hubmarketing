@@ -625,7 +625,7 @@ function renderCalendar() {
     if (view === 'grid') return `${head}<div class="grid-cards">${list.map(eventCard).join('')}</div>`;
     return `${head}<div class="card table-wrap"><table class="tbl"><thead><tr>
       <th>Campagne</th><th>Début</th><th>Fin</th><th>Objectif</th><th>Statut</th><th class="num">Produits</th><th class="num">Actions</th></tr></thead><tbody>
-      ${list.map((c) => `<tr class="${c.id === state.activeId ? 'sel' : ''}">
+      ${list.map((c) => `<tr class="clickable ${c.id === state.activeId ? 'sel' : ''}" data-action="select" data-id="${c.id}" data-next="products" title="Ouvrir ${esc(c.name)}">
         <td class="pname">${c.id === state.activeId ? '<i class="fa-solid fa-circle" style="color:#4f46e5;font-size:8px"></i> ' : ''}${esc(c.name)}</td>
         <td>${frDate(c.startDate)}</td><td>${frDate(c.endDate)}</td><td class="small muted">${esc(c.notes)}</td>
         <td>${statusBadge(c)}</td><td class="num">${(c.items || []).length}</td>
@@ -702,7 +702,8 @@ function eventCard(c) {
   const promos = (c.promotions || []).filter((p) => p.created).length;
   const outlook = c.outlook?.missing ? '<span class="badge red" title="L’événement a été supprimé dans Outlook"><i class="fa-regular fa-calendar-xmark"></i> Retiré d’Outlook</span>'
     : c.outlook?.eventId ? '<span class="badge slate"><i class="fa-regular fa-calendar-check"></i> Outlook</span>' : '';
-  return `<div class="ev-card ${active ? 'active' : ''}">
+  // Toute la carte sélectionne la campagne (les boutons internes gardent leur propre action).
+  return `<div class="ev-card clickable ${active ? 'active' : ''}" data-action="select" data-id="${c.id}" data-next="products" title="Ouvrir ${esc(c.name)}">
     <div>
       <div class="ev-top"><span class="badge indigo"><i class="fa-regular fa-calendar"></i> ${frDate(c.startDate)} → ${frDate(c.endDate)}</span>
         ${can('planning.edit') ? `<button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button>` : ''}</div>
@@ -877,10 +878,11 @@ function renderProducts() {
   // et exclut les références déjà en promotion Sage sur la période de la campagne. Sans campagne (sélection
   // libre), pas de période : la vérification se fait une fois la campagne créée.
   const pw = free ? { ready: true, error: '', byRef: new Map() } : promoWindowFor(c);
-  const promoOf = pw.byRef || new Map();
-  const promoRef = (p) => promoOf.get(String(p.ref).toUpperCase());
-  const eligible = rows.filter((p) => !promoRef(p));
+  const overlapOf = overlapResolver(free ? null : c, pw);
+  const promoRef = (p) => overlapOf(p.ref);
+  const eligible = rows.filter((p) => !promoRef(p)?.blocked);
   const inPromo = rows.length - eligible.length;
+  const toTransfer = rows.filter((p) => promoRef(p)?.kind === 'transfer' && selected.has(p.ref)).length;
   state.catalog.visibleRefs = rows.map((p) => p.ref);
   state.catalog.eligibleRefs = pw.ready ? eligible.map((p) => p.ref) : [];
   const selInRows = rows.filter((p) => selected.has(p.ref)).length;
@@ -892,7 +894,7 @@ function renderProducts() {
     : allRowsSelected
       ? `Tout décocher${scope ? ` « ${esc(scope)} »` : ''} (${int(selInRows)})`
       : `Tout cocher${scope ? ` « ${esc(scope)} »` : ''} (${int(eligible.length)})`;
-  const bulkTitle = `Coche ou décoche tous les produits correspondant aux filtres (catégorie, famille, recherche, statut)${inPromo ? ` — ${inPromo} produit(s) déjà en promotion sur la période exclus` : ''}`;
+  const bulkTitle = `Coche ou décoche tous les produits correspondant aux filtres (catégorie, famille, recherche, statut)${inPromo ? ` — ${inPromo} produit(s) en déstockage ou dans une démarque plus récente exclus` : ''}`;
   const kf = (key) => `data-action="kpi-filter" data-filter="${key}" aria-pressed="${key === 'priority' ? filter === key : has(key)}"`;
   const catChip = category
     ? `<span class="chip on">${esc(category)}${sub ? ` › ${esc(sub)}` : ''} <button class="chip-x" data-action="cat-clear" title="Retirer le filtre catégorie" aria-label="Retirer le filtre catégorie">×</button></span>`
@@ -932,7 +934,8 @@ function renderProducts() {
           <button class="btn soft sm" data-action="toggle-all" ${bulkDisabled ? 'disabled' : ''} title="${esc(bulkTitle)}"><i class="fa-solid fa-${allRowsSelected ? 'square-minus' : 'square-check'}"></i> ${bulkLabel}</button>
         </div>
       </div>
-      ${pw.ready && inPromo ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-tags"></i><div class="grow">${int(inPromo)} produit(s) de cette liste sont déjà en promotion dans Sage entre le ${frDate(c.startDate)} et le ${frDate(c.endDate)} : « Tout cocher » les ignore (badge <span class="badge amber">En promo</span>).</div></div>` : ''}
+      ${pw.ready && inPromo ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-tags"></i><div class="grow">${int(inPromo)} produit(s) de cette liste ne peuvent pas entrer dans la campagne : en <span class="badge red">Déstockage</span> (promotion sans date de fin, prioritaire) ou déjà dans une <span class="badge amber">Démarque plus récente</span>. Ils ne peuvent pas être cochés et seront exclus à la création des promotions.</div></div>` : ''}
+      ${pw.ready && toTransfer ? `<div class="notice warn" style="margin:16px 20px 0"><i class="fa-solid fa-right-left"></i><div class="grow">${int(toTransfer)} produit(s) sélectionné(s) sont dans une démarque précédente (badge <span class="badge indigo">Démarque précédente</span>) : à la création des promotions, ils seront <b>retirés de cette démarque</b> (liste de la campagne, promotion Sage et prix PrestaShop) pour passer dans celle-ci.</div></div>` : ''}
       ${pw.error ? `<div class="notice error" style="margin:16px 20px 0"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Impossible de vérifier les promotions Sage en cours sur la période : ${esc(pw.error)}. « Tout cocher » est désactivé. <button class="btn soft sm" data-action="reload-promo-window">Réessayer</button></div></div>` : ''}
       ${filter === 'suggest' ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-lightbulb"></i><div class="grow">Produits en surstock (ventes 3 mois inférieures à la moitié du stock), classés par valeur de stock immobilisée. Bons candidats à remiser.</div></div>' : ''}
       ${filter === 'slow' ? `<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-snowflake"></i><div class="grow">Produits en stock${history ? ` depuis au moins ${SLOW_AGE_MONTHS} mois` : ''}, sans vente ou ayant écoulé moins de ${Math.round(SLOW_RATIO * 100)} % de leur stock sur les 3 derniers mois, du moins vendu au plus vendu. Cliquez aussi sur « Produits en surstock » pour ne garder que ceux en surstock.</div></div>` : ''}
@@ -940,7 +943,7 @@ function renderProducts() {
       ${filter === 'surstock' && history ? '<div class="notice info" style="margin:16px 20px 0"><i class="fa-solid fa-hourglass-half"></i><div class="grow">Stock qui couvre plus de mois de ventes (12 derniers mois) que la durée visée pour sa catégorie. Les arrivages récents ne sont pas comptés. Durées réglées par l’administrateur (onglet Administration). Période selon la couverture : 1 à 2 ans, 2 à 3 ans, 3 à 5 ans, plus de 5 ans (ou aucune vente sur 12 mois).</div></div>' : ''}
       ${has('surstock') && history ? `<div class="chips" style="margin:12px 20px 0">${[[0, 'Toutes les périodes', levelCount.reduce((a, b) => a + b, 0)], ...SURSTOCK_LEVELS.map((l, i) => [l.level, l.label.charAt(0).toUpperCase() + l.label.slice(1), levelCount[i]]).filter(([v, , n]) => v !== 1 || n > 0)]
         .map(([v, l, n]) => `<button class="chip-btn ${level === v ? 'on' : ''}" data-action="surstock-level" data-level="${v}" aria-pressed="${level === v}">${l} (${int(n)})</button>`).join('')}</div>` : ''}
-      <div class="table-wrap"><table class="tbl"><thead><tr>
+      <div class="table-wrap scroll"><table class="tbl dense"><thead><tr>
         <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th class="num">CMUP HT</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
       </tr></thead><tbody>
       ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked || readOnly, promoRef(p))).join('') : '<tr><td colspan="9" class="empty">Aucun produit ne correspond.</td></tr>'}
@@ -1006,9 +1009,10 @@ function rotationCell(m) {
 
 function catalogRow(p, isSel, locked, promo) {
   const m = lineMetrics(p, salesOf(p.ref), 0);
-  const promoBadge = promo ? ` <span class="badge amber" title="${esc(promo.intitule || 'Promotion Sage')}${promo.promoId ? ` (n° ${promo.promoId})` : ''}">En promo</span>` : '';
+  const promoBadge = promo ? ` <span class="badge ${promo.badge}" title="${esc(promo.title)}">${esc(promo.label)}</span>` : '';
+  const blocked = !!promo?.blocked && !isSel;
   return `<tr class="${isSel ? 'sel' : ''}">
-    <td class="ctr"><input type="checkbox" class="chk" data-action="toggle" data-ref="${esc(p.ref)}" ${isSel ? 'checked' : ''} ${locked ? 'disabled' : ''} aria-label="Sélectionner ${esc(p.name)}"></td>
+    <td class="ctr"><input type="checkbox" class="chk" data-action="toggle" data-ref="${esc(p.ref)}" ${isSel ? 'checked' : ''} ${locked || blocked ? 'disabled' : ''} ${blocked ? `title="${esc(promo.title)}"` : ''} aria-label="Sélectionner ${esc(p.name)}"></td>
     <td><div class="prow">${rowThumb(p.ref)}<div><div class="pname">${esc(p.name)}${promoBadge}</div><div class="psub">${esc(p.ref)}${p.supplier ? ` · ${esc(p.supplier)}` : ''}</div></div></div></td>
     <td>${p.family ? `<span class="chip">${esc(p.family)}</span>` : ''}</td>
     <td class="num">${money(p.priceTtc)}</td>
@@ -1027,11 +1031,68 @@ function toggleProduct(ref) {
   const idx = items.findIndex((i) => i.ref === ref);
   if (idx >= 0) items.splice(idx, 1);
   else {
+    const ov = c ? overlapResolver(c, promoWindowFor(c))(ref) : null;
+    if (ov?.blocked) { notify('warn', `${esc(ref)} : ${esc(ov.title)}.`); return; }
     const p = state.productsByRef.get(ref);
     items.push({ ref, productId: '', name: p?.name || ref, remisePct: 0 });
   }
   touchDraft();
   renderProducts();
+}
+
+// Chevauchements (mêmes règles que server/modules/campaigns/overlap.js) :
+//  - déstockage Sage sans date de fin : prioritaire, l'article ne peut pas entrer dans la campagne ;
+//  - démarque (Sage ou campagne) qui commence le même jour ou plus tard : elle l'emporte, article exclu ;
+//  - démarque qui commence avant : l'article sera retiré de celle-ci à la création des promotions.
+function overlapResolver(c, pw) {
+  if (!c) return () => null;
+  const ownPromoIds = new Set((c.promotions || []).filter((p) => p.promoId).map((p) => Number(p.promoId)));
+  const others = state.campaigns.filter((o) => o.id !== c.id && o.startDate <= c.endDate && o.endDate >= c.startDate);
+  const promoOwner = new Map();
+  const inCampaign = new Map();
+  const pctIn = new Map();
+  for (const o of others) {
+    (o.promotions || []).forEach((p) => { if (p.created && p.promoId) promoOwner.set(Number(p.promoId), o); });
+    (o.items || []).forEach((i) => {
+      const ref = String(i.ref).toUpperCase();
+      const prev = inCampaign.get(ref);
+      if (!prev || o.startDate > prev.startDate) {
+        inCampaign.set(ref, o); // la plus récente décide
+        pctIn.set(ref, Number(i.remisePct) || 0);
+      }
+    });
+  }
+  const byRef = pw?.byRef || new Map();
+  // otherPct : taux de remise de la promotion où se trouve déjà l'article (null si inconnu).
+  let otherPct = null;
+  const make = (kind, title) => ({
+    kind, title, blocked: kind !== 'transfer', otherPct,
+    badge: kind === 'destockage' ? 'red' : kind === 'transfer' ? 'indigo' : 'amber',
+    label: kind === 'destockage' ? 'Déstockage' : kind === 'transfer' ? 'Démarque précédente' : 'Démarque plus récente',
+  });
+  return (refIn) => {
+    const ref = String(refIn).toUpperCase();
+    const s = byRef.get(ref);
+    const sOwn = s && ownPromoIds.has(Number(s.promoId));
+    const sPct = s && Number.isFinite(Number(s.remisePct)) && s.remisePct !== null ? Number(s.remisePct) : null;
+    otherPct = sPct;
+    if (s && !sOwn && s.permanent) {
+      return make('destockage', `En déstockage sans date de fin : « ${s.intitule || 'Promotion Sage'} »${s.promoId ? ` (n° ${s.promoId})` : ''}, prioritaire`);
+    }
+    const o = inCampaign.get(ref) || (s && promoOwner.get(Number(s.promoId))) || null;
+    if (o) {
+      if (pctIn.has(ref)) otherPct = pctIn.get(ref);
+      return o.startDate < c.startDate
+        ? make('transfer', `Dans « ${o.name} » (à partir du ${frDate(o.startDate)}) : sera retiré de cette démarque`)
+        : make('later', `Déjà dans « ${o.name} » qui commence le ${frDate(o.startDate)}`);
+    }
+    if (s && !sOwn) {
+      return s.debut && s.debut >= c.startDate
+        ? make('later', `Déjà dans la promotion Sage « ${s.intitule} » (n° ${s.promoId}) qui commence le ${frDate(s.debut)}`)
+        : make('transfer', `Dans la promotion Sage « ${s.intitule} » (n° ${s.promoId}) : sera retiré de cette promotion`);
+    }
+    return null;
+  };
 }
 
 // Promotions Sage qui chevauchent la période de la campagne, rechargées si les dates changent.
@@ -1054,6 +1115,7 @@ async function loadPromoWindow(key, from, to) {
     state.promoWindow = { key, ready: false, error: e.message, byRef: null };
   }
   if (state.tab === 'products') renderProducts();
+  else if (state.tab === 'decision') renderDecision();
 }
 
 function toggleAllProducts() {
@@ -1097,12 +1159,18 @@ function renderDecision() {
     `${canImport() && !locked ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer XLSX</button>' : ''}
      <button class="btn soft" data-action="export-house"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX House</button>
      <button class="btn soft" data-action="export-decision"><i class="fa-solid fa-table" style="color:#64748b"></i> Tableau XLSX</button>
+     ${can('promotions.apply') && !locked ? '<button class="btn success" data-action="goto-promos"><i class="fa-solid fa-rocket"></i> Créer les promotions</button>' : ''}
      ${nextAction}`);
   const dataHtml = dataStateHtml();
   if (dataHtml) { $('#tab-decision').innerHTML = head + dataHtml; return; }
 
   const lines = draftLines();
   const shownLines = filterSortDecision(lines);
+  // Chevauchements : déstockage prioritaire / démarque plus récente (exclus), démarque précédente (transférés).
+  const pw = locked ? null : promoWindowFor(c);
+  const overlapOf = overlapResolver(locked ? null : c, pw);
+  rights.overlapOf = overlapOf;
+  const overlapLines = lines.map((l) => ({ ...l, ov: overlapOf(l.item.ref) })).filter((l) => l.ov);
   const known = lines.filter((l) => l.m);
   const totals = campaignTotals(known.map((l) => l.m));
   const missing = lines.filter((l) => !l.m);
@@ -1117,6 +1185,8 @@ function renderDecision() {
     </div>
     ${missing.length ? `<div class="notice warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">${missing.length} référence(s) introuvable(s) dans Sage : ${missing.map((l) => esc(l.item.ref)).join(', ')}.</div></div>` : ''}
     ${!lines.length ? `<div class="notice warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">Aucun produit sélectionné. Retournez à l’étape 2 pour cocher des produits.</div><button class="btn sm light" data-action="tab" data-tab="products">Étape 2</button></div>` : ''}
+    ${overlapCard(c, pw, overlapLines, rights)}
+    <div id="promos-panel">${renderPromotionsPanel(c, noRemise)}</div>
     <div class="card">
       <div class="tbl-head">
         <h3>Tableau de décision tarifaire &amp; remises</h3>
@@ -1129,7 +1199,7 @@ function renderDecision() {
           <span class="small muted">${shownLines.length < lines.length ? `${shownLines.length} affiché(s) sur ` : ''}${lines.length} produit(s)</span>
         </div>
       </div>
-      <div class="table-wrap"><table class="tbl"><thead><tr>
+      <div class="table-wrap scroll"><table class="tbl dense"><thead><tr>
         ${sortTh('name', 'Produit')}${sortTh('priceTtc', 'Prix actuel TTC', true)}${sortTh('costHt', 'CMUP HT', true)}${sortTh('stock', 'Stock')}${sortTh('sales3m', 'Ventes 3 m', true)}${sortTh('rotation', 'Rotation')}${sortTh('marginPct', 'Marge init.', true)}
         ${sortTh('remisePct', 'Remise', true)}${sortTh('discountedTtc', 'Prix remisé TTC', true)}${sortTh('discountedMarginPct', 'Marge remisée', true)}<th class="num">Action</th>
       </tr></thead><tbody>
@@ -1139,8 +1209,7 @@ function renderDecision() {
         <td class="num">${money(totals.potentialTtc)}</td><td class="num">${pct(totals.avgDiscountedMarginPct)}</td><td></td></tr></tfoot>` : ''}
       </table></div>
     </div>
-    <p class="small muted">Rotation = ventes des 3 derniers mois ÷ stock (Normandie + Magenta + Expo MA)${state.salesInfo ? `, ventes du ${frDate(state.salesInfo.from)} au ${frDate(state.salesInfo.to)}` : ''}. Prix remisé arrondi au franc. Marge calculée sur le prix HT (TGC déduite) et le CMUP.</p>
-    ${renderPromotionsPanel(c, noRemise)}`;
+    <p class="small muted">Rotation = ventes des 3 derniers mois ÷ stock (Normandie + Magenta + Expo MA)${state.salesInfo ? `, ventes du ${frDate(state.salesInfo.from)} au ${frDate(state.salesInfo.to)}` : ''}. Prix remisé arrondi au franc. Marge calculée sur le prix HT (TGC déduite) et le CMUP.</p>`;
 }
 
 // Recherche (réf., désignation, famille) puis tri par colonne ; les totaux restent calculés sur tout.
@@ -1181,14 +1250,74 @@ function sortTh(key, label, num = false) {
     <button class="th-sort ${on ? 'on' : ''}" data-action="decision-sort" data-key="${key}">${label} <i class="fa-solid ${icon}" aria-hidden="true"></i></button></th>`;
 }
 
+// Liste des articles exclus de la promotion (et de ceux repris d'une démarque précédente), étape 3.
+function overlapCard(c, pw, overlapLines, rights) {
+  if (!c || promotionsCreated(c)) return '';
+  if (pw && !pw.ready) {
+    return pw.error
+      ? `<div class="notice error"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Impossible de vérifier les promotions Sage de la période : ${esc(pw.error)}. Les exclusions seront contrôlées à la création des promotions.</div><button class="btn soft sm" data-action="reload-promo-window">Réessayer</button></div>`
+      : '<div class="notice info"><span class="spin"></span><div class="grow">Vérification des articles en déstockage et des autres démarques…</div></div>';
+  }
+  if (!overlapLines.length) {
+    return '<div class="notice ok"><i class="fa-solid fa-circle-check"></i><div class="grow">Aucun article exclu : aucun produit de la sélection n’est en déstockage ni dans une autre démarque sur la période.</div></div>';
+  }
+  const excluded = overlapLines.filter((l) => l.ov.blocked);
+  const groups = OVERLAP_GROUPS.map((g) => ({ ...g, list: overlapLines.filter((l) => overlapGroup(l) === g.key) })).filter((g) => g.list.length);
+  const pctCell = (v) => (v === null || v === undefined ? '<span class="muted">—</span>' : pct(v, 0));
+  const row = (l) => `<tr>
+      <td><div class="pname">${esc(l.product?.name || l.item.name || l.item.ref)}</div><div class="psub">${esc(l.item.ref)}</div></td>
+      <td>${l.ov.blocked ? '<span class="badge red">Exclu</span>' : '<span class="badge indigo">Transféré ici</span>'}</td>
+      <td class="num">${pctCell(l.ov.otherPct)}</td>
+      <td class="num"><b>${l.item.remisePct > 0 ? pct(l.item.remisePct, 0) : '—'}</b></td>
+      <td class="small">${esc(l.ov.title)}</td></tr>`;
+  const table = (list) => `<div class="table-wrap scroll" style="max-height:340px"><table class="tbl dense"><thead><tr><th>Produit</th><th>Décision</th><th class="num">Remise actuelle</th><th class="num">Remise prévue</th><th>Détail</th></tr></thead>
+      <tbody>${list.map(row).join('')}</tbody></table></div>`;
+  return `<div class="card">
+    <div class="tbl-head">
+      <h3><i class="fa-solid fa-ban" style="color:#dc2626"></i> Articles exclus ou déjà en promotion
+        ${groups.map((g) => `<span class="badge ${g.badge}">${int(g.list.length)} ${esc(g.short)}</span>`).join(' ')}</h3>
+      <div class="actions">
+        <button class="btn soft sm" data-action="export-excluded"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter les listes</button>
+        ${excluded.length && rights.remove ? `<button class="btn light sm" data-action="drop-excluded"><i class="fa-solid fa-trash"></i> Retirer les ${int(excluded.length)} exclus de la sélection</button>` : ''}
+      </div>
+    </div>
+    ${groups.map((g) => `<details class="ov-group" ${g.open ? 'open' : ''}>
+      <summary><span class="badge ${g.badge}">${int(g.list.length)}</span> <b>${esc(g.title)}</b> <span class="small muted">— ${esc(g.hint)}</span></summary>
+      ${table(g.list)}
+    </details>`).join('')}
+  </div>`;
+}
+
+// Listes de l'étape 3 : chaque article concerné apparaît dans une seule liste.
+const OVERLAP_GROUPS = [
+  { key: 'destockage', badge: 'red', short: 'en déstockage', open: true, title: 'Articles en déstockage', hint: 'promotion Sage sans date de fin, prioritaire : exclus de cette campagne' },
+  { key: 'rate', badge: 'amber', short: 'autre taux', open: true, title: 'Articles avec un autre taux de remise', hint: 'déjà dans une autre démarque à un taux différent de celui prévu ici' },
+  { key: 'later', badge: 'amber', short: 'démarque plus récente', open: false, title: 'Articles dans une démarque plus récente', hint: 'même taux, la démarque qui commence plus tard est conservée : exclus' },
+  { key: 'transfer', badge: 'indigo', short: 'repris', open: false, title: 'Articles repris d’une démarque précédente', hint: 'même taux, retirés de la démarque précédente à la création des promotions' },
+];
+function overlapGroup(l) {
+  if (l.ov.kind === 'destockage') return 'destockage';
+  const other = l.ov.otherPct;
+  if (other !== null && other !== undefined && Math.abs(Number(other) - Number(l.item.remisePct || 0)) > 0.01) return 'rate';
+  return l.ov.kind;
+}
+
+function decisionOverlapLines() {
+  const c = getActive();
+  const overlapOf = overlapResolver(c, c ? promoWindowFor(c) : null);
+  return draftLines().map((l) => ({ ...l, ov: overlapOf(l.item.ref) })).filter((l) => l.ov);
+}
+
 function decisionRow({ item, product: p, m }, rights) {
   if (!p) {
     return `<tr><td><div class="pname">${esc(item.name || item.ref)}</div><div class="psub">${esc(item.ref)} · introuvable dans Sage</div></td><td colspan="9"></td>
       <td class="num">${!rights.remove ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>`}</td></tr>`;
   }
   const alert = m.marginAlert && item.remisePct > 0;
-  return `<tr>
-    <td><div class="prow">${rowThumb(p.ref)}<div><div class="pname">${esc(p.name)}</div><div class="psub">${esc(p.ref)}${p.taxKnown ? ` · TGC ${int(p.taxRate)} %` : ' · <span class="bad-t">TGC inconnue</span>'}</div></div></div></td>
+  const ov = rights.overlapOf ? rights.overlapOf(item.ref) : null;
+  const ovBadge = ov ? ` <span class="badge ${ov.badge}" title="${esc(ov.title)}">${ov.blocked ? 'Exclu · ' : ''}${esc(ov.label)}</span>` : '';
+  return `<tr class="${ov?.blocked ? 'excluded' : ''}">
+    <td><div class="prow">${rowThumb(p.ref)}<div><div class="pname">${esc(p.name)}</div>${ovBadge ? `<div>${ovBadge}</div>` : ''}<div class="psub">${esc(p.ref)}${p.taxKnown ? ` · TGC ${int(p.taxRate)} %` : ' · <span class="bad-t">TGC inconnue</span>'}</div></div></div></td>
     <td class="num">${money(p.priceTtc)}</td>
     ${costCell(p)}
     <td><b>${int(p.stock)} u.</b><div class="psub">${depotDetail(p)}</div></td>
@@ -1430,6 +1559,8 @@ function renderPromotionsPanel(c, noRemise) {
     ${!promos.length && groups.size ? `<p class="small muted">${groups.size} promotion(s) à créer : ${[...groups.entries()].sort((a, b) => a[0] - b[0]).map(([r, n]) => `−${r} % (${n} produit${n > 1 ? 's' : ''})`).join(' · ')}${noRemise ? ` · ${noRemise} produit(s) sans remise ne seront pas mis en promotion` : ''}.</p>` : ''}
     ${!groups.size && !promos.length ? '<p class="small muted">Saisissez au moins une remise pour préparer les promotions.</p>' : ''}
     ${list}
+    ${(c.overlapTransferred || []).map((t) => `<div class="notice info" style="margin-top:12px"><i class="fa-solid fa-right-left"></i><div class="grow">${t.refs.length} article(s) transféré(s) vers la démarque « ${esc(t.toName)} » le ${new Date(t.at).toLocaleDateString('fr-FR')} et retiré(s) de cette campagne : ${t.refs.slice(0, 12).map(esc).join(', ')}${t.refs.length > 12 ? ' …' : ''}</div></div>`).join('')}
+    ${c.overlapExcluded?.length ? `<div class="notice warn" style="margin-top:12px"><i class="fa-solid fa-ban"></i><div class="grow">${c.overlapExcluded.length} article(s) exclu(s) à la création (déstockage prioritaire ou démarque plus récente) : ${c.overlapExcluded.slice(0, 12).map((x) => `${esc(x.ref)} <span class="muted">(${esc(x.label)})</span>`).join(', ')}${c.overlapExcluded.length > 12 ? ' …' : ''}</div></div>` : ''}
   </div>`;
 }
 
@@ -1441,25 +1572,52 @@ async function applyPromotions() {
     ({ json: plan } = await api(`/api/campaigns/${encodeURIComponent(c.id)}/promotions/plan`));
   } catch (e) { notify('error', esc(e.message)); return; }
   if (!plan.toCreate?.length) { notify('info', 'Aucune nouvelle promotion à créer.'); return; }
+  let ov;
+  try {
+    ({ json: ov } = await api(`/api/campaigns/${encodeURIComponent(c.id)}/overlaps`));
+  } catch (e) { notify('error', esc(e.message)); return; }
+  const excludedSet = new Set((ov.excluded || []).map((x) => x.ref));
   const lines = draftLines();
-  const alerts = lines.filter((l) => l.m?.marginAlert && l.item.remisePct > 0).length;
+  const alerts = lines.filter((l) => l.m?.marginAlert && l.item.remisePct > 0 && !excludedSet.has(l.item.ref)).length;
+  const listRefsShort = (refs) => `${refs.slice(0, 12).map(esc).join(', ')}${refs.length > 12 ? ` … (+${refs.length - 12})` : ''}`;
+  const byReason = new Map();
+  (ov.excluded || []).forEach((x) => { if (!byReason.has(x.label)) byReason.set(x.label, []); byReason.get(x.label).push(x.ref); });
+  const transfers = [
+    ...(ov.transfers?.campaigns || []).map((t) => `<li>« ${esc(t.name)} » (du ${frDate(t.startDate)}) : ${t.refs.length} article(s) retiré(s) de la liste — ${listRefsShort(t.refs)}</li>`),
+    ...(ov.transfers?.sage || []).map((p) => `<li>Promotion Sage n° ${p.promoId}${p.intitule ? ` « ${esc(p.intitule)} »` : ''} : ${p.refs.length} article(s) retiré(s) (+ prix spécifiques PrestaShop)</li>`),
+  ];
+  const overlapHtml = `
+    ${byReason.size ? `<div class="notice warn" style="margin-top:12px"><i class="fa-solid fa-ban"></i><div class="grow"><b>${excludedSet.size} article(s) exclu(s) de cette campagne</b> (ils restent dans leur promotion actuelle) :
+      <ul style="margin:6px 0 0 18px">${[...byReason.entries()].map(([label, refs]) => `<li>${esc(label)} : ${listRefsShort(refs)}</li>`).join('')}</ul></div></div>` : ''}
+    ${transfers.length ? `<div class="notice error" style="margin-top:12px"><i class="fa-solid fa-right-left"></i><div class="grow"><b>Démarque précédente</b> : ces articles passent dans cette campagne et sont d’abord <b>retirés</b> de :
+      <ul style="margin:6px 0 0 18px">${transfers.join('')}</ul><div class="psub">Retrait réel dans Sage et PrestaShop, non réversible automatiquement.</div></div></div>` : ''}
+    ${ov.sageChecked === false ? '<div class="notice warn" style="margin-top:12px"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">Promotions Sage non vérifiées sur ce serveur : seuls les chevauchements entre campagnes sont pris en compte.</div></div>' : ''}`;
   const body = `
     <p class="muted" style="margin-bottom:12px">Les promotions suivantes vont être <b>créées réellement dans Sage</b>, puis appliquées en prix spécifiques sur <b>PrestaShop</b>. Elles seront actives en caisse et sur le site pendant la période.</p>
-    <div class="promo-list">${plan.toCreate.map((p) => `<div class="promo-row"><span class="pct">−${String(p.remisePct).replace('.', ',')} %</span>
-      <div class="grow"><b>${esc(p.intitule)}</b><div class="psub">${p.refs.length} référence(s) · du ${frDate(p.dateDebut)} au ${frDate(p.dateFin)}</div></div></div>`).join('')}</div>
+    <div class="promo-list">${plan.toCreate.map((p) => {
+      const n = p.refs.filter((r) => !excludedSet.has(r)).length;
+      return `<div class="promo-row"><span class="pct">−${String(p.remisePct).replace('.', ',')} %</span>
+      <div class="grow"><b>${esc(p.intitule)}</b><div class="psub">${n} référence(s)${n < p.refs.length ? ` (${p.refs.length - n} exclue(s))` : ''} · du ${frDate(p.dateDebut)} au ${frDate(p.dateFin)}</div></div></div>`;
+    }).join('')}</div>
+    ${overlapHtml}
     ${alerts ? `<div class="notice warn" style="margin-top:12px"><i class="fa-solid fa-triangle-exclamation"></i><div class="grow">${alerts} produit(s) ont une marge remisée inférieure à ${MARGIN_ALERT_PCT} %.</div></div>` : ''}`;
-  const ok = await confirmModal('Créer les promotions ?', body, 'Créer les promotions');
+  const ok = await confirmModal('Créer les promotions ?', body, transfers.length ? 'Retirer de la démarque précédente et créer' : 'Créer les promotions');
   if (!ok) return;
   const btn = document.querySelector('[data-action="apply-promos"]');
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Création en cours (Sage puis PrestaShop)…'; }
   try {
     const { status, json } = await api(`/api/campaigns/${encodeURIComponent(c.id)}/promotions/apply`, { method: 'POST', body: { baseUpdatedAt: c.updatedAt }, timeoutMs: 16 * 60_000 });
     if (json.campaign) { replaceCampaign(json.campaign); resetDraft(); }
-    notify(status === 200 ? 'ok' : 'warn', esc(json.message || (status === 200 ? 'Promotions créées.' : 'Création partielle : voir le détail.')), { sticky: status !== 200 });
+    (json.campaigns || []).forEach(replaceCampaign);
+    const moved = (json.overlaps?.transfers?.campaigns || []).reduce((a, t) => a + t.refs.length, 0) + (json.overlaps?.transfers?.sage || []).filter((p) => !p.campaignId).reduce((a, p) => a + p.refs.length, 0);
+    const extra = [json.overlaps?.excluded?.length ? `${json.overlaps.excluded.length} article(s) exclu(s)` : '', moved ? `${moved} article(s) retiré(s) de la démarque précédente` : ''].filter(Boolean).join(' · ');
+    notify(status === 200 ? 'ok' : 'warn', `${esc(json.message || (status === 200 ? 'Promotions créées.' : 'Création partielle : voir le détail.'))}${extra ? `<br>${esc(extra)}.` : ''}`, { sticky: status !== 200 });
   } catch (e) {
     if (e instanceof AuthError) return showLogin();
+    if (e.payload?.campaign) { replaceCampaign(e.payload.campaign); resetDraft(); }
     notify('error', esc(e.message), { sticky: true });
   }
+  state.promoWindow = null;
   render();
 }
 
@@ -2273,6 +2431,25 @@ function exportDecision() {
     rows: lines.map(({ item, product: p, m }) => [...productCells(p, m), item.remisePct, m.discountedTtc, finite(m.discountedMarginPct), m.unitMarginHt === null ? null : Math.round(m.unitMarginHt)]),
   }, 'export-decision');
 }
+function exportExcluded() {
+  const c = getActive();
+  const lines = decisionOverlapLines();
+  if (!c || !lines.length) { notify('info', 'Aucun article exclu.'); return; }
+  const order = new Map(OVERLAP_GROUPS.map((g, i) => [g.key, i]));
+  lines.sort((a, b) => order.get(overlapGroup(a)) - order.get(overlapGroup(b)) || a.item.ref.localeCompare(b.item.ref));
+  downloadXlsx(`exclus-${slug(c.name)}.xlsx`, {
+    title: `${c.name} · articles exclus ou déjà en promotion (${frDate(c.startDate)} → ${frDate(c.endDate)})`,
+    subtitle: exportSubtitle(),
+    sheetName: 'Exclus',
+    columns: [{ label: 'Liste', type: 'text' }, { label: 'Référence', type: 'text' }, { label: 'Désignation', type: 'text' }, { label: 'Famille', type: 'text' }, { label: 'Stock', type: 'int' },
+      { label: 'Prix TTC', type: 'money' }, { label: 'Remise actuelle', type: 'pct0' }, { label: 'Remise prévue', type: 'pct0' }, { label: 'Décision', type: 'text' }, { label: 'Détail', type: 'text' }],
+    rows: lines.map((l) => {
+      const { item, product: p, ov } = l;
+      return [OVERLAP_GROUPS.find((g) => g.key === overlapGroup(l))?.title || '', item.ref, p?.name || item.name || '', p?.family || '', p ? p.stock : null, p ? p.priceTtc : null,
+        ov.otherPct ?? null, item.remisePct, ov.blocked ? 'Exclu' : 'Retiré de la démarque précédente', ov.title];
+    }),
+  }, 'export-excluded');
+}
 // Colonnes communes aux exports Excel (catalogue, tableau des remises) : coût, stock, ventes, couverture.
 function statusLabel(m) {
   const lvl = m.status === 'surstock' && m.surstockLevel ? SURSTOCK_LEVELS[m.surstockLevel - 1] : null;
@@ -2849,7 +3026,19 @@ document.addEventListener('click', (ev) => {
   else if (action === 'delete') deleteCampaign(el.dataset.id);
   else if (action === 'toggle') toggleProduct(el.dataset.ref);
   else if (action === 'toggle-all') toggleAllProducts();
-  else if (action === 'reload-promo-window') { state.promoWindow = null; renderProducts(); }
+  else if (action === 'reload-promo-window') { state.promoWindow = null; if (state.tab === 'decision') renderDecision(); else renderProducts(); }
+  else if (action === 'export-excluded') exportExcluded();
+  else if (action === 'goto-promos') {
+    if (state.dirty) notify('warn', 'Enregistrez la campagne avant de créer les promotions.');
+    document.getElementById('promos-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  else if (action === 'drop-excluded') {
+    const drop = new Set(decisionOverlapLines().filter((l) => l.ov.blocked).map((l) => l.item.ref));
+    if (!drop.size || !window.confirm(`Retirer ${drop.size} article(s) exclu(s) de la sélection de la campagne ?`)) return;
+    state.draftItems = (state.draftItems || []).filter((i) => !drop.has(i.ref));
+    setDirty(true); renderDecision();
+    notify('ok', `${int(drop.size)} article(s) exclu(s) retiré(s) de la sélection : enregistrez la campagne.`);
+  }
   else if (action === 'more') { state.catalog.limit += 150; renderProducts(); }
   else if (action === 'remove') {
     state.draftItems = (state.draftItems || []).filter((i) => i.ref !== el.dataset.ref);
@@ -2859,8 +3048,11 @@ document.addEventListener('click', (ev) => {
     const v = Number($('#globalRemise')?.value);
     if ($('#globalRemise')?.value === '' || !Number.isFinite(v) || v < 0 || v > 90) { notify('warn', 'Saisissez une remise globale entre 0 et 90 %.'); return; }
     // Avec une recherche active, seuls les produits affichés reçoivent la remise.
+    // Les articles exclus (déstockage, démarque plus récente) ne reçoivent pas la remise globale.
+    const blocked = new Set(decisionOverlapLines().filter((l) => l.ov.blocked).map((l) => l.item.ref));
     const shown = new Set(filterSortDecision(draftLines()).map((l) => l.item.ref));
-    (state.draftItems || []).forEach((i) => { if (shown.has(i.ref)) i.remisePct = Math.round(v); });
+    (state.draftItems || []).forEach((i) => { if (shown.has(i.ref) && !blocked.has(i.ref)) i.remisePct = Math.round(v); });
+    if (blocked.size) notify('info', `${int(blocked.size)} article(s) exclu(s) n’ont pas reçu la remise globale.`);
     setDirty(true); renderDecision();
   }
   else if (action === 'decision-sort') {

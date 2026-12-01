@@ -34,6 +34,8 @@ export function buildReportRows(report, productsByRef = new Map(), depotByNo = {
       family: p?.family || '',
       supplier: p?.supplier || '',
       promotion: it.promotion?.intitule || '',
+      // Article transféré vers la démarque suivante : ventes comptées jusqu'à la veille de celle-ci.
+      transfer: it.transferred ? `${it.transferred.toName || 'démarque suivante'} (ventes jusqu’au ${it.transferred.until.split('-').reverse().join('/')})` : '',
       remisePct: it.remisePct || 0,
       priceTtc,
       discountedTtc: isNum(priceTtc) ? Math.round(priceTtc * (1 - (it.remisePct || 0) / 100)) : null,
@@ -95,6 +97,7 @@ export const REPORT_COLUMNS = [
   { key: 'family', group: 'Produit', label: 'Famille', type: 'text', get: (r) => r.family },
   { key: 'supplier', group: 'Produit', label: 'Fournisseur', type: 'text', get: (r) => r.supplier },
   { key: 'promotion', group: 'Produit', label: 'Promotion Sage', type: 'text', get: (r) => r.promotion },
+  { key: 'transfer', group: 'Produit', label: 'Transféré vers', type: 'text', get: (r) => r.transfer },
   { key: 'remisePct', group: 'Produit', label: 'Remise', type: 'pct0', get: (r) => r.remisePct, def: true },
   { key: 'priceTtc', group: 'Produit', label: 'Prix TTC (fiche)', type: 'money', get: (r) => r.priceTtc },
   { key: 'discountedTtc', group: 'Produit', label: 'Prix remisé TTC', type: 'money', get: (r) => r.discountedTtc },

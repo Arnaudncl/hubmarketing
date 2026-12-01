@@ -22,6 +22,9 @@ encaissements-email-service/node_modules/
 *.bak
 *.bak-*
 
+# Business exports with costs and margins — never commit
+/exports/House_Stock-Ventes-Entrees_*.xlsx
+
 # Editor / OS
 .vscode/*
 !.vscode/extensions.json

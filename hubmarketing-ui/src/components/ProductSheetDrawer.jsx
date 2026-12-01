@@ -178,6 +178,9 @@ export default function ProductSheetDrawer({ product, onClose, closeOnEscape = t
   const stockSage = toNum(product?.stockSage ?? product?.stock);
   const stockPresta = toNum(product?.stockPresta);
   const price = toNum(product?.priceShop || product?.priceSageTtc || product?.priceTTC);
+  // Déclinaisons PrestaShop (prix TTC + stock), triées par prix croissant.
+  const variations = useMemo(() => (Array.isArray(product?.variations) ? product.variations : [])
+    .slice().sort((a, b) => toNum(a.priceTtc) - toNum(b.priceTtc)), [product]);
   const facts = [
     ["Fournisseur", product?.supplier || "—"],
     ["Réf. fournisseur", product?.supplierRef || "—"],
@@ -186,7 +189,7 @@ export default function ProductSheetDrawer({ product, onClose, closeOnEscape = t
     ["Dimensions", product?.dimensions || product?.dimensionsSage || "—"],
     ["1re arrivée", fmtDate(String(product?.firstArrivalAt || "").slice(0, 10))],
     ["Dernière arrivée", fmtDate(String(product?.lastArrivalAt || "").slice(0, 10))],
-    ["Déclinaisons", refs.length > 1 ? refs.join(", ") : "—"],
+    ...(variations.length ? [] : [["Déclinaisons", refs.length > 1 ? refs.join(", ") : "—"]]),
   ];
 
   return <aside ref={panelRef} tabIndex={-1} className="psd" role="complementary" aria-label={`Fiche produit ${ref}`}>
@@ -217,6 +220,25 @@ export default function ProductSheetDrawer({ product, onClose, closeOnEscape = t
           <div><span>Ventes 12 m</span><strong>{fmtQty(toNum(product?.salesSage) + toNum(product?.salesPresta))}</strong></div>
         </div>
         <dl className="psd-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+        {variations.length > 0 && <section className="psd-variations" aria-label="Déclinaisons">
+          <h3>Déclinaisons <span>{variations.length}</span></h3>
+          <ul className="psd-list">
+            {variations.map((v) => {
+              const stockSageV = toNum(v.stockSage);
+              const stockShopV = toNum(v.stockPresta);
+              return <li key={v.id || v.ref} className={`psd-row${stockSageV <= 0 && stockShopV <= 0 ? " psd-row-out" : ""}`}>
+                <div className="psd-row-main">
+                  <strong>{v.label || v.ref || "—"}{v.isDefault ? <em className="psd-badge">Défaut</em> : null}</strong>
+                  <span>{v.ref || "—"}</span>
+                </div>
+                <div className="psd-row-side">
+                  <strong>{toNum(v.priceTtc) ? money(toNum(v.priceTtc)) : "—"}</strong>
+                  <span>Sage {fmtQty(stockSageV)} · Boutique {fmtQty(stockShopV)}</span>
+                </div>
+              </li>;
+            })}
+          </ul>
+        </section>}
         <div className="psd-shortcuts">
           <button onClick={() => setTab("sales")}><i className="fa-solid fa-cart-shopping" /> Documents de vente</button>
           <button onClick={() => setTab("purchases")}><i className="fa-solid fa-truck" /> Achats par fournisseur</button>

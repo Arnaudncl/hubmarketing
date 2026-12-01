@@ -29,6 +29,8 @@ import { createArticlePreparationRouter, articleIdentity } from './modules/artic
 import { createNativeArticleClient } from './modules/article-creation/native-client.js';
 import { createArticleSql } from './modules/article-creation/sage-sql.js';
 import { createSageSalesClient } from './modules/sales/client.js';
+import { createCheckoutConnector } from './modules/checkout/client.js';
+import { createCheckoutRouter } from './modules/checkout/router.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
 import { createPushService } from './modules/push/service.js';
 import {
@@ -40,6 +42,16 @@ import {
   isWriteBlockedInScope,
   sageDbCookie,
 } from './modules/sage-db-scope.js';
+import {
+  sql,
+  getSqlDriver,
+  createSagePools,
+  sanitizeSageDatabaseName,
+  resolveConnectionStringDatabase,
+  replaceConnectionStringDatabase,
+  quoteSqlIdent,
+  quoteSqlMultipartIdent,
+} from './modules/sage-pool.js';
 import { parseTablePlan, createAssistantTable, selectSalesTableRows } from './modules/assistant-tables.js';
 
 const app = express();
@@ -445,58 +457,7 @@ const parseJson = (raw, fallback = null) => {
     return fallback;
   }
 };
-const normalizeSageDatabaseName = (value = '') => String(value || '').trim();
-const sanitizeSageDatabaseName = (value = '') => {
-  const clean = normalizeSageDatabaseName(value);
-  if (!clean) return '';
-  if (!/^[A-Za-z0-9_.\- ]+$/.test(clean)) return '';
-  return clean;
-};
-const readConnectionStringValue = (connectionString = '', key = '') => {
-  const targetKey = String(key || '').trim().toLowerCase();
-  if (!targetKey) return '';
-  const parts = String(connectionString || '').split(';');
-  for (const partRaw of parts) {
-    const part = String(partRaw || '').trim();
-    if (!part) continue;
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const partKey = part.slice(0, idx).trim().toLowerCase();
-    if (partKey !== targetKey) continue;
-    return part.slice(idx + 1).trim();
-  }
-  return '';
-};
-const resolveConnectionStringDatabase = (connectionString = '') => (
-  readConnectionStringValue(connectionString, 'Database')
-  || readConnectionStringValue(connectionString, 'Initial Catalog')
-  || ''
-);
-const replaceConnectionStringDatabase = (connectionString = '', databaseName = '') => {
-  const cleanDb = sanitizeSageDatabaseName(databaseName);
-  if (!cleanDb) return String(connectionString || '');
-  const raw = String(connectionString || '').trim();
-  if (!raw) return `Database=${cleanDb};`;
-  let replaced = false;
-  const parts = raw
-    .split(';')
-    .map((partRaw) => {
-      const part = String(partRaw || '').trim();
-      if (!part) return '';
-      const idx = part.indexOf('=');
-      if (idx <= 0) return part;
-      const key = part.slice(0, idx).trim();
-      const lowerKey = key.toLowerCase();
-      if (lowerKey === 'database' || lowerKey === 'initial catalog') {
-        replaced = true;
-        return `${key}=${cleanDb}`;
-      }
-      return part;
-    })
-    .filter(Boolean);
-  if (!replaced) parts.push(`Database=${cleanDb}`);
-  return `${parts.join(';')};`;
-};
+// Helpers de nom de base / chaîne de connexion : voir modules/sage-pool.js.
 const parseSageDevPresetDatabases = () => {
   const raw = String(process.env.SAGE_DEV_DB_PRESETS || process.env.SAGE_DEV_DATABASES || '').trim();
   const json = raw.startsWith('[') ? parseJson(raw, []) : null;
@@ -624,6 +585,29 @@ const buildActiveDbConfig = () => ({
   },
 });
 let dbConfig = buildActiveDbConfig();
+// Pools SQL Sage (principal, bases de session admin, HOUSE_REPORTING, synchro) : voir modules/sage-pool.js.
+// Créés ici, avant les routeurs, pour que les appels déclenchés à leur construction trouvent les pools.
+const {
+  reportingEnabled: SAGE_REPORTING_ENABLED,
+  reportingSyncEnabled: REPORTING_SYNC_ENABLED,
+  buildScopedDbConfig,
+  getScopedSagePool,
+  getPool,
+  closeSqlPool,
+  runQuery,
+  getReportingPool,
+  runReportingQuery,
+  getReportingSyncPool,
+  runReportingSyncQuery,
+} = createSagePools({
+  getDbConfig: () => dbConfig,
+  defaultConnectionString: DEFAULT_SAGE_CONNECTION_STRING,
+  isConnectorEnabled: () => isSageConnectorEnabled(),
+  globalDatabase: () => globalSageDatabase(),
+  connectTimeoutMs: SQL_CONNECT_TIMEOUT_MS,
+  requestTimeoutMs: SQL_REQUEST_TIMEOUT_MS,
+  poolMax: SQL_POOL_MAX,
+});
 
 const TABLE_PRODUCTS = process.env.SAGE_TABLE_PRODUCTS || 'F_ARTICLE';
 const TABLE_ART_COMPTA = process.env.SAGE_TABLE_ART_COMPTA || 'F_ARTCOMPTA';
@@ -1916,6 +1900,7 @@ app.use('/api', (req, res, next) => {
   // /api/campaigns et /api/inventaire appliquent leur propre contrôle (connexion avec mot de passe + droits par rôle).
   if (req.path === '/campaigns' || req.path.startsWith('/campaigns/')) return next();
   if (req.path === '/inventaire' || req.path.startsWith('/inventaire/')) return next();
+  if (req.path.startsWith('/encaissement/')) return next(); // caisse : même contrôle que Magasin
   if (req.path.startsWith('/portal/')) return next(); // portail http://house/ : même contrôle que Campagnes
   if (req.method === 'GET'
     && (CAMPAIGNS_PAGE_READS.has(req.path) || CAMPAIGNS_PAGE_READ_PREFIXES.some((p) => req.path.startsWith(p)))
@@ -2324,6 +2309,21 @@ const campaignsRouter = createCampaignsRouter({
     );
     return { status: response.status, json: await response.json().catch(() => ({})) };
   },
+  // Chevauchements : promotions Sage de la période (déstockage sans date de fin, démarque précédente).
+  fetchPromoRowsInWindow: (from, to) => fetchPromoRowsInWindow(from, to),
+  // 2e démarque : retire les articles de la promotion précédente (+ prix spécifiques PrestaShop).
+  removeRefsFromPromotions: async (items) => {
+    const response = await fetchWithTimeout(
+      `http://127.0.0.1:${PORT}/api/sage/promotions/remove-refs-batch`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ items, cleanupPrestaSpecificPrices: true }),
+      },
+      15 * 60 * 1000
+    );
+    return { status: response.status, json: await response.json().catch(() => ({})) };
+  },
 });
 app.use('/api/campaigns', campaignsRouter);
 // Notifications push des applis installées sur smartphone (abonnements par appareil, destinataires selon les droits).
@@ -2384,6 +2384,23 @@ app.use('/api/inventaire', createInventoryRouter({
   scopedDatabase: () => scopedSageDatabase(),
   sageApi: sageStockApi,
   sageSalesApi: createSageSalesClient({ baseUrl: String(process.env.SAGE_SALES_API_URL || SAGE_STOCK_API_URL) }),
+}));
+// Caisse (/encaissement) : réglages explicites et sans valeur par défaut pour l'écriture. Sans eux, la page reste en démo.
+app.use('/api/encaissement', createCheckoutRouter({
+  identify: (req) => campaignsRouter.identify(req),
+  log: (entry) => campaignsRouter.log(entry),
+  runQueryOn: async (database, query, params = {}) => {
+    const req = (await getScopedSagePool(database)).request();
+    Object.entries(params).forEach(([k, v]) => req.input(k, v));
+    return (await req.query(query)).recordset;
+  },
+  connector: createCheckoutConnector({ baseUrl: process.env.CHECKOUT_SAGE_API_URL }),
+  dataDir: OFFLINE_CACHE_DIR,
+  database: process.env.CHECKOUT_DATABASE,
+  depot: String(process.env.CHECKOUT_DEPOT || 'MGT').trim(),
+  clientCodes: String(process.env.CHECKOUT_CLIENTS || '1000017,1000018').split(',').map((s) => s.trim()).filter(Boolean),
+  taxRate: Number(process.env.CHECKOUT_TAX_RATE || 11),
+  till: String(process.env.CHECKOUT_TILL || 'C1').trim().slice(0, 3),
 }));
 // Création d’articles : lectures SQL en lecture seule dans la base choisie (HOUSE ou HOUSE_TEST),
 // rapides comparées au pont natif ; les écritures passent toujours par le pont Objets Métiers.
@@ -2472,10 +2489,11 @@ const uploadAssistantXlsx = multer({
 });
 
 app.get('/', (req, res) => {
-  // http://house (alias DNS -> PCARNAUD2, relayé par H-Flow sur le port 80) : portail des outils.
+  // http://house et http://outils.house-store.com (alias DNS -> PCARNAUD2, relayés par H-Flow sur le
+  // port 80) : portail des outils.
   // Les anciens noms du planificateur (house-campagne, campagnes:4000) mènent toujours à /campagne.
   const host = String(req.hostname || '');
-  if (/^house(\.|$)/i.test(host)) return res.sendFile(path.join(PORTAL_PAGE_DIR, 'index.html'));
+  if (/^(house|outils)(\.|$)/i.test(host)) return res.sendFile(path.join(PORTAL_PAGE_DIR, 'index.html'));
   if (/^(campagnes|house-campagne)(\.|$)/i.test(host)) return res.redirect(302, '/campagne');
   res.json({
     ok: true,
@@ -2549,8 +2567,6 @@ if (WEB_DIST_AVAILABLE) {
   });
 }
 
-let pool;
-let sql;
 const responseCache = new Map();
 const inFlightCache = new Map();
 let lastSyncRunAt = 0;
@@ -2562,110 +2578,12 @@ function isSageConnectorEnabled() {
   return !!SAGE_CONNECTOR_URL;
 }
 
-async function getSqlDriver() {
-  if (sql) return sql;
-  const mod = await import('mssql/msnodesqlv8.js');
-  sql = mod?.default || mod;
-  return sql;
-}
-
-async function closeSqlPool() {
-  if (!pool) return;
-  try {
-    if (pool?.connected) await pool.close();
-  } catch {}
-  pool = null;
-}
-
-// Base de reporting isolée (HOUSE_REPORTING) : lecture seule, sans FILESTREAM,
-// alimentée par synchro depuis HOUSE. Ne jamais l'utiliser pour une écriture,
-// et ne jamais retomber sur getPool()/runQuery() si elle est indisponible
-// (voir plan d'architecture §20 - pas de fallback silencieux vers HOUSE prod).
-let reportingPool;
-const SAGE_REPORTING_CONNECTION_STRING = process.env.SAGE_REPORTING_CONNECTION_STRING || '';
-const SAGE_REPORTING_ENABLED = !!SAGE_REPORTING_CONNECTION_STRING;
-const reportingDbConfig = {
-  connectionString: SAGE_REPORTING_CONNECTION_STRING,
-  connectionTimeout: SQL_CONNECT_TIMEOUT_MS,
-  requestTimeout: SQL_REQUEST_TIMEOUT_MS,
-  pool: {
-    max: SQL_POOL_MAX,
-    min: 0,
-    idleTimeoutMillis: 30_000,
-  },
-  options: {
-    trustServerCertificate: true,
-  },
-};
-
-// HOUSE_REPORTING ne contient que HOUSE. Quand l'administrateur consulte une autre base (ex. EXP_REDSTORE),
-// les lectures « reporting » portent directement sur cette base (mêmes tables Sage, requêtes en lecture seule),
-// et la synchro vers HOUSE_REPORTING est refusée.
-const assertNoScopedSageDatabase = (what) => {
-  const scopedDb = scopedSageDatabase();
-  if (scopedDb) throw new Error(`${what} indisponible sur la base ${scopedDb} (il ne couvre que ${globalSageDatabase()}).`);
-};
-
-async function getReportingPool() {
-  const scopedDb = scopedSageDatabase();
-  if (scopedDb) return getScopedSagePool(scopedDb, { reporting: true });
-  if (!SAGE_REPORTING_ENABLED) {
-    throw new Error('Reporting SQL non configuré (SAGE_REPORTING_CONNECTION_STRING manquant).');
-  }
-  if (reportingPool?.connected) return reportingPool;
-  const sqlDriver = await getSqlDriver();
-  reportingPool = await new sqlDriver.ConnectionPool(reportingDbConfig).connect();
-  return reportingPool;
-}
-
-async function closeReportingPool() {
-  if (!reportingPool) return;
-  try {
-    if (reportingPool?.connected) await reportingPool.close();
-  } catch {}
-  reportingPool = null;
-}
-
-async function runReportingQuery(query, params = {}) {
-  const p = await getReportingPool();
-  const req = p.request();
-  Object.entries(params).forEach(([k, v]) => req.input(k, v));
-  const result = await req.query(query);
-  return result.recordset;
-}
+// Driver, pools (principal, HOUSE_REPORTING, compte de synchro) et runQuery/runReportingQuery/
+// runReportingSyncQuery : voir modules/sage-pool.js (créés après dbConfig).
 
 // ===== Synchro incrémentale : HOUSE (SRV-SAGE, source officielle) -> HOUSE_REPORTING =====
 // Lecture sur la source via le pool principal (runQuery, déjà utilisé partout ailleurs).
 // Écriture sur HOUSE_REPORTING via un compte dédié (reporting_sync), jamais sur HOUSE.
-let reportingSyncPool;
-const SAGE_REPORTING_SYNC_CONNECTION_STRING = process.env.SAGE_REPORTING_SYNC_CONNECTION_STRING || '';
-const REPORTING_SYNC_ENABLED = !!SAGE_REPORTING_SYNC_CONNECTION_STRING;
-const reportingSyncDbConfig = {
-  connectionString: SAGE_REPORTING_SYNC_CONNECTION_STRING,
-  connectionTimeout: SQL_CONNECT_TIMEOUT_MS,
-  requestTimeout: SQL_REQUEST_TIMEOUT_MS,
-  pool: { max: 2, min: 0, idleTimeoutMillis: 30_000 },
-  options: { trustServerCertificate: true },
-};
-
-async function getReportingSyncPool() {
-  assertNoScopedSageDatabase('Synchro reporting');
-  if (!REPORTING_SYNC_ENABLED) {
-    throw new Error('Reporting sync SQL non configuré (SAGE_REPORTING_SYNC_CONNECTION_STRING manquant).');
-  }
-  if (reportingSyncPool?.connected) return reportingSyncPool;
-  const sqlDriver = await getSqlDriver();
-  reportingSyncPool = await new sqlDriver.ConnectionPool(reportingSyncDbConfig).connect();
-  return reportingSyncPool;
-}
-
-async function runReportingSyncQuery(query, params = {}) {
-  const p = await getReportingSyncPool();
-  const req = p.request();
-  Object.entries(params).forEach(([k, v]) => req.input(k, v));
-  const result = await req.query(query);
-  return result.recordset;
-}
 
 // msnodesqlv8 est peu fiable sur l'inférence/le typage natif des paramètres (NULL,
 // precision decimal, binaire...). Plutôt que de lutter contre le driver, on suit le
@@ -2756,6 +2674,9 @@ const REPORTING_SAGE_ENTITIES = REPORTING_SYNC_ENTITIES.filter((e) => !e.deltaIs
 // Relecture des dernières minutes à chaque passage : une transaction peut valider après qu'une autre,
 // plus récente, a déjà fait avancer le curseur.
 const REPORTING_SYNC_OVERLAP_MS = Number(process.env.REPORTING_SYNC_OVERLAP_MS || 2 * 60 * 1000);
+// Au-delà de ce nombre de lignes dans la marge, c'est une modification en masse déjà copiée : pas de relecture
+// (constaté le 03/11/2026 : 4 134 articles relus à chaque passage, API figée jusqu'à 2 min).
+const REPORTING_SYNC_OVERLAP_MAX_ROWS = Number(process.env.REPORTING_SYNC_OVERLAP_MAX_ROWS || 500);
 // Un curseur cbModification est une date en ms (> 2001) ; en dessous, c'est un ancien curseur cbMarq.
 const REPORTING_MOD_CURSOR_MIN_MS = Date.UTC(2001, 0, 1);
 const REPORTING_NIGHTLY_HOUR = Number(process.env.REPORTING_NIGHTLY_HOUR ?? 2);
@@ -2863,8 +2784,17 @@ async function syncReportingDeltasOnce() {
           // récente), on repart strictement après le curseur, sans relire les mêmes lignes à chaque passage.
           // Heure murale lue comme UTC, même convention que les dates renvoyées par le pilote.
           const nowWallMs = Date.now() - new Date().getTimezoneOffset() * 60_000;
-          const caughtUp = Number(state.RowsLastRun || 0) < REPORTING_SYNC_BATCH_SIZE
+          let caughtUp = Number(state.RowsLastRun || 0) < REPORTING_SYNC_BATCH_SIZE
             && nowWallMs - lastMs < REPORTING_SYNC_OVERLAP_MS * 2;
+          if (caughtUp) {
+            // Marge remplie par une modification en masse, déjà copiée : on ne la relit pas.
+            const overlapCount = await runQuery(
+              `SELECT COUNT(*) AS n FROM dbo.${quoteSqlIdent(entity.name)}
+               WHERE cbModification >= CONVERT(datetime, @fromText, 121) AND cbModification <= CONVERT(datetime, @lastText, 121)`,
+              { fromText: toSqlDateText(lastMs - REPORTING_SYNC_OVERLAP_MS), lastText: toSqlDateText(lastMs) }
+            );
+            if (Number(overlapCount?.[0]?.n || 0) > REPORTING_SYNC_OVERLAP_MAX_ROWS) caughtUp = false;
+          }
           const fromMs = caughtUp ? lastMs - REPORTING_SYNC_OVERLAP_MS : lastMs;
           sourceRows = await runQuery(
             `SELECT TOP (${REPORTING_SYNC_BATCH_SIZE}) * FROM dbo.${quoteSqlIdent(entity.name)}
@@ -3245,64 +3175,7 @@ async function listAvailableSageDatabases() {
   }
 }
 
-// Pools des bases de session administrateur (une par base, gardées ouvertes comme le pool principal).
-const scopedSagePools = new Map();
-// reporting : connexion en anglais comme HOUSE_REPORTING (compte SQL), pour que ses requêtes, qui passent des
-// dates 'AAAA-MM-JJ' en texte, soient lues pareil (la connexion Windows à Sage est en français, format jma).
-const buildScopedDbConfig = (database, { reporting = false } = {}) => ({
-  ...dbConfig,
-  connectionString: `${replaceConnectionStringDatabase(DEFAULT_SAGE_CONNECTION_STRING, database)}${reporting ? 'Language=us_english;' : ''}`,
-});
-async function getScopedSagePool(database, { reporting = false } = {}) {
-  const key = `${database.toLowerCase()}|${reporting ? 'reporting' : 'sage'}`;
-  const existing = scopedSagePools.get(key);
-  if (existing) {
-    const p = await existing;
-    if (p?.connected) return p;
-    scopedSagePools.delete(key);
-  }
-  const sqlDriver = await getSqlDriver();
-  const pending = new sqlDriver.ConnectionPool(buildScopedDbConfig(database, { reporting })).connect();
-  scopedSagePools.set(key, pending);
-  pending.catch(() => scopedSagePools.delete(key));
-  return pending;
-}
-
-async function getPool() {
-  if (isSageConnectorEnabled()) {
-    throw new Error('Local SQL access disabled: using remote Sage connector.');
-  }
-  const scopedDb = scopedSageDatabase();
-  if (scopedDb) return getScopedSagePool(scopedDb);
-  if (pool?.connected) return pool;
-  const sqlDriver = await getSqlDriver();
-  // new ConnectionPool(...).connect() (et non le raccourci sqlDriver.connect(...), qui
-  // partage un pool global interne au package mssql et se fait écraser par tout autre
-  // pool ouvert dans le même process — voir getReportingPool()/getReportingSyncPool()).
-  pool = await new sqlDriver.ConnectionPool(dbConfig).connect();
-  return pool;
-}
-
-async function runQuery(query, params = {}) {
-  const p = await getPool();
-  const req = p.request();
-  Object.entries(params).forEach(([k, v]) => req.input(k, v));
-  const result = await req.query(query);
-  return result.recordset;
-}
-
-const quoteSqlIdent = (v) => `[${String(v || '').replace(/]/g, ']]')}]`;
-const quoteSqlMultipartIdent = (value = '') => String(value || '')
-  .split('.')
-  .map((part) => String(part || '').trim())
-  .filter(Boolean)
-  .map((part) => {
-    const unwrapped = part.startsWith('[') && part.endsWith(']')
-      ? part.slice(1, -1).replace(/]]/g, ']')
-      : part;
-    return quoteSqlIdent(unwrapped);
-  })
-  .join('.');
+// Pools des bases de session administrateur, getPool/runQuery et quoteSqlIdent : voir modules/sage-pool.js.
 const normalizeSageFamilyCode = (value = '') => String(value || '').trim().toUpperCase();
 const normalizeSageDepotCode = (value = '') => String(value || '').trim();
 const readSageDepotCode = (row = {}) => normalizeSageDepotCode(
@@ -7932,7 +7805,7 @@ function scheduleSelfRestartWindows() {
 
 async function gracefulShutdown(exitCode = 0) {
   try {
-    if (pool?.connected) await pool.close();
+    await closeSqlPool();
     try {
       offlineDb.close();
     } catch {
@@ -12486,6 +12359,8 @@ const INVENTORY_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'inventaire');
 app.get(['/inventaire', '/inventaire/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'index.html')));
 app.get(['/inventaire/direction', '/inventaire/direction/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'direction.html')));
 app.use('/inventaire', express.static(INVENTORY_PAGE_DIR, { index: false, maxAge: 0 }));
+// Encaissement hors ligne (démo) : page autonome, données fictives et Sage simulé dans le navigateur.
+app.use('/encaissement', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'encaissement'), { maxAge: 0 }));
 // Portail (page d'accueil de http://house, aussi /portail sur toute adresse) et sélecteur d'outils
 // /portail/appbar.js inclus dans Campagnes et Inventaire.
 // Création d’articles : application autonome, mêmes sessions et droits que le portail.
@@ -12985,23 +12860,50 @@ app.get('/api/sage/promotions/refs-in-window', async (req, res) => {
     const from = String(req.query.from || '');
     const to = String(req.query.to || '');
     if (!ymd.test(from) || !ymd.test(to)) return res.status(400).json({ ok: false, error: 'Paramètres from/to (AAAA-MM-JJ) requis.' });
-    const rows = await runReportingQuery(`
-      SELECT
-        UPPER(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64))))) AS ref,
-        MAX(TRY_CONVERT(int, t.TF_No)) AS promoId,
-        MAX(LTRIM(RTRIM(CAST(t.TF_Intitule AS NVARCHAR(255))))) AS intitule
-      FROM F_TARIFSELECT s
-      INNER JOIN F_TARIF t ON TRY_CONVERT(int, t.TF_No) = TRY_CONVERT(int, s.TF_No)
-      WHERE ISNULL(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64)))), '') <> ''
-        AND (${promoSqlDate('t.TF_Debut')} IS NULL OR ${promoSqlDate('t.TF_Debut')} <= CONVERT(datetime, '${to} 23:59:59', 120))
-        AND (${promoSqlDate('t.TF_Fin')} IS NULL OR ${promoSqlDate('t.TF_Fin')} >= CONVERT(datetime, '${from} 00:00:00', 120))
-      GROUP BY UPPER(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64)))))
-    `);
-    res.json({ ok: true, from, to, rows: (rows || []).map((r) => ({ ref: r.ref, promoId: Number(r.promoId) || null, intitule: r.intitule || '' })) });
+    // Une ligne par article : la promotion « gagnante » (déstockage sans date de fin d'abord, sinon la
+    // plus récente), avec permanent = sans date de fin et debut = début de cette promotion.
+    const byRef = new Map();
+    for (const r of await fetchPromoRowsInWindow(from, to)) {
+      const prev = byRef.get(r.ref);
+      const rank = (x) => (x.fin ? 0 : 1); // sans fin = prioritaire
+      if (!prev || rank(r) > rank(prev) || (rank(r) === rank(prev) && String(r.debut || '') > String(prev.debut || ''))) byRef.set(r.ref, r);
+    }
+    res.json({
+      ok: true, from, to,
+      rows: [...byRef.values()].map((r) => ({ ref: r.ref, promoId: r.promoId, intitule: r.intitule, debut: r.debut, fin: r.fin, permanent: !r.fin, remisePct: r.remisePct })),
+    });
   } catch (error) {
     res.status(500).json({ ok: false, error: String(error?.message || error) });
   }
 });
+// Lignes article × promotion Sage dont la période chevauche [from, to] (dates AAAA-MM-JJ, null = sans date).
+async function fetchPromoRowsInWindow(from, to) {
+  const ymd = /^\d{4}-\d{2}-\d{2}$/;
+  if (!ymd.test(String(from)) || !ymd.test(String(to))) throw new Error('Période invalide.');
+  const day = (col) => `CONVERT(char(10), ${promoSqlDate(col)}, 23)`;
+  const rows = await runReportingQuery(`
+    SELECT DISTINCT
+      UPPER(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64))))) AS ref,
+      TRY_CONVERT(int, t.TF_No) AS promoId,
+      LTRIM(RTRIM(CAST(t.TF_Intitule AS NVARCHAR(255)))) AS intitule,
+      ${day('t.TF_Debut')} AS debut,
+      ${day('t.TF_Fin')} AS fin,
+      TRY_CONVERT(float, t.TF_Remise01REM_Valeur) AS remise
+    FROM F_TARIFSELECT s
+    INNER JOIN F_TARIF t ON TRY_CONVERT(int, t.TF_No) = TRY_CONVERT(int, s.TF_No)
+    WHERE ISNULL(LTRIM(RTRIM(CAST(s.TS_Ref AS NVARCHAR(64)))), '') <> ''
+      AND (${promoSqlDate('t.TF_Debut')} IS NULL OR ${promoSqlDate('t.TF_Debut')} <= CONVERT(datetime, '${to} 23:59:59', 120))
+      AND (${promoSqlDate('t.TF_Fin')} IS NULL OR ${promoSqlDate('t.TF_Fin')} >= CONVERT(datetime, '${from} 00:00:00', 120))
+  `);
+  return (rows || []).map((r) => ({
+    ref: String(r.ref || '').trim().toUpperCase(),
+    promoId: Number(r.promoId) || null,
+    intitule: r.intitule || '',
+    debut: r.debut ? String(r.debut).slice(0, 10) : null,
+    fin: r.fin ? String(r.fin).slice(0, 10) : null,
+    remisePct: Number.isFinite(Number(r.remise)) && r.remise !== null ? Math.round(Number(r.remise) * 100) / 100 : null,
+  })).filter((r) => r.ref && r.promoId);
+}
 const fetchPromotionOverlapsByRefsWindow = async (refs = [], windowStartSql = '', windowEndSql = '') => {
   const src = Array.isArray(refs) ? refs : [];
   if (!src.length || !windowStartSql || !windowEndSql) return [];
@@ -15048,7 +14950,7 @@ app.get('/api/sage/product-documents', async (req, res) => {
     const limit = Math.min(Math.max(20, Number(req.query.limit || 600)), 3000);
     if (!refs.length) return res.status(400).json({ ok: false, source: 'sage', message: 'Paramètre ref requis.' });
     const skipCache = req.query.nocache === '1';
-    const cacheKey = makeCacheKey('sage/product-documents', `${kind}|${months}|${limit}|${toStableKey(refs)}`);
+    const cacheKey = makeCacheKey('sage/product-documents-v2', `${kind}|${months}|${limit}|${toStableKey(refs)}`);
     const payload = await cachedFetch({
       key: cacheKey,
       ttlMs: CACHE_TTL_SHORT_MS,
@@ -15063,7 +14965,8 @@ app.get('/api/sage/product-documents', async (req, res) => {
         });
         const domainSql = kind === 'purchases'
           ? 'l.DO_Domaine = 1'
-          : '(l.DO_Domaine = 0 OR (l.DO_Domaine = 3 AND l.DO_Type = 30))';
+          // Devis (DO_Type 0) exclus : non facturés, ce ne sont pas des ventes.
+          : '((l.DO_Domaine = 0 AND l.DO_Type <> 0) OR (l.DO_Domaine = 3 AND l.DO_Type = 30))';
         const rows = await runReportingQuery(`
           SELECT TOP (${limit})
             UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))) AS piece,

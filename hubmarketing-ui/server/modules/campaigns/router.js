@@ -16,6 +16,7 @@ import { Buffer } from 'node:buffer';
 import { createCampaignStore, sanitizeCampaignInput } from './store.js';
 import { readOutlookConfig, createGraphClient, createOutlookSync } from './outlook-sync.js';
 import { buildPromotionPlan, mergePromotionResults } from './promotions.js';
+import { resolveCampaignOverlaps, withoutRefs } from './overlap.js';
 import {
   PERMISSIONS, PASSWORD_MIN_LENGTH, createAccessStore, resolveAccess, checkItemsChange, publicAccess,
   normalizeUser, verifyPassword, signSession, verifySession, isStoreRole, storeVisible, stripMargins, PREPARATION_PERMISSIONS,
@@ -25,7 +26,7 @@ import { buildDashboard } from './dashboard.js';
 import { createVisualStore, VISUAL_MAX_BYTES } from './visuals.js';
 import { buildCampaignZip, campaignRows } from './export.js';
 import {
-  reportPeriods, buildReportSql, chunkRefs, assembleReport, createReportCustomStore, sanitizeXlsxPayload, buildReportXlsx,
+  reportPeriods, buildReportSql, chunkRefs, assembleReport, transferredItems, reportQueryGroups, createReportCustomStore, sanitizeXlsxPayload, buildReportXlsx,
 } from './report.js';
 import ExcelJS from 'exceljs';
 import {
@@ -70,6 +71,10 @@ export function createCampaignsRouter({
   salesDateColumn,
   salesFilterSql,
   createPromotionsBatch = null,
+  // Lignes Sage (article × promotion) qui chevauchent une période : [{ ref, promoId, intitule, debut, fin }].
+  fetchPromoRowsInWindow = null,
+  // Retrait d'articles de promotions Sage existantes (+ prix spécifiques PrestaShop) : items [{ promoId, refs }].
+  removeRefsFromPromotions = null,
   // Base Sage de la requête si l'administrateur en consulte une autre que HOUSE ('' sinon) : cloisonne les caches.
   sageDbKey = () => '',
   // API locale (photos PrestaShop pour le dossier ZIP), appelée depuis le serveur lui-même.
@@ -105,7 +110,8 @@ export function createCampaignsRouter({
     // Compte Windows (ou inconnu ici) : seul un administrateur CAMPAIGNS_ADMINS peut encore passer par Windows.
     if (!user || user.auth !== 'local') return { status: 404, code: 'NOT_LOCAL_ACCOUNT', username, error: 'Compte House Insight inconnu.' };
     if (!user.passwordHash || !verifyPassword(password, user.passwordHash)) {
-      const count = (lock?.until > Date.now() ? 0 : (lock?.count || 0)) + 1;
+      // Blocage écoulé : on repart de zéro (sinon une seule erreur rebloquerait 5 min).
+      const count = (lock?.until ? 0 : (lock?.count || 0)) + 1;
       failures.set(username, { count, until: count >= LOGIN_MAX_FAILURES ? Date.now() + LOGIN_LOCK_MS : 0 });
       accessStore.log({ user: username, action: 'Connexion refusée', detail: count >= LOGIN_MAX_FAILURES ? 'compte bloqué 5 min' : `essai ${count}` });
       return { status: 401, error: user.passwordHash ? 'Identifiant ou mot de passe incorrect.' : 'Aucun mot de passe défini pour ce compte : demandez-le à l’administrateur.' };
@@ -392,19 +398,23 @@ export function createCampaignsRouter({
     }
     const periods = reportPeriods({ campaign, from: req.query.from, to: req.query.to, compare: req.query.compare });
     if (periods.error) return res.status(400).json({ error: periods.error });
-    const refs = [...new Set((campaign.items || []).map((i) => String(i.ref || '').trim().toUpperCase()).filter(Boolean))];
-    const key = `${sageDbKey()}|${campaign.id}|${campaign.updatedAt}|${periods.from}|${periods.to}|${periods.compare}`;
+    // Articles transférés vers une démarque suivante : comptés jusqu'à la veille de celle-ci.
+    const extraItems = transferredItems(campaign, (id) => store.get(id)?.startDate || null);
+    const groups = reportQueryGroups(campaign, periods, extraItems);
+    const key = `${sageDbKey()}|${campaign.id}|${campaign.updatedAt}|${periods.from}|${periods.to}|${periods.compare}|${groups.map((g) => g.to).join(',')}`;
     const cached = reportCache.get(key);
     if (cached && req.query.nocache !== '1' && Date.now() - cached.at < SALES_CACHE_TTL_MS) return res.json(cached.payload);
     try {
       const rows = [];
-      for (const chunk of chunkRefs(refs)) {
-        const params = { from: periods.from, to: periods.to, prevFrom: periods.prevFrom, prevTo: periods.prevTo };
-        chunk.forEach((ref, i) => { params[`r${i}`] = ref; });
-        const sql = buildReportSql({ table: salesLinesTable, dateColumn: salesDateColumn, filterSql: salesFilterSql, refCount: chunk.length });
-        rows.push(...((await runReportingQuery(sql, params)) || []));
+      for (const group of groups) {
+        for (const chunk of chunkRefs(group.refs)) {
+          const params = { from: periods.from, to: group.to, prevFrom: periods.prevFrom, prevTo: periods.prevTo };
+          chunk.forEach((ref, i) => { params[`r${i}`] = ref; });
+          const sql = buildReportSql({ table: salesLinesTable, dateColumn: salesDateColumn, filterSql: salesFilterSql, refCount: chunk.length });
+          rows.push(...((await runReportingQuery(sql, params)) || []));
+        }
       }
-      const payload = assembleReport({ campaign, rows, periods });
+      const payload = assembleReport({ campaign, rows, periods, extraItems });
       if (reportCache.size > 50) reportCache.clear();
       reportCache.set(key, { at: Date.now(), payload });
       res.json(payload);
@@ -660,6 +670,19 @@ export function createCampaignsRouter({
     res.json(buildPromotionPlan(campaign));
   });
 
+  // Chevauchements avec le déstockage permanent et les autres démarques (voir overlap.js).
+  const computeOverlaps = async (campaign) => {
+    const sageRows = fetchPromoRowsInWindow ? await fetchPromoRowsInWindow(campaign.startDate, campaign.endDate) : [];
+    return resolveCampaignOverlaps(campaign, { campaigns: store.list(), sageRows });
+  };
+  router.get('/:id/overlaps', async (req, res) => {
+    const campaign = store.get(req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
+    try {
+      res.json({ ...(await computeOverlaps(campaign)), sageChecked: !!fetchPromoRowsInWindow });
+    } catch (e) { res.status(502).json({ error: `Vérification des promotions Sage impossible : ${e.message}` }); }
+  });
+
   const applying = new Set();
   router.post('/:id/promotions/apply', need('promotions.apply', 'La création des promotions dans Sage et PrestaShop est réservée à l’administrateur.'), async (req, res) => {
     const campaign = store.get(req.params.id);
@@ -670,10 +693,62 @@ export function createCampaignsRouter({
       return res.status(409).json({ error: 'La campagne a été modifiée entre-temps. Rechargez-la avant de créer les promotions.', campaign });
     }
     if (applying.has(campaign.id)) return res.status(409).json({ error: 'Création des promotions déjà en cours pour cette campagne.' });
-    const { toCreate } = buildPromotionPlan(campaign);
-    if (!toCreate.length) return res.status(400).json({ error: 'Aucune nouvelle promotion à créer (aucune remise, ou promotions déjà créées).' });
+    if (!buildPromotionPlan(campaign).toCreate.length) return res.status(400).json({ error: 'Aucune nouvelle promotion à créer (aucune remise, ou promotions déjà créées).' });
     applying.add(campaign.id);
     try {
+      // 1. Chevauchements : exclusion (déstockage, démarque plus récente) puis retrait de la démarque précédente.
+      let overlaps;
+      try { overlaps = await computeOverlaps(campaign); } catch (e) {
+        return res.status(502).json({ error: `Vérification des promotions Sage impossible : ${e.message}` });
+      }
+      const at = new Date().toISOString();
+      const user = userFrom(req);
+      if (overlaps.excluded.length) {
+        const { items } = withoutRefs(campaign, overlaps.excluded.map((x) => x.ref));
+        const saved = store.update(campaign.id, { items, overlapExcluded: [...(campaign.overlapExcluded || []), ...overlaps.excluded.map((x) => ({ ...x, at }))] }, user);
+        if (saved.campaign) Object.assign(campaign, saved.campaign);
+        log(req, 'Articles exclus (chevauchement)', campaign, overlaps.excluded.map((x) => `${x.ref} : ${x.label}`).join(' · '));
+      }
+      const sageRemovals = overlaps.transfers.sage.map((p) => ({ promoId: p.promoId, refs: p.refs }));
+      if (sageRemovals.length) {
+        if (!removeRefsFromPromotions) return res.status(503).json({ error: 'Retrait des articles de la démarque précédente indisponible sur ce serveur.' });
+        const { json: removal } = await removeRefsFromPromotions(sageRemovals);
+        const failed = (removal?.results || []).filter((r) => !r.ok);
+        if (!Array.isArray(removal?.results) || failed.length) {
+          log(req, 'Échec retrait démarque précédente', campaign, removal?.message || failed.map((r) => r.message).join(' · '));
+          return res.status(502).json({
+            error: `Retrait des articles de la démarque précédente impossible : ${removal?.message || failed.map((r) => r.message).join(' · ')}. Aucune promotion n’a été créée.`,
+            campaign: store.get(campaign.id),
+          });
+        }
+      }
+      for (const t of overlaps.transfers.campaigns) {
+        const other = store.get(t.id);
+        if (!other) continue;
+        const patch = withoutRefs(other, t.refs);
+        // until / items : le reporting de l'ancienne campagne compte encore ces articles jusqu'à cette date.
+        const moved = new Set(t.refs.map((r) => String(r).toUpperCase()));
+        const items = (other.items || []).filter((i) => moved.has(String(i.ref || '').trim().toUpperCase()))
+          .map((i) => ({ ref: i.ref, name: i.name || '', remisePct: Number(i.remisePct) || 0, ...(i.snapshot ? { snapshot: i.snapshot } : {}) }));
+        const until = new Date(`${campaign.startDate}T00:00:00`);
+        until.setDate(until.getDate() - 1);
+        const untilYmd = `${until.getFullYear()}-${String(until.getMonth() + 1).padStart(2, '0')}-${String(until.getDate()).padStart(2, '0')}`;
+        patch.overlapTransferred = [...(other.overlapTransferred || []), { refs: t.refs, toCampaignId: campaign.id, toName: campaign.name, at, until: untilYmd, items }];
+        const saved = store.update(other.id, patch, user);
+        if (saved.campaign) {
+          log(req, 'Articles transférés vers la démarque suivante', saved.campaign, `${t.refs.length} réf. → ${campaign.name}`);
+          outlook?.pushOne(other.id);
+        }
+      }
+      // Sage seule (promotion non créée par une campagne) : trace sur la campagne.
+      const sageOnly = overlaps.transfers.sage.filter((p) => !p.campaignId);
+      if (sageOnly.length) log(req, 'Articles retirés de promotions Sage existantes', campaign, sageOnly.map((p) => `n° ${p.promoId} : ${p.refs.length} réf.`).join(' · '));
+
+      // 2. Création des promotions de la campagne.
+      const { toCreate } = buildPromotionPlan(campaign);
+      if (!toCreate.length) {
+        return res.status(400).json({ error: 'Plus aucun article remisé à mettre en promotion : tous sont déjà dans une autre promotion prioritaire.', campaign: store.get(campaign.id), overlaps });
+      }
       const { status, json } = await createPromotionsBatch(toCreate);
       const results = Array.isArray(json?.results) ? json.results : [];
       if (!results.length) {
@@ -692,6 +767,8 @@ export function createCampaignsRouter({
         campaign: saved.campaign,
         message: json?.message || '',
         summary: json?.summary || null,
+        overlaps,
+        campaigns: overlaps.transfers.campaigns.map((t) => store.get(t.id)).filter(Boolean),
       });
     } catch (e) {
       res.status(502).json({ error: `Création des promotions impossible : ${e.message}` });

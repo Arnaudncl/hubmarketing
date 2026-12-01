@@ -83,10 +83,10 @@ Page instfiles
 
 Section "Update"
   InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
+  SetOutPath "`$PLUGINSDIR"
   File /oname=update-hubmarketing-remote.ps1 "$payloadPs1Esc"
   DetailPrint "Verification des mises a jour..."
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\update-hubmarketing-remote.ps1" -ManifestUrl "$manifestEsc" -Silent'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "`$PLUGINSDIR\update-hubmarketing-remote.ps1" -ManifestUrl "$manifestEsc" -Silent'
   Pop `$0
   DetailPrint "Code retour: `$0"
 SectionEnd

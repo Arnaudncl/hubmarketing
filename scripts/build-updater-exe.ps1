@@ -97,11 +97,11 @@ Page instfiles
 
 Section "Update"
   InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
+  SetOutPath "`$PLUGINSDIR"
   File /oname=app-setup.exe "$payloadSetupEsc"
   File /oname=update-hubmarketing-auto.ps1 "$payloadPs1Esc"
   DetailPrint "Mise a jour en cours..."
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\update-hubmarketing-auto.ps1" -SetupPath "$PLUGINSDIR\app-setup.exe" -Silent'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "`$PLUGINSDIR\update-hubmarketing-auto.ps1" -SetupPath "`$PLUGINSDIR\app-setup.exe" -Silent'
   Pop `$0
   DetailPrint "Code retour: `$0"
 SectionEnd

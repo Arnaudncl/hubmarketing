@@ -74,6 +74,10 @@ button.psd-row:hover { background:var(--psd-soft); }
 .psd-badge { font-style:normal; font-weight:600; font-size:11px; color:var(--psd-accent-dark); background:rgba(37,185,215,.10); border-radius:6px; padding:1px 6px; margin-left:4px; }
 .psd-link { border:none; background:none; padding:0; cursor:pointer; color:var(--psd-accent-dark) !important; text-decoration:underline; text-underline-offset:2px; font-size:12px !important; }
 .psd-muted { color:var(--psd-muted); font-size:12px; }
+.psd-variations { margin:0 0 14px; }
+.psd-variations h3 { margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.6px; color:var(--psd-muted); }
+.psd-variations h3 span { color:var(--psd-dim); font-weight:600; }
+.psd-row-out { opacity:.55; }
 .psd-error { color:#c0392b; background:#fdecea; border-radius:9px; padding:8px 10px; }
 
 .psd-foot { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--psd-line); }
