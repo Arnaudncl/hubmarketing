@@ -32,7 +32,9 @@ import { createSageSalesClient } from './modules/sales/client.js';
 import { createCheckoutConnector } from './modules/checkout/client.js';
 import { createCheckoutRouter } from './modules/checkout/router.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
+import { createAskSageRouter } from './modules/ask-sage/router.js';
 import { createPushService } from './modules/push/service.js';
+import { createPasskeys } from './modules/passkeys.js';
 import {
   SAGE_DB_COOKIE,
   runInSageDbScope,
@@ -188,6 +190,8 @@ const WEB_STATIC_CONTENT_TYPES = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.crt': 'application/x-x509-ca-cert',
   '.webp': 'image/webp',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
@@ -1868,6 +1872,9 @@ const authPublicPaths = new Set([
   '/system/auth/login',
   '/system/auth/session',
   '/system/auth/logout',
+  // Connexion par empreinte / visage (modules/passkeys.js) : avant toute session.
+  '/system/auth/passkey/login/options',
+  '/system/auth/passkey/login/verify',
 ]);
 
 // Session de la page Campagnes (comptes House Insight) : renseigné quand le routeur est monté plus bas.
@@ -1900,6 +1907,7 @@ app.use('/api', (req, res, next) => {
   // /api/campaigns et /api/inventaire appliquent leur propre contrôle (connexion avec mot de passe + droits par rôle).
   if (req.path === '/campaigns' || req.path.startsWith('/campaigns/')) return next();
   if (req.path === '/inventaire' || req.path.startsWith('/inventaire/')) return next();
+  if (req.path.startsWith('/ask-sage/')) return next(); // questions Sage : même contrôle que Campagnes (administrateurs)
   if (req.path.startsWith('/encaissement/')) return next(); // caisse : même contrôle que Magasin
   if (req.path.startsWith('/portal/')) return next(); // portail http://house/ : même contrôle que Campagnes
   if (req.method === 'GET'
@@ -2057,7 +2065,6 @@ app.post('/api/system/auth/login', (req, res) => {
       return res.status(503).json({ ok: false, message: 'Comptes House Insight indisponibles : réessayez dans un instant.' });
     }
 
-    const clientIp = getClientIp(req);
     // Comptes House Insight uniquement (identifiant + mot de passe gérés dans Profils).
     // Seule exception : un administrateur CAMPAIGNS_ADMINS sans mot de passe House Insight peut encore
     // entrer avec Windows, pour ne jamais se retrouver bloqué hors de l'interface.
@@ -2078,6 +2085,21 @@ app.post('/api/system/auth/login', (req, res) => {
     }
     const loginProfile = campaignsAccounts.profileFor(username);
     if (!canAccessApp(loginProfile, 'insight')) return res.status(403).json({ok:false,message:'Votre rôle ne donne pas accès à House Insight. Utilisez le portail pour vos applications.'});
+    return sendLoginSession(req, res, { username, mode });
+  } catch (error) {
+    console.error('[auth] login failed:', error);
+    logAuthError('login failed', error);
+    return res.status(500).json({
+      ok: false,
+      message: 'Erreur serveur pendant la validation de la connexion.',
+    });
+  }
+});
+
+// Ouverture de session (cookie + réponse JSON), commune à la connexion par mot de passe et par empreinte.
+function sendLoginSession(req, res, { username, mode, via = 'password' }) {
+  try {
+    const clientIp = getClientIp(req);
     const canonicalUsername = username;
 
     const sessionHours = normalizeSessionHours(accessControlRuntime.sessionHours);
@@ -2103,7 +2125,7 @@ app.post('/api/system/auth/login', (req, res) => {
     res.setHeader('Set-Cookie', authCookieForToken(token, maxAgeSec));
     return res.json({
       ok: true,
-      message: 'Connexion réussie.',
+      message: via === 'passkey' ? 'Connexion par empreinte réussie.' : 'Connexion réussie.',
       session: {
         authenticated: true,
         username: canonicalUsername || username,
@@ -2120,12 +2142,39 @@ app.post('/api/system/auth/login', (req, res) => {
       message: 'Erreur serveur pendant la validation de la connexion.',
     });
   }
-});
+}
 
 app.post('/api/system/auth/logout', (_req, res) => {
   res.setHeader('Set-Cookie', authCookieForToken('', 0));
   res.json({ ok: true, message: 'Déconnexion effectuée.' });
 });
+
+// Connexion par empreinte / visage (clés d'accès) : modules/passkeys.js.
+// Clés liées au nom de domaine : https://outils.house-store.com:4443/app/ (PASSKEY_RP_IDS pour en ajouter).
+const passkeys = createPasskeys({
+  storePath: path.join(OFFLINE_CACHE_DIR, 'passkeys.json'),
+  allowedRpIds: String(process.env.PASSKEY_RP_IDS || 'outils.house-store.com,localhost').split(','),
+  currentUser: (req) => {
+    const session = verifyAuthToken(getAuthTokenFromReq(req));
+    return session?.username ? { username: session.username, mode: session.mode || 'local' } : null;
+  },
+  canUsePasskey: (username, mode) => {
+    if (!campaignsAccounts) return 'Comptes House Insight indisponibles : réessayez dans un instant.';
+    if (mode !== 'local' && !(campaignsAccounts.isEnvAdmin(username) && isAllowedUser(username))) return 'Compte non autorisé.';
+    const profile = campaignsAccounts.profileFor(username);
+    if (!profile) return `Le compte « ${username} » n’existe plus.`;
+    if (!canAccessApp(profile, 'insight')) return 'Votre rôle ne donne pas accès à House Insight.';
+    return true;
+  },
+  issueSession: sendLoginSession,
+  loginAllowed: (req) => {
+    if (webAllowedForClient(req)) return true;
+    const webDisabled = !accessControlRuntime.webEnabled;
+    return { status: 403, body: { ok: false, code: webDisabled ? 'WEB_DISABLED' : 'VPN_REQUIRED', message: webDisabled ? 'Accès web désactivé.' : 'VPN requis avant connexion.' } };
+  },
+  log: (entry) => { try { campaignsRouter?.log?.(entry); } catch { /* journal facultatif */ } },
+});
+app.use('/api/system/auth/passkey', passkeys.router);
 app.get('/api/system/network/lan', (req, res) => {
   const isPrivateIpv4 = (ip = '') => {
     const v = String(ip || '').trim();
@@ -2385,6 +2434,12 @@ app.use('/api/inventaire', createInventoryRouter({
   sageApi: sageStockApi,
   sageSalesApi: createSageSalesClient({ baseUrl: String(process.env.SAGE_SALES_API_URL || SAGE_STOCK_API_URL) }),
 }));
+// Questions libres sur Sage (/question) : modèle local Ollama, SQL en lecture seule. Prototype : ASK_SAGE_ENABLED=1, administrateurs.
+app.use('/api/ask-sage', createAskSageRouter({
+  identify: (req) => campaignsRouter.identify(req),
+  getPool: () => getPool(),
+  dataDir: OFFLINE_CACHE_DIR,
+}));
 // Caisse (/encaissement) : réglages explicites et sans valeur par défaut pour l'écriture. Sans eux, la page reste en démo.
 app.use('/api/encaissement', createCheckoutRouter({
   identify: (req) => campaignsRouter.identify(req),
@@ -2422,9 +2477,20 @@ sageAdminUser = (req) => campaignsRouter.adminUser(req);
 // Portail http://house/ : tuiles des outils autorisés pour le compte connecté (session Campagnes).
 // H-Flow (port 80, autre adresse donc autre cookie) est ouvert avec un ticket à usage unique qu'il
 // échange ici depuis la même machine. PORTAL_HFLOW_URL (server.env) : adresse de H-Flow pour les postes ;
-// à défaut, le port 80 du nom ou de l'adresse utilisé pour ouvrir le portail (suit un changement d'IP).
-const PORTAL_HFLOW_URL = String(process.env.PORTAL_HFLOW_URL || '').trim().replace(/\/*$/, '/');
-const portalHflowUrl = (req) => (PORTAL_HFLOW_URL !== '/' ? PORTAL_HFLOW_URL : `http://${req.hostname}/`);
+// à défaut, le port 4310 (H-Flow à jour, avec /vendeur) du nom ou de l'adresse utilisé pour ouvrir le
+// portail (suit un changement d'IP). Le port 80 sert une ancienne version de H-Flow.
+// Une adresse configurée sans port (ex. http://house/) visait le port 80 : elle passe aussi sur le 4310.
+const PORTAL_HFLOW_URL = (() => {
+  const raw = String(process.env.PORTAL_HFLOW_URL || '').trim();
+  if (!raw) return '';
+  try { const u = new URL(raw); if (!u.port) u.port = '4310'; return u.href.replace(/\/*$/, '/'); } catch { return ''; }
+})();
+// Page en https (House Insight sur :4443) : H-Flow en HTTPS (port 4311, même certificat House Store),
+// sinon le navigateur bloque l'affichage dans House Insight et la caméra de la tablette.
+const PORTAL_HFLOW_HTTPS_PORT = Number(process.env.PORTAL_HFLOW_HTTPS_PORT || 4311);
+const portalHflowUrl = (req) => (req.secure
+  ? `https://${req.hostname}:${PORTAL_HFLOW_HTTPS_PORT}/`
+  : PORTAL_HFLOW_URL || `http://${req.hostname}:4310/`);
 const portalTickets = createTicketStore();
 app.get('/api/portal/me', (req, res) => {
   const { who, username, status, code, error } = campaignsRouter.identify(req);
@@ -2437,11 +2503,23 @@ app.get('/api/portal/me', (req, res) => {
 });
 app.get('/api/portal/open/hflow', (req, res) => {
   const { who, status } = campaignsRouter.identify(req);
-  if (status || !who) return res.redirect(302, '/');
+  // Sans session House Insight (ex. application de bureau ouverte sans connexion) : écran de connexion
+  // du portail, qui revient ici une fois connecté. « / » afficherait le JSON de l'API dans l'iframe.
+  if (status || !who) return res.redirect(302, `/portail/?next=${encodeURIComponent(req.originalUrl)}`);
   if (!canAccessApp(who, 'hflow')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à H-Flow non autorisé pour ce compte.');
   const ticket = portalTickets.issue({ username: who.username, displayName: who.displayName || '', isAdmin: who.permissions.has('admin'), role: who.hflowRole || (who.permissions.has('admin') ? 'admin' : 'vendeur') });
   campaignsRouter.log({ user: who.displayName || who.username, action: 'Ouverture H-Flow depuis le portail' });
   res.redirect(302, `${portalHflowUrl(req)}api/auth/hi-sso?t=${ticket}`);
+});
+// H-Social (port 4320, 4321 en https) : même nom ou adresse que la page, même protocole.
+// H-Social n'a pas de comptes : ce passage limite seulement l'accès depuis le portail et House Insight.
+const PORTAL_HSOCIAL_HTTPS_PORT = Number(process.env.PORTAL_HSOCIAL_HTTPS_PORT || 4321);
+const PORTAL_HSOCIAL_HTTP_PORT = Number(process.env.PORTAL_HSOCIAL_HTTP_PORT || 4320);
+app.get('/api/portal/open/hsocial', (req, res) => {
+  const { who, status } = campaignsRouter.identify(req);
+  if (status || !who) return res.redirect(302, `/portail/?next=${encodeURIComponent(req.originalUrl)}`);
+  if (!canAccessApp(who, 'hsocial')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à H-Social non autorisé pour ce compte.');
+  res.redirect(302, req.secure ? `https://${req.hostname}:${PORTAL_HSOCIAL_HTTPS_PORT}/` : `http://${req.hostname}:${PORTAL_HSOCIAL_HTTP_PORT}/`);
 });
 // Droits H-Flow relus pour les sessions nominatives, même après modification de rôle.
 app.get('/api/portal/hflow-access/:username', (req,res) => {
@@ -2556,6 +2634,13 @@ if (WEB_DIST_AVAILABLE) {
     res.redirect(302, '/app/?standalone=inventory');
   });
   app.get('/app/vite.svg', (req, res) => {
+    sendWebAsset(req, res);
+  });
+  // Appli installable House Insight (PWA) : manifest + icônes (public/manifest.webmanifest, public/pwa/).
+  app.get('/app/manifest.webmanifest', (_req, res) => {
+    sendWebDistFile(res, path.join(WEB_DIST_DIR, 'manifest.webmanifest'), { cache: false });
+  });
+  app.get(/^\/app\/pwa\/[\w.-]+\.png$/, (req, res) => {
     sendWebAsset(req, res);
   });
   app.get(/^\/app\/assets\/.+$/, (req, res) => {
@@ -10787,6 +10872,159 @@ app.get('/api/sage/sales-segments', async (req, res) => {
   }
 });
 
+// ── Recherche client + tous les documents de vente d'un client (devis, BC, livraisons, factures) ──
+const CUSTOMER_DOC_TYPES = {
+  0: { kind: 'devis', label: 'Devis' },
+  1: { kind: 'bc', label: 'Bon de commande' },
+  2: { kind: 'livraison', label: 'Préparation livraison' },
+  3: { kind: 'livraison', label: 'Bon de livraison' },
+  4: { kind: 'retour', label: 'Bon de retour' },
+  5: { kind: 'retour', label: "Bon d'avoir" },
+  6: { kind: 'facture', label: 'Facture' },
+  7: { kind: 'facture', label: 'Facture comptabilisée' },
+};
+const CUSTOMER_AMOUNT_HT_SQL = `SUM(
+              CASE
+                WHEN TRY_CONVERT(float, l.DL_MontantHT) IS NOT NULL THEN TRY_CONVERT(float, l.DL_MontantHT)
+                WHEN TRY_CONVERT(float, l.DL_PrixUnitaire) IS NOT NULL AND TRY_CONVERT(float, l.DL_Qte) IS NOT NULL
+                  THEN TRY_CONVERT(float, l.DL_PrixUnitaire) * TRY_CONVERT(float, l.DL_Qte)
+                ELSE 0
+              END
+            )`;
+
+app.get('/api/sage/customers/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0, 60);
+    if (q.length < 2) return res.json({ ok: true, customers: [] });
+    const like = `%${q.toUpperCase().replace(/[%_[\]]/g, (c) => `[${c}]`)}%`;
+    const rows = await runReportingQuery(`
+      SELECT TOP 40
+        UPPER(LTRIM(RTRIM(CAST(ct.CT_Num AS NVARCHAR(64))))) AS customerCode,
+        NULLIF(LTRIM(RTRIM(CAST(ct.CT_Intitule AS NVARCHAR(255)))), '') AS customerName,
+        NULLIF(LTRIM(RTRIM(CAST(ct.CT_Ville AS NVARCHAR(128)))), '') AS city,
+        NULLIF(LTRIM(RTRIM(CAST(ct.CT_Telephone AS NVARCHAR(64)))), '') AS phone,
+        (SELECT COUNT(DISTINCT e.DO_Piece) FROM ${TABLE_DOC_HEADERS} e
+          WHERE e.DO_Domaine = 0 AND e.DO_Tiers = ct.CT_Num AND e.DO_Type IN (0, 1, 2, 3, 6, 7)) AS docs,
+        (SELECT MAX(TRY_CONVERT(datetime, e.DO_Date)) FROM ${TABLE_DOC_HEADERS} e
+          WHERE e.DO_Domaine = 0 AND e.DO_Tiers = ct.CT_Num AND e.DO_Type IN (0, 1, 2, 3, 6, 7)) AS lastDocDate
+      FROM ${TABLE_SUPPLIERS} ct
+      WHERE ct.CT_Type = 0
+        AND (UPPER(CAST(ct.CT_Num AS NVARCHAR(64))) LIKE @like
+          OR UPPER(CAST(ct.CT_Intitule AS NVARCHAR(255))) LIKE @like
+          OR UPPER(CAST(ct.CT_Classement AS NVARCHAR(255))) LIKE @like
+          OR REPLACE(CAST(ct.CT_Telephone AS NVARCHAR(64)), ' ', '') LIKE REPLACE(@like, ' ', ''))
+      ORDER BY
+        CASE WHEN UPPER(LTRIM(RTRIM(CAST(ct.CT_Num AS NVARCHAR(64))))) = @exact THEN 0 ELSE 1 END,
+        CASE WHEN (SELECT MAX(e.DO_Date) FROM ${TABLE_DOC_HEADERS} e WHERE e.DO_Domaine = 0 AND e.DO_Tiers = ct.CT_Num) IS NULL THEN 1 ELSE 0 END,
+        ct.CT_Intitule
+    `, { like, exact: q.toUpperCase() });
+    const customers = (rows || []).map((r) => {
+      const customerCode = String(r.customerCode || '').trim();
+      const customerName = String(r.customerName || '').trim();
+      return {
+        customerCode,
+        customerName: customerName || customerCode,
+        city: r.city || '',
+        phone: r.phone || '',
+        docs: Number(r.docs) || 0,
+        lastDocDate: r.lastDocDate || null,
+        isPro: isProfessionalCustomerMarker({ customerCode, customerName }),
+      };
+    });
+    return res.json({ ok: true, customers });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
+app.get('/api/sage/customers/:code/documents', async (req, res) => {
+  try {
+    const customerCode = String(req.params.code || '').trim().toUpperCase().slice(0, 40);
+    if (!customerCode) return res.status(400).json({ ok: false, message: 'Code client requis.' });
+    const monthsRaw = Number(req.query.months || 36);
+    const months = Number.isFinite(monthsRaw) ? Math.min(Math.max(Math.round(monthsRaw), 1), 120) : 36;
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/customers/documents', `${customerCode}|${months}`),
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache: req.query.nocache === '1',
+      fetcher: async () => {
+        const params = { customerCode, months };
+        const where = `l.DO_Domaine = 0
+            AND TRY_CONVERT(int, l.DO_Type) IN (0, 1, 2, 3, 4, 5, 6, 7)
+            AND UPPER(LTRIM(RTRIM(CAST(l.CT_Num AS NVARCHAR(64))))) = @customerCode
+            AND TRY_CONVERT(date, l.DO_Date) >= DATEADD(month, -@months, CAST(GETDATE() AS date))`;
+        const [docRows, lineRows, ctRows] = await Promise.all([
+          runReportingQuery(`
+            SELECT
+              UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))) AS docId,
+              TRY_CONVERT(int, l.DO_Type) AS docType,
+              MAX(TRY_CONVERT(datetime, l.DO_Date)) AS docDate,
+              MAX(NULLIF(LTRIM(RTRIM(CAST(l.DO_Ref AS NVARCHAR(255)))), '')) AS docRef,
+              MAX(NULLIF(LTRIM(RTRIM(CAST(l.AC_RefClient AS NVARCHAR(255)))), '')) AS customerRef,
+              SUM(CASE WHEN TRY_CONVERT(float, l.DL_Qte) IS NULL THEN 0 ELSE TRY_CONVERT(float, l.DL_Qte) END) AS qty,
+              ${CUSTOMER_AMOUNT_HT_SQL} AS amountHt
+            FROM ${TABLE_SALES_LINES} l
+            WHERE ${where}
+            GROUP BY UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))), TRY_CONVERT(int, l.DO_Type)
+            ORDER BY MAX(TRY_CONVERT(datetime, l.DO_Date)) DESC
+          `, params),
+          runReportingQuery(`
+            SELECT
+              UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))) AS docId,
+              TRY_CONVERT(int, l.DO_Type) AS docType,
+              UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) AS ref,
+              MAX(COALESCE(NULLIF(LTRIM(RTRIM(CAST(l.DL_Design AS NVARCHAR(255)))), ''), CAST(l.AR_Ref AS NVARCHAR(255)))) AS refName,
+              SUM(CASE WHEN TRY_CONVERT(float, l.DL_Qte) IS NULL THEN 0 ELSE TRY_CONVERT(float, l.DL_Qte) END) AS qty,
+              ${CUSTOMER_AMOUNT_HT_SQL} AS amountHt
+            FROM ${TABLE_SALES_LINES} l
+            WHERE ${where}
+              AND ISNULL(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))), '') <> ''
+            GROUP BY UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))), TRY_CONVERT(int, l.DO_Type),
+              UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))))
+          `, params),
+          runReportingQuery(`
+            SELECT TOP 1 NULLIF(LTRIM(RTRIM(CAST(CT_Intitule AS NVARCHAR(255)))), '') AS customerName
+            FROM ${TABLE_SUPPLIERS} WHERE UPPER(LTRIM(RTRIM(CAST(CT_Num AS NVARCHAR(64))))) = @customerCode
+          `, { customerCode }),
+        ]);
+        const linesByDoc = new Map();
+        (lineRows || []).forEach((r) => {
+          const key = `${r.docType}::${r.docId}`;
+          const list = linesByDoc.get(key) || [];
+          list.push({ ref: String(r.ref || ''), name: String(r.refName || r.ref || '').trim(), qty: Number(r.qty) || 0, amountHt: Number(r.amountHt) || 0 });
+          linesByDoc.set(key, list);
+        });
+        const customerName = String(ctRows?.[0]?.customerName || '').trim() || customerCode;
+        const docs = (docRows || []).map((r) => {
+          const docType = Number(r.docType);
+          const meta = CUSTOMER_DOC_TYPES[docType] || { kind: 'autre', label: `Type ${docType}` };
+          const lines = (linesByDoc.get(`${r.docType}::${r.docId}`) || [])
+            .sort((a, b) => b.qty - a.qty || b.amountHt - a.amountHt);
+          return {
+            docId: String(r.docId || ''),
+            date: r.docDate || null,
+            docType,
+            docKind: meta.kind,
+            docTypeLabel: meta.label,
+            customerCode,
+            customerName,
+            docRef: r.docRef || '',
+            customerRef: r.customerRef || '',
+            qty: Number(r.qty) || 0,
+            amountHt: Number(r.amountHt) || 0,
+            refsCount: lines.length,
+            lines,
+          };
+        });
+        return { customerCode, customerName, months, docs };
+      },
+    });
+    return res.json({ ok: true, ...payload });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
 app.get('/api/sage/sales-segments/customer-ref-details', async (req, res) => {
   try {
     const customerRefRaw = String(req.query.customerRef || '');
@@ -11908,6 +12146,8 @@ app.get('/api/sage/sales-live-dashboard', async (req, res) => {
   }
 });
 
+const cashPaymentScope = (alias) => `${alias}.RG_TypeReg IN (0, 1) AND ISNULL(${alias}.CA_No, 0) > 0`;
+
 app.get('/api/sage/sales-kpi', async (req, res) => {
   try {
     const skipCache = req.query.nocache === '1';
@@ -11938,12 +12178,13 @@ app.get('/api/sage/sales-kpi', async (req, res) => {
         const aggRows = await runReportingQuery(`
           ;WITH base AS (
             SELECT
-              TRY_CONVERT(date, ${SAGE_PAYMENTS_DATE_SQL}) AS DocDay,
+              TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) AS DocDay,
               0 AS Qty,
-              ISNULL(TRY_CONVERT(float, ${SAGE_PAYMENTS_AMOUNT_SQL}), 0) AS Amount
-            FROM ${TABLE_PAYMENTS}
-            WHERE TRY_CONVERT(date, ${SAGE_PAYMENTS_DATE_SQL}) >= TRY_CONVERT(date, '${prevWeekStartSql}', 23)
-              AND TRY_CONVERT(date, ${SAGE_PAYMENTS_DATE_SQL}) < TRY_CONVERT(date, '${nextWeekStartSql}', 23)
+              ISNULL(TRY_CONVERT(float, c.${SAGE_PAYMENTS_AMOUNT_SQL}), 0) AS Amount
+            FROM ${TABLE_PAYMENTS} c
+            WHERE TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) >= TRY_CONVERT(date, '${prevWeekStartSql}', 23)
+              AND TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) < TRY_CONVERT(date, '${nextWeekStartSql}', 23)
+              AND ${cashPaymentScope('c')}
           )
           SELECT
             SUM(CASE WHEN DocDay = TRY_CONVERT(date, '${dayStartSql}', 23) THEN Amount ELSE 0 END) AS todayAmount,
@@ -12343,10 +12584,15 @@ app.get('/api/sage/encaissement-cahier', (req, res) => {
   res.json({ ok: true, updatedAt: store?.updatedAt || null, months, reports });
 });
 
-// Planificateur de campagnes : page web autonome (hors application), servie par le serveur central.
+// Planificateur de campagnes : page web autonome (hors application), servie par le serveur central
+// (mise à jour du code serveur sans installeur : npm run deploy:64:fast).
 // En dev la page est dans public/ ; dans l'installeur, seul dist/ (copie de public/ par Vite) est embarqué.
+// Sur le serveur central, WEB_DIST_DIR (dossier web du partage, alimenté par npm run deploy:64:ui) passe
+// avant le dist/ de l'installeur : campagnes, portail, /sw.js, chat, inventaire… se mettent à jour
+// en ~20 s sans installeur ni redémarrage. Toutes ces pages sont rangées à côté de campagnes/.
 const CAMPAIGNS_PAGE_DIR = [
   path.join(__dirname, '..', 'public', 'campagnes'),
+  path.join(WEB_DIST_DIR, 'campagnes'),
   path.join(__dirname, '..', 'dist', 'campagnes'),
 ].find((dir) => fs.existsSync(path.join(dir, 'index.html'))) || path.join(__dirname, '..', 'dist', 'campagnes');
 // /campagne (adresse donnée aux utilisateurs : http://house/campagne) et /campagnes servent la même page.
@@ -12359,6 +12605,7 @@ const INVENTORY_PAGE_DIR = path.join(CAMPAIGNS_PAGE_DIR, '..', 'inventaire');
 app.get(['/inventaire', '/inventaire/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'index.html')));
 app.get(['/inventaire/direction', '/inventaire/direction/'], (_req, res) => res.sendFile(path.join(INVENTORY_PAGE_DIR, 'direction.html')));
 app.use('/inventaire', express.static(INVENTORY_PAGE_DIR, { index: false, maxAge: 0 }));
+app.use('/question', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'question'), { maxAge: 0 }));
 // Encaissement hors ligne (démo) : page autonome, données fictives et Sage simulé dans le navigateur.
 app.use('/encaissement', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'encaissement'), { maxAge: 0 }));
 // Portail (page d'accueil de http://house, aussi /portail sur toute adresse) et sélecteur d'outils
@@ -12380,6 +12627,12 @@ app.get('/sw.js', (_req, res) => {
   res.type('application/javascript').sendFile(path.join(PORTAL_PAGE_DIR, 'sw.js'));
 });
 app.get('/manifest.webmanifest', (_req, res) => res.type('application/manifest+json').sendFile(path.join(PORTAL_PAGE_DIR, 'manifest.webmanifest')));
+// Autorité de certification locale House Store (public/house-store-ca.crt), à installer une fois sur chaque
+// téléphone pour que le HTTPS du serveur soit reconnu (appli installable). Servie en HTTP : http://<serveur>:4000/ca.crt
+app.get('/ca.crt', (_req, res) => {
+  res.setHeader('Content-Disposition', 'attachment; filename="house-store-ca.crt"');
+  sendWebDistFile(res, path.join(WEB_DIST_DIR, 'house-store-ca.crt'), { cache: false });
+});
 // Messagerie interne (page /chat et bulle /chat/widget.js incluse dans Campagnes et House Insight).
 app.use('/chat', express.static(path.join(CAMPAIGNS_PAGE_DIR, '..', 'chat'), { maxAge: 0 }));
 // Studio Canva : volet produits (le volet Canva est ouvert à côté par House Insight).
@@ -12461,8 +12714,7 @@ app.get('/api/sage/payments-daily', async (req, res) => {
           LEFT JOIN P_REGLEMENT p ON p.cbIndice = c.N_Reglement
           WHERE TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) >= TRY_CONVERT(date, '${startSql}', 23)
             AND TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) <= TRY_CONVERT(date, '${endSql}', 23)
-            AND c.RG_TypeReg IN (0, 1)
-            AND ISNULL(c.CA_No, 0) > 0
+            AND ${cashPaymentScope('c')}
           GROUP BY
             TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}),
             ISNULL(NULLIF(LTRIM(RTRIM(CAST(p.R_Intitule AS NVARCHAR(120)))), ''), '(Sans mode)')
@@ -13644,8 +13896,8 @@ app.get('/api/sage/promotion-details', async (req, res) => {
           SELECT
             TF_No AS promoId,
             MAX(LTRIM(RTRIM(CAST(TF_Intitule AS NVARCHAR(255))))) AS intitule,
-            MIN(TRY_CONVERT(datetime, TF_Debut)) AS dateDebut,
-            MAX(TRY_CONVERT(datetime, TF_Fin)) AS dateFin
+            MIN(${promoSqlDate('TF_Debut')}) AS dateDebut,
+            MAX(${promoSqlDate('TF_Fin')}) AS dateFin
           FROM H_PROMO_ARTICLE
           WHERE TRY_CONVERT(int, TF_No) = @promoId
           GROUP BY TF_No
@@ -13656,8 +13908,8 @@ app.get('/api/sage/promotion-details', async (req, res) => {
             SELECT
               TF_No AS promoId,
               LTRIM(RTRIM(CAST(TF_Intitule AS NVARCHAR(255)))) AS intitule,
-              TRY_CONVERT(datetime, TF_Debut) AS dateDebut,
-              TRY_CONVERT(datetime, TF_Fin) AS dateFin
+              ${promoSqlDate('TF_Debut')} AS dateDebut,
+              ${promoSqlDate('TF_Fin')} AS dateFin
             FROM F_TARIF
             WHERE TRY_CONVERT(int, TF_No) = @promoId
           `, { promoId });
@@ -13749,7 +14001,7 @@ app.get('/api/sage/promotion-details', async (req, res) => {
 
         const start = meta?.dateDebut ? new Date(meta.dateDebut) : null;
         const end = meta?.dateFin ? new Date(meta.dateFin) : null;
-        if (!start || Number.isNaN(start.getTime()) || !end || Number.isNaN(end.getTime())) {
+        if (!start || Number.isNaN(start.getTime()) || !end || Number.isNaN(end.getTime()) || start > end) {
           return {
             meta: {
               promoId,
@@ -13767,7 +14019,8 @@ app.get('/api/sage/promotion-details', async (req, res) => {
         const duringEndExclusive = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1);
         const durationDays = Math.max(1, Math.round((duringEndExclusive.getTime() - duringStart.getTime()) / 86400000));
         const beforeEnd = new Date(duringStart);
-        const beforeStart = new Date(duringStart.getTime() - durationDays * 86400000);
+        const beforeStart = new Date(duringStart);
+        beforeStart.setDate(beforeStart.getDate() - durationDays);
         const toSqlDateTime = d => {
           const y = d.getFullYear();
           const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -17189,6 +17442,102 @@ app.post('/api/prestashop/update-category', async (req, res) => {
     res.json({ ok: true, productId, categoryId, shopId: shopId || null });
   } catch (error) {
     res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
+  }
+});
+
+// --- Gestion des catégories PrestaShop (afficher/masquer, supprimer) ---------------------
+// Racine (1) et Accueil (2) sont protégées : PrestaShop en a besoin pour fonctionner.
+const PS_PROTECTED_CATEGORY_IDS = new Set([1, 2]);
+
+async function readPrestaCategoryXml(categoryId) {
+  const xmlRaw = await psRequest(`categories/${categoryId}`, { method: 'GET' });
+  const xmlObj = parser.parse(xmlRaw);
+  const cat = xmlObj?.prestashop?.category;
+  if (!cat) throw Object.assign(new Error('Catégorie introuvable.'), { status: 404 });
+  return { xmlObj, cat };
+}
+
+function countPrestaCategoryProducts(cat) {
+  const node = cat?.associations?.products?.product;
+  if (!node) return 0;
+  return toArray(node).length;
+}
+
+async function countPrestaSubcategories(categoryId) {
+  const data = await psGet('categories', {
+    output_format: 'JSON',
+    display: '[id]',
+    'filter[id_parent]': `[${categoryId}]`,
+    limit: '0,1',
+  });
+  return toArray(data?.prestashop?.categories?.category || data?.categories || []).length;
+}
+
+function invalidatePrestaCategoryCaches() {
+  try {
+    for (const key of [...responseCache.keys()]) {
+      if (String(key).includes('ps/categories')) responseCache.delete(key);
+    }
+  } catch {}
+}
+
+app.post('/api/prestashop/category-active', async (req, res) => {
+  try {
+    const categoryId = Math.max(0, Number(req.body?.categoryId || 0));
+    const active = req.body?.active !== undefined ? !!req.body.active : true;
+    if (!categoryId) return res.status(400).json({ ok: false, message: 'Catégorie invalide.' });
+    if (PS_PROTECTED_CATEGORY_IDS.has(categoryId)) {
+      return res.status(400).json({ ok: false, message: 'Les catégories Racine et Accueil ne peuvent pas être masquées.' });
+    }
+    const { xmlObj, cat } = await readPrestaCategoryXml(categoryId);
+    // Champs calculés / en lecture seule côté webservice.
+    delete cat.level_depth;
+    delete cat.nb_products_recursive;
+    delete cat.date_add;
+    delete cat.date_upd;
+    delete cat.associations;
+    cat.id = xmlText(String(categoryId));
+    cat.active = xmlText(active ? '1' : '0');
+    await psRequest(`categories/${categoryId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/xml' },
+      body: buildPrestaXml(xmlObj),
+    });
+    invalidatePrestaCategoryCaches();
+    res.json({ ok: true, categoryId, active });
+  } catch (error) {
+    res.status(Number(error?.status || 500)).json({ ok: false, source: 'prestashop', message: error.message });
+  }
+});
+
+app.post('/api/prestashop/delete-category', async (req, res) => {
+  try {
+    const categoryId = Math.max(0, Number(req.body?.categoryId || 0));
+    if (!categoryId) return res.status(400).json({ ok: false, message: 'Catégorie invalide.' });
+    if (PS_PROTECTED_CATEGORY_IDS.has(categoryId)) {
+      return res.status(400).json({ ok: false, message: 'Les catégories Racine et Accueil ne peuvent pas être supprimées.' });
+    }
+    // Vérifications côté serveur, sur l'état réel de PrestaShop (pas sur le cache de l'interface) :
+    // PrestaShop supprime aussi les sous-catégories et déplace les produits, on refuse donc
+    // toute suppression qui ne porte pas sur une catégorie vide.
+    const { cat } = await readPrestaCategoryXml(categoryId);
+    const products = countPrestaCategoryProducts(cat);
+    if (products > 0) {
+      return res.status(409).json({ ok: false, message: `Catégorie non vide : ${products} produit(s) y sont encore associés. Déplacez-les d'abord.` });
+    }
+    const children = await countPrestaSubcategories(categoryId);
+    if (children > 0) {
+      return res.status(409).json({ ok: false, message: 'Cette catégorie contient des sous-catégories : supprimez-les ou déplacez-les d\'abord.' });
+    }
+    await psRequest(`categories/${categoryId}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/xml' },
+      body: '<?xml version="1.0" encoding="UTF-8"?><prestashop/>',
+    });
+    invalidatePrestaCategoryCaches();
+    res.json({ ok: true, categoryId });
+  } catch (error) {
+    res.status(Number(error?.status || 500)).json({ ok: false, source: 'prestashop', message: error.message });
   }
 });
 

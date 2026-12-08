@@ -20,6 +20,7 @@ export default function CompactProductPanel({ product, gallery, setGallery, cate
   const name = saved.name ?? product.name;
   const categoryId = saved.categoryId ?? product.categoryPrestaId ?? product.categoryId ?? product.idCategoryDefault ?? 0;
   const images = gallery.images.length ? gallery.images : (product.imageProxyUrl || product.imageUrl) ? [{ src: product.imageProxyUrl || product.imageUrl }] : [];
+  const variations = Array.isArray(product.variations) ? product.variations : [];
   const index = Math.min(gallery.index, Math.max(0, images.length - 1));
   const fields = [
     ["Référence", product.displayRef || product.ref || "—"],
@@ -64,7 +65,14 @@ export default function CompactProductPanel({ product, gallery, setGallery, cate
         </form> : rows(fields))}
         {tab === "images" && <div className="compact-product-section"><p>{images.length ? `${images.length} image(s) disponible(s). Sélectionnez une miniature ci-dessus.` : "Aucune image disponible."}</p><button disabled={uploadState.loading || !product.presta} onClick={() => uploadInput.current?.click()}>Ajouter des images</button><input ref={uploadInput} type="file" accept="image/*" multiple hidden onChange={onPickImages} />{uploadState.error || uploadState.success}</div>}
         {tab === "price" && <>{rows([["Prix Sage", money(product.priceSageTtc || product.price)], ["Prix boutique", money(product.priceShop)], ["CMUP", money(cost)]])}<button disabled={!canSyncPrice} onClick={syncPrice}>{priceState.loading ? "Synchronisation…" : "Synchroniser le prix"}</button><p role="status">{priceState.error || priceState.success}</p></>}
-        {tab === "stock" && <>{rows([["Stock Sage", stockSage], ["Stock Presta", stockPresta], ["Stock minimum", product.stockMin || 0]])}<button disabled={!canSyncStock} onClick={syncStock}>{stockState.loading ? "Synchronisation…" : "Synchroniser le stock"}</button><p role="status">{stockState.error || stockState.success}</p></>}
+        {tab === "stock" && <>{rows([["Stock Sage", stockSage], ["Stock Presta", stockPresta], ["Stock minimum", product.stockMin || 0]])}{variations.length > 0 && <table className="compact-product-variants">
+          <caption>Stock par déclinaison ({variations.length})</caption>
+          <thead><tr><th scope="col">Déclinaison</th><th scope="col">Sage</th><th scope="col">Presta</th></tr></thead>
+          <tbody>{variations.map(v => { const sage = Number(v.stockSage) || 0; const presta = Number(v.stockPresta) || 0; return <tr key={v.id || v.ref} className={sage !== presta ? "is-diff" : undefined}>
+            <th scope="row"><span>{v.label}</span>{v.ref && v.ref !== v.label && <small>{v.ref}</small>}</th>
+            <td>{sage}</td><td title={sage !== presta ? "Écart avec Sage" : undefined}>{presta}</td>
+          </tr>; })}</tbody>
+        </table>}<button disabled={!canSyncStock} onClick={syncStock}>{stockState.loading ? "Synchronisation…" : "Synchroniser le stock"}</button><p role="status">{stockState.error || stockState.success}</p></>}
         {tab === "history" && <div className="compact-product-section"><p>Aucun journal de modifications disponible pour ce produit.</p>{rows([["Ventes Sage", product.salesSage || 0], ["Ventes Presta", product.salesPresta || 0]])}</div>}
       </div>
       {notice && <p role="status">{notice}</p>}

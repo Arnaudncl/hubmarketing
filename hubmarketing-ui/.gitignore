@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Suivi local de npm run deploy:64
+deploy/progress/

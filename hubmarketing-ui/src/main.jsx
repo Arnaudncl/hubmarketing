@@ -1,10 +1,11 @@
-import { StrictMode, useState } from 'react'
+import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import '@fortawesome/fontawesome-free/css/all.min.css'
 import './styles/dashboard-visual-overrides.css'
 import App from './App.jsx'
 import BulleMascot from './components/BulleMascot.jsx'
+import { initPwa } from './pwa.js'
 
 const UI_VERSION_KEY = 'hm.uiVersion'
 const getStandaloneModule = () => {
@@ -31,8 +32,21 @@ const setUiVersion = (version) => {
   window.location.reload()
 }
 
+// Téléphone (≤ 860 px, comme isWebMobile dans App.jsx) : pas de bouton flottant, il couvrait le logo.
+const isPhoneWidth = () => {
+  try { return window.matchMedia('(max-width: 860px)').matches } catch { return false }
+}
+
 function VersionSwitchButton() {
   const [hover, setHover] = useState(false)
+  const [phone, setPhone] = useState(isPhoneWidth)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 860px)')
+    const onChange = () => setPhone(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  if (phone) return null
   return (
     <button
       onClick={() => setUiVersion('2.1')}
@@ -54,6 +68,9 @@ function VersionSwitchButton() {
     </button>
   )
 }
+
+// Appli installable (PWA) : service worker partagé /sw.js, bouton « Installer », diagnostic ?pwa=diag.
+if (import.meta.env.PROD) initPwa()
 
 const root = createRoot(document.getElementById('root'))
 

@@ -189,7 +189,11 @@ export function createInventoryRouter({
     return map;
   }).catch(() => new Map());
 
-  // Article par référence ou code-barres exact (scan).
+  // Code d'un coloris (F_ARTENUMREF) : code-barres de gamme (ex. 00002215) ou référence énumérée (ex. 000022BL).
+  const enumCodeSql = (alias, param) => `EXISTS (SELECT 1 FROM ${enumRefTable} en WHERE en.AR_Ref = ${alias}.AR_Ref AND (
+    UPPER(LTRIM(RTRIM(CAST(en.AE_CodeBarre AS NVARCHAR(64))))) = ${param} OR UPPER(LTRIM(RTRIM(CAST(en.AE_Ref AS NVARCHAR(64))))) = ${param}))`;
+
+  // Article par référence ou code-barres exact (scan), coloris de gamme compris.
   const findArticle = async (code, db = '') => {
     const exact = String(code || '').trim().toUpperCase().slice(0, 64);
     if (!exact) return null;
@@ -201,6 +205,7 @@ export function createInventoryRouter({
       FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille
       WHERE ${REF_SQL} = @code OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @code
         OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af.AF_CodeBarre AS NVARCHAR(64))))) = @code)
+        OR ${enumCodeSql('p', '@code')}
       ORDER BY CASE WHEN ${REF_SQL} = @code THEN 0 ELSE 1 END`, { code: exact });
     return rows?.[0] || null;
   };
@@ -269,7 +274,8 @@ export function createInventoryRouter({
         ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
           NULLIF(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64)))), '') AS barcode,
           LTRIM(RTRIM(CAST(fam.FA_Intitule AS NVARCHAR(255)))) AS family,
-          TRY_CONVERT(float, p.AR_PrixVen) AS price, TRY_CONVERT(int, p.AR_PrixTTC) AS priceIsTtc
+          TRY_CONVERT(float, p.AR_PrixVen) AS price, TRY_CONVERT(int, p.AR_PrixTTC) AS priceIsTtc,
+          TRY_CONVERT(int, p.AR_Gamme1) AS gamme1
         FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille`;
       let rows;
       if (browse) {
@@ -292,10 +298,38 @@ export function createInventoryRouter({
           WHERE ISNULL(p.AR_Sommeil, 0) = 0 AND (
             ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact
             OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af.AF_CodeBarre AS NVARCHAR(64))))) = @exact)
+            OR ${enumCodeSql('p', '@exact')}
             OR (${conds.join(' AND ')}))
-          ORDER BY CASE WHEN ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact THEN 0 ELSE 1 END, p.AR_Design`, params);
+          ORDER BY CASE WHEN ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact OR ${enumCodeSql('p', '@exact')} THEN 0 ELSE 1 END, p.AR_Design`, params);
       }
       const list = rows || [];
+      // Code de coloris scanné : l'article correspondant est signalé (scan) avec son coloris.
+      const scanned = !browse ? await findEnumBarcode(q.toUpperCase(), '') : null;
+      // Articles à gamme : stock de chaque coloris (gamme 1) par dépôt magasin, coloris sans stock compris.
+      const coloris = new Map();
+      const gammeRefs = list.filter((r) => num(r.gamme1) > 0).map((r) => r.ref);
+      if (gammeRefs.length && dep.length) {
+        const gp = {};
+        const grows = await runQuery(`
+          SELECT UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, ag.AG_No) AS no,
+            LTRIM(RTRIM(CAST(ag.EG_Enumere AS NVARCHAR(60)))) AS label, gs.DE_No, SUM(TRY_CONVERT(float, gs.GS_QteSto)) AS qty
+          FROM ${gammeTable} ag
+          LEFT JOIN ${gamStockTable} gs ON gs.AR_Ref = ag.AR_Ref AND gs.AG_No1 = ag.AG_No AND gs.DE_No IN (${inList(gp, 'd', dep.map((d) => d.no))})
+          WHERE UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) IN (${inList(gp, 'r', gammeRefs)})
+            AND ISNULL(ag.AG_Type, 0) = 0 AND LTRIM(RTRIM(ISNULL(ag.EG_Enumere, ''))) <> ''
+          GROUP BY ag.AR_Ref, ag.AG_No, ag.EG_Enumere, gs.DE_No
+          ORDER BY ag.EG_Enumere`, gp).catch(() => []);
+        for (const g of grows || []) {
+          if (!coloris.has(g.ref)) coloris.set(g.ref, new Map());
+          const byNo = coloris.get(g.ref);
+          const no = Number(g.no);
+          if (!byNo.has(no)) byNo.set(no, { no, label: g.label, stocks: Object.fromEntries(dep.map((d) => [d.name, 0])) });
+          const d = dep.find((x) => x.no === Number(g.DE_No));
+          if (d) byNo.get(no).stocks[d.name] = num(g.qty);
+        }
+      }
+      const scannedLabel = scanned ? (coloris.get(scanned.ref)?.get(scanned.gammeNo)?.label
+        || (await gammesOf(scanned.ref, 0, '').catch(() => [])).find((g) => g.no === scanned.gammeNo)?.label || '') : '';
       const stocks = new Map();
       if (list.length && dep.length) {
         const sp = {};
@@ -319,6 +353,9 @@ export function createInventoryRouter({
             ref: r.ref, name: r.name, barcode: r.barcode || '', family: r.family || '', priceTtc, priceIsTtc: Number(r.priceIsTtc) === 1,
             remisePct, discountedTtc: remisePct ? Math.round(priceTtc * (1 - remisePct / 100)) : priceTtc,
             stocks: Object.fromEntries(dep.map((d) => [d.name, stocks.get(r.ref)?.[d.name] ?? 0])),
+            gamme: num(r.gamme1) > 0,
+            gammes: [...(coloris.get(r.ref)?.values() || [])],
+            ...(scanned && scanned.ref === r.ref ? { scan: { code: q.toUpperCase(), gammeNo: scanned.gammeNo, gammeLabel: scannedLabel } } : {}),
           };
         }),
       });
@@ -383,7 +420,9 @@ export function createInventoryRouter({
   const findEnumBarcode = async (code, db) => {
     const rows = await runOn(db)(`
       SELECT TOP 1 UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, AG_No1) AS gammeNo
-      FROM ${enumRefTable} WHERE UPPER(LTRIM(RTRIM(CAST(AE_CodeBarre AS NVARCHAR(64))))) = @code`, { code }).catch(() => []);
+      FROM ${enumRefTable}
+      WHERE UPPER(LTRIM(RTRIM(CAST(AE_CodeBarre AS NVARCHAR(64))))) = @code OR UPPER(LTRIM(RTRIM(CAST(AE_Ref AS NVARCHAR(64))))) = @code
+      ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(CAST(AE_CodeBarre AS NVARCHAR(64))))) = @code THEN 0 ELSE 1 END`, { code }).catch(() => []);
     return rows?.[0] || null;
   };
   const stockAllOf = async (refs, db) => {
@@ -496,8 +535,9 @@ export function createInventoryRouter({
         WHERE ISNULL(p.AR_Sommeil, 0) = 0 AND ISNULL(p.AR_SuiviStock, 0) <> 0 AND (
           ${REF_SQL} = @exact OR UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @exact
           OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af WHERE af.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af.AF_CodeBarre AS NVARCHAR(64))))) = @exact)
+          OR ${enumCodeSql('p', '@exact')}
           OR (${conds.join(' AND ')}))
-        ORDER BY CASE WHEN ${REF_SQL} = @exact THEN 0 ELSE 1 END, p.AR_Design`, params)) || [];
+        ORDER BY CASE WHEN ${REF_SQL} = @exact OR ${enumCodeSql('p', '@exact')} THEN 0 ELSE 1 END, p.AR_Design`, params)) || [];
       const gammeRefs = rows.filter((r) => num(r.gamme1) > 0).map((r) => r.ref);
       const gammes = new Map();
       if (gammeRefs.length) {

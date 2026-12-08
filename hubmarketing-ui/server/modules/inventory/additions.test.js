@@ -127,4 +127,18 @@ test('une ligne déjà passée n\'est plus proposée ; le PU HT n\'est pas montr
   assert.equal(s.qty, 3);
   assert.equal(s.noPu, 1);
   assert.equal(s.done, 1);
+  assert.deepEqual(s.sagePieces, []);
+});
+
+test('le n° de pièce d\'entrée Sage remonte dans le résumé et la vue vendeur', () => {
+  const add = { id: 'y', number: 'AJ-2026-0002', depot: 'MAGENTA', status: 'validated', createdAt: at, createdBy: 'v', lines: [
+    line('A', 1, { done: { how: 'sage', ok: true, at, piece: 'ME00012' } }),
+    line('B', 2, { done: { how: 'sage', ok: true, at, piece: 'ME00012' } }),
+    line('C', 1, { done: { how: 'sage', ok: false, at, piece: 'ME00013', error: 'x' } }),
+    line('D', 1, { done: { how: 'manual', ok: true, at } }),
+  ] };
+  assert.deepEqual(additionSummary(add).sagePieces, ['ME00012']);
+  const seller = additionSellerView(add);
+  assert.equal(seller.lines[0].done.piece, 'ME00012');
+  assert.equal(seller.lines[2].done.piece, '');
 });

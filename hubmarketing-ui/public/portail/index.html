@@ -57,7 +57,20 @@
     .muted { color: var(--muted); }
     .skeleton { height: 88px; border-radius: 16px; background: linear-gradient(90deg, #e2e8f0, #f1f5f9, #e2e8f0); background-size: 200% 100%; animation: sk 1.2s infinite linear; }
     @keyframes sk { to { background-position: -200% 0; } }
-    @media (prefers-reduced-motion: reduce) { .tile, .skeleton { transition: none; animation: none; } }
+    /* Ouverture d'un outil après connexion (?next=) : barre et étapes. */
+    .opening { max-width: 420px; margin: 8vh auto 0; }
+    .opening h2 { margin: 0 0 14px; font-size: 18px; text-align: center; }
+    .pbar { height: 10px; border-radius: 99px; background: var(--line); overflow: hidden; }
+    .pfill { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, var(--sage), #34d399); transition: width .5s ease; }
+    .psteps { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
+    .psteps li { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
+    .psteps .ic { width: 20px; height: 20px; border-radius: 50%; background: var(--line); flex: none; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 800; }
+    .psteps .run { color: var(--ink); font-weight: 600; }
+    .psteps .run .ic { background: transparent; border: 3px solid #bbf7d0; border-top-color: var(--sage); animation: spin .8s linear infinite; }
+    .psteps .done .ic { background: var(--sage); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
+    @media (prefers-reduced-motion: reduce) { .tile, .skeleton, .pfill, .psteps .run .ic, .spin { transition: none; animation: none; } }
   </style>
 </head>
 <body>
@@ -119,8 +132,10 @@
         ev.preventDefault();
         const btn = form.querySelector('button');
         const err = view.querySelector('#lgErr');
+        const btnHtml = btn.innerHTML;
         err.textContent = '';
         btn.disabled = true;
+        btn.innerHTML = '<span class="spin" aria-hidden="true"></span> Connexion…';
         try {
           const res = await fetch('/api/campaigns/auth/login', {
             method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
@@ -128,12 +143,43 @@
           });
           const json = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(json.error || 'Connexion refusée.');
+          // Retour vers l'outil demandé (ex. H-Flow ouvert depuis House Insight) : ouverture d'outil uniquement.
+          const next = new URLSearchParams(location.search).get('next') || '';
+          if (/^\/api\/portal\/open\/[\w-]+$/.test(next)) { renderOpening(next); location.replace(next); return; }
           await start();
         } catch (e) {
           err.textContent = e.message;
           btn.disabled = false;
+          btn.innerHTML = btnHtml;
         }
       });
+    }
+
+    // Écran affiché pendant que le navigateur ouvre l'outil (H-Flow : échange du ticket puis sa page).
+    // La barre avance d'elle-même ; la page est remplacée dès que l'outil répond.
+    function renderOpening(next) {
+      const id = next.split('/').pop();
+      const name = { hflow: 'H-Flow' }[id] || id;
+      const steps = ['Identifiants vérifiés', `Connexion sécurisée à ${name}`, `Chargement de ${name}`];
+      view.innerHTML = `<div class="card opening" role="status">
+        <h2>Ouverture de ${esc(name)}…</h2>
+        <div class="pbar"><div class="pfill"></div></div>
+        <ul class="psteps">${steps.map((s) => `<li><span class="ic"></span>${esc(s)}</li>`).join('')}</ul></div>`;
+      const fill = view.querySelector('.pfill');
+      const items = [...view.querySelectorAll('.psteps li')];
+      const setStep = (n) => items.forEach((li, i) => {
+        li.className = i < n ? 'done' : i === n ? 'run' : '';
+        li.querySelector('.ic').textContent = i < n ? '✓' : '';
+      });
+      const t0 = Date.now();
+      setStep(1);
+      const tick = () => {
+        const s = (Date.now() - t0) / 1000;
+        fill.style.width = `${Math.round(30 + 65 * (1 - Math.exp(-s / 3)))}%`;
+        if (s > 1.5) setStep(2);
+      };
+      tick();
+      setInterval(tick, 300);
     }
 
     async function start() {

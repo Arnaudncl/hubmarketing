@@ -576,8 +576,20 @@ export default function TemplateGeneratorModule() {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", background: T.bg, color: T.ink, fontFamily: "'Outfit','Segoe UI',sans-serif", fontSize: 13 }}>
-      <div style={{ background: T.panel, borderBottom: `1px solid ${T.border}`, padding: "0 22px" }}>
+    <div className="hm-tg" style={{ display: "flex", flexDirection: "column", height: "100%", background: T.bg, color: T.ink, fontFamily: "'Outfit','Segoe UI',sans-serif", fontSize: 13 }}>
+      <style>{`
+        @media (max-width: 860px){
+          /* Téléphone : une seule colonne, rien ne sort de l'écran. */
+          .hm-tg [style*="grid-template-columns: 340px"],
+          .hm-tg [style*="grid-template-columns: 1fr 1fr"],
+          .hm-tg [style*="minmax(290px"]{grid-template-columns:minmax(0,1fr)!important}
+          .hm-tg [style*="display: grid"]>*{min-width:0}
+          .hm-tg-head{padding:0 12px!important}
+          .hm-tg-body{padding:12px!important}
+          .hm-tg input:not([type=checkbox]):not([type=radio]),.hm-tg select,.hm-tg textarea{font-size:16px!important;max-width:100%}
+        }
+      `}</style>
+      <div className="hm-tg-head" style={{ background: T.panel, borderBottom: `1px solid ${T.border}`, padding: "0 22px" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 0 0" }}>
           <div>
             <div style={{ fontSize: 15, fontWeight: 800 }}>Prompt Studio</div>
@@ -588,7 +600,7 @@ export default function TemplateGeneratorModule() {
         <StepBar current={step} onGo={setStep} />
       </div>
 
-      <div style={{ flex: 1, overflow: "auto", padding: 18 }}>
+      <div className="hm-tg-body" style={{ flex: 1, overflow: "auto", padding: 18 }}>
         {error ? <div style={{ marginBottom: 12, background: `${T.red}15`, color: T.red, border: `1px solid ${T.red}44`, borderRadius: 8, padding: "8px 10px", fontSize: 12 }}>{error}</div> : null}
 
         {step === "source" && (

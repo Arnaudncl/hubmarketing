@@ -2,6 +2,12 @@ import express from 'express';
 import { sanitizeSale } from './logic.js';
 import { createSalesStore } from './store.js';
 
+// Collaborateurs Sage masqués dans la liste « Vendeur de la transaction » de l'application
+// (ils restent actifs dans Sage). Comparaison sans accents, casse ni ordre nom/prénom.
+const sellerKey = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  .split(/[^a-z0-9]+/).filter(Boolean).sort().join(' ');
+const HIDDEN_SELLERS = new Set(['Denise Lau', 'Lisa Jiako', 'Ingrid Saiman', 'Shop nc', 'Site Web', 'Tugi Taofifenua'].map(sellerKey));
+
 export function createSalesRouter({ dataDir, runQuery, readDatabase, scopedDatabase, sageSalesApi, log = () => {} }) {
   const router = express.Router();
   const store = createSalesStore(dataDir);
@@ -25,7 +31,7 @@ export function createSalesRouter({ dataDir, runQuery, readDatabase, scopedDatab
   router.get('/sellers', async (_req, res) => {
     try {
       const rows = await runQuery("SELECT CO_No AS id, LTRIM(RTRIM(ISNULL(CO_Nom, '') + ' ' + ISNULL(CO_Prenom, ''))) AS code FROM F_COLLABORATEUR WHERE ISNULL(CO_Sommeil, 0) = 0 ORDER BY CO_Nom, CO_Prenom");
-      res.json({ rows: (rows || []).filter((r) => r.code) });
+      res.json({ rows: (rows || []).filter((r) => r.code && !HIDDEN_SELLERS.has(sellerKey(r.code))) });
     } catch (e) { fail(res, e); }
   });
   router.get('/clients', async (req, res) => {

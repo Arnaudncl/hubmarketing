@@ -12,12 +12,12 @@ export const PORTAL_APPS = [
     href: '/campagne', allowed: (who) => canAccessApp(who, 'campaigns'),
   },
   {
-    id: 'inventaire', label: 'Magasin', icon: 'fa-clipboard-check', color: '#00a859',
+    id: 'inventaire', label: 'House Store', icon: 'fa-clipboard-check', color: '#00a859',
     description: 'Stock, devis, commandes Sage, inventaires et étiquettes.',
     href: '/inventaire', allowed: (who) => canAccessApp(who, 'store'),
   },
   {
-    id: 'inventaire-direction', label: 'Inventaire', icon: 'fa-scale-balanced', color: '#2563eb',
+    id: 'inventaire-direction', label: 'Demandes d’inventaire', icon: 'fa-scale-balanced', color: '#2563eb',
     description: 'Compter, demander ou valider les inventaires selon vos droits.',
     href: '/inventaire/direction', allowed: (who) => canAccessApp(who, 'inventory'),
   },
@@ -38,10 +38,16 @@ export const PORTAL_APPS = [
     // Passe par un ticket de connexion (voir createTicketStore) : H-Flow est sur une autre adresse.
     href: '/api/portal/open/hflow', allowed: (who) => canAccessApp(who, 'hflow'),
   },
+  {
+    id: 'hsocial', label: 'H-Social', icon: 'fa-share-nodes', color: '#c7017f',
+    description: 'Planning des réseaux sociaux, Studio et publicités.',
+    // Autre adresse (port 4320 / 4321 en https) : la redirection suit le protocole de la page.
+    href: '/api/portal/open/hsocial', allowed: (who) => canAccessApp(who, 'hsocial'),
+  },
 ];
 
 export const appsFor = (who) => PORTAL_APPS.filter((a) => a.allowed(who))
-  .map(({ allowed, ...a }) => a.id === 'inventaire-direction' && !has(who, 'inventory.request') && !has(who, 'inventory.validate') ? { ...a, href: '/inventaire?tab=inventaires' } : a);
+  .map(({ allowed, ...a }) => a.id === 'inventaire-direction' && !has(who, 'inventory.request') && !has(who, 'inventory.validate') ? { ...a, label: 'Inventaires magasin', href: '/inventaire?tab=inventaires' } : a);
 
 // Tickets de connexion H-Flow : usage unique, courte durée, gardés en mémoire.
 // H-Flow les échange auprès de House Insight depuis la même machine (127.0.0.1).

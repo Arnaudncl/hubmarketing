@@ -1359,6 +1359,14 @@ export default function LabelPrintModule() {
       <style>{`
         .hm-label-page{display:flex;align-items:flex-start;gap:24px;flex-wrap:nowrap;overflow-x:auto}
         .hm-panel{background:#fff;border:1px solid rgba(15,23,42,.1);border-radius:14px;padding:14px;min-width:350px;max-width:440px;box-shadow:0 10px 22px rgba(15,23,42,.06);flex-shrink:0}
+        @media (max-width: 860px){
+          /* Téléphone : panneau de réglages pleine largeur, aperçu en dessous (défile dans son cadre). */
+          .hm-label-page{flex-direction:column;align-items:stretch;gap:14px;overflow-x:visible}
+          .hm-panel{min-width:0;max-width:none;width:100%;box-sizing:border-box}
+          .hm-preview-wrap{overflow-x:auto;width:100%;box-sizing:border-box}
+          .hm-panel input:not([type=checkbox]):not([type=radio]),.hm-panel select{font-size:16px;max-width:100%}
+          .hm-panel button{min-height:40px}
+        }
         .hm-title{margin:0;font-size:16px;font-weight:800;color:#1f2937}
         .hm-sub{margin-top:4px;font-size:11px;color:#64748b}
         .hm-row{display:grid;gap:6px;margin-top:12px}

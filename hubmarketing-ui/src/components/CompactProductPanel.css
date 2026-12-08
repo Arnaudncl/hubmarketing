@@ -31,3 +31,12 @@
 .compact-product footer .primary { background:#1677ff; border-color:#1677ff; color:white; }
 .compact-product .compact-product-more { margin-top:18px; color:#1677ff; font-size:12px; }
 .compact-product-section { padding-bottom:12px; }
+.compact-product-variants { width:100%; border-collapse:collapse; margin:16px 0 14px; font-size:12px; }
+.compact-product-variants caption { text-align:left; font-weight:700; color:#102039; padding-bottom:6px; }
+.compact-product-variants th,.compact-product-variants td { padding:8px 0; border-bottom:1px solid #e0e7f2; text-align:right; font-variant-numeric:tabular-nums; }
+.compact-product-variants thead th { color:#718198; font-weight:600; font-size:11px; }
+.compact-product-variants th:first-child { text-align:left; padding-right:8px; font-weight:400; }
+.compact-product-variants td { width:48px; font-weight:600; }
+.compact-product-variants tbody th span { display:block; overflow-wrap:anywhere; }
+.compact-product-variants tbody th small { display:block; color:#94a3b8; font-size:11px; }
+.compact-product-variants tr.is-diff td:last-child { color:#d97706; }

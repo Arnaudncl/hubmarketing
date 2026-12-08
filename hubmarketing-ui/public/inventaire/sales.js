@@ -17,6 +17,14 @@ export function createSalesTab({ view, me }) {
   const options = (selected) => me.depots.map(d => '<option ' + (d === selected ? 'selected' : '') + ' value="' + esc(d) + '">' + esc(d) + '</option>').join('');
   const statusLabel = { draft: 'Brouillon', sending: 'À vérifier', sent: 'Créé dans Sage', uncertain: 'À vérifier dans Sage', failed: 'Envoi refusé' };
   const locked = () => state.document && ['sent', 'uncertain', 'sending'].includes(state.document.status);
+  // Article à gamme : coloris scanné et son stock par dépôt, sinon le nombre de coloris.
+  const saleColoris = (a) => {
+    if (!a.gammes?.length) return '';
+    const g = a.scan && a.gammes.find(x => x.no === a.scan.gammeNo);
+    if (!g) return '<span class="sale-coloris">' + a.gammes.length + ' coloris</span>';
+    return '<span class="sale-coloris on">Coloris ' + esc(g.label) + ' · ' +
+      Object.entries(g.stocks || {}).map(([d, q]) => esc(d) + ' ' + (Number(q) || 0)).join(' · ') + '</span>';
+  };
   function render() {
     if (!state.active) return;
     const doc = state.document;
@@ -41,7 +49,7 @@ export function createSalesTab({ view, me }) {
       '<label><span class="lbl">Référence / note</span><input class="field" maxlength="17" placeholder="17 caractères maximum" aria-label="Note du document" value="' + esc(state.note) + '" data-sale-field="note"' + block + '></label></div>' +
       '<div class="sale-section-heading"><h3>Articles sélectionnés</h3><button class="btn danger sm" data-sale="clear"' + block + '>' + icon('trash-2', 12) + 'Vider</button></div>' +
       '<div class="row"><input class="field grow" id="saleArticleQuery" placeholder="Réf, désignation, code barre…" aria-label="Rechercher un article de vente"' + block + '><button class="btn soft square" data-sale="articles" aria-label="Chercher un article"' + block + '>' + icon('search') + '</button><button class="btn primary square" data-sale="scan" aria-label="Scanner un article"' + block + '>' + icon('qr-code', 22) + '</button></div>' +
-      state.articles.map((a, i) => '<button class="sale-choice" data-sale="article" data-i="' + i + '"' + block + '><b>' + esc(a.name) + '</b><span>' + esc(a.ref) + ' · ' + fmtF(a.priceTtc) + (a.priceIsTtc ? ' TTC catalogue' : ' HT catalogue') + '</span></button>').join('') +
+      state.articles.map((a, i) => '<button class="sale-choice" data-sale="article" data-i="' + i + '"' + block + '><b>' + esc(a.name) + '</b><span>' + esc(a.ref) + ' · ' + fmtF(a.priceTtc) + (a.priceIsTtc ? ' TTC catalogue' : ' HT catalogue') + '</span>' + saleColoris(a) + '</button>').join('') +
       (rows || '<div class="sale-cart-empty">' + icon('shopping-cart', 32) + '<p>Aucun article dans le panier</p><button class="btn soft sm" data-sale="catalogue" style="color:#008f4c;margin-top:5px">Accéder au catalogue</button></div>') +
       '<p class="sale-note">Une remise vide conserve les conditions du client dans Sage. Les prix, la TGC et les totaux sont calculés par Sage lors de la création.</p>' +
       (doc ? '<div class="' + (doc.status === 'sent' ? 'sale-receipt' : 'card') + '"><b>' + icon(doc.status === 'sent' ? 'check-circle-2' : 'clock', 15) + ' ' + esc(statusLabel[doc.status] || doc.status) + '</b>' +
@@ -76,7 +84,7 @@ export function createSalesTab({ view, me }) {
     const token = ++request;
     const j = await api('/articles?q=' + encodeURIComponent(q));
     if (token !== request || !state.active) return;
-    const exact = j.rows.find(a => a.ref.toUpperCase() === q.toUpperCase() || a.barcode === q);
+    const exact = j.rows.find(a => a.ref.toUpperCase() === q.toUpperCase() || a.barcode === q || a.scan);
     if (scan && (exact || j.rows.length === 1)) add(exact || j.rows[0]);
     else { state.articles = j.rows; if (!j.rows.length) toast('Aucun article trouvé.', 'err'); render(); }
   }

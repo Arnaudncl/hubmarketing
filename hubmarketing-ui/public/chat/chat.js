@@ -433,7 +433,7 @@ inputEl.addEventListener('keydown', (ev) => {
       return;
     }
     if (ev.key === 'Enter' || ev.key === 'Tab') { ev.preventDefault(); pickMention(state.mention.sel); return; }
-    if (ev.key === 'Escape') { $('#mentionBox').hidden = true; state.mention = null; return; }
+    if (ev.key === 'Escape') { ev.stopPropagation(); $('#mentionBox').hidden = true; state.mention = null; return; }
   }
   if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
 });
@@ -448,6 +448,14 @@ threadEl.addEventListener('dragleave', (ev) => { if (!threadEl.contains(ev.relat
 threadEl.addEventListener('drop', (ev) => { ev.preventDefault(); $('#dropHint').hidden = true; addFiles([...(ev.dataTransfer?.files || [])]); });
 
 // Page parente (bulle) : visibilité du panneau et ouverture d'une conversation précise.
+if (embed && window.parent !== window) {
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !ev.defaultPrevented) {
+      window.parent.postMessage({ type: 'hi-chat-close' }, '*');
+    }
+  });
+}
+
 window.addEventListener('message', (ev) => {
   if (ev.source !== window.parent || ev.source === window) return;
   const data = ev.data || {};

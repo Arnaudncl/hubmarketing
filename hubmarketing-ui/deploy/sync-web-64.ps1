@@ -24,6 +24,16 @@ Write-Host "Copie de l'interface vers $web..." -ForegroundColor Cyan
 # /E sous-dossiers, /XF index.html (copie a part), /R:2 /W:2 reessais courts, sortie silencieuse.
 & robocopy $dist $web /E /XF index.html /R:2 /W:2 /NJH /NJS /NP /NFL /NDL | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy en echec (code $LASTEXITCODE)." }
+# /XF exclut tous les index.html : ceux des pages autonomes (campagnes, portail, inventaire...),
+# servies depuis ce dossier, sont copies ici ; seul celui de la racine attend la fin.
+$distRoot = (Resolve-Path $dist).Path
+Get-ChildItem $dist -Recurse -File -Filter 'index.html' |
+  Where-Object { $_.DirectoryName -ne $distRoot } |
+  ForEach-Object {
+    $target = Join-Path $web $_.FullName.Substring($distRoot.Length + 1)
+    New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+    Copy-Item $_.FullName $target -Force
+  }
 
 # index.html : ecrit a cote puis renomme, pour un remplacement quasi atomique.
 $tmp = Join-Path $web 'index.html.tmp'

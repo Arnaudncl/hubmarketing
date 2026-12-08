@@ -1,6 +1,15 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import CatalogueInsights from "./CatalogueInsights.jsx";
+import SearchSelect from "./SearchSelect.jsx";
 import SendToCampaignButton from "./SendToCampaignButton.jsx";
+import MobileFilterBar, { SheetLabel, SheetSelect } from "./MobileFilterBar.jsx";
+
+const SORT_OPTIONS = [
+  ["name_asc", "Nom A-Z"], ["name_desc", "Nom Z-A"],
+  ["stock_desc", "Stock décroissant"], ["stock_asc", "Stock croissant"],
+  ["priceShop_desc", "TTC décroissant"], ["priceShop_asc", "TTC croissant"],
+  ["sales_desc", "Ventes décroissantes"], ["days_desc", "Rotation lente"],
+];
 
 // Ecran unique du Catalogue Produits (l'ancienne interface classique a ete
 // supprimee). Toute la logique/etat vit dans ProductsModule (App.jsx) et
@@ -79,6 +88,25 @@ function statusForStock(stock, stockMin) {
   return { label: "En stock", tone: T.success, toneSoft: T.successSoft };
 }
 
+// Prix TTC du catalogue : si l'article est en promotion en cours, ancien prix barré, prix promo en
+// rouge et remise ; sinon le prix normal.
+function PromoPrice({ price, promo, money, align = "flex-end" }) {
+  if (!promo) return money(price);
+  return (
+    <span title={promo.label ? `${promo.label}${promo.dateFin ? ` · jusqu'au ${promo.dateFin}` : ""}` : "Promo en cours"}
+      style={{ display: "inline-flex", flexDirection: "column", alignItems: align, gap: 1, lineHeight: 1.15 }}>
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+        <span style={{ fontSize: 9.5, fontWeight: 800, color: "#fff", background: "#dc2626", borderRadius: 999, padding: "1px 6px" }}>
+          PROMO{promo.remise > 0 ? ` -${promo.remise}%` : ""}
+        </span>
+        {promo.promoPrice > 0 && <span style={{ color: "#dc2626", fontWeight: 800 }}>{money(promo.promoPrice)}</span>}
+      </span>
+      {promo.promoPrice > 0 && <span style={{ fontSize: "0.85em", fontWeight: 500, color: T.textMuted, textDecoration: "line-through" }}>{money(price)}</span>}
+      {!(promo.promoPrice > 0) && <span>{money(price)}</span>}
+    </span>
+  );
+}
+
 function syncBadge(sage, presta) {
   if (sage && presta) return { label: "Synchronisé", tone: T.success, toneSoft: T.successSoft };
   if (sage && !presta) return { label: "Sage seul", tone: T.warning, toneSoft: T.warningSoft };
@@ -130,6 +158,7 @@ export default function CatalogueBetaView({
   catPresta = "all", setCatPresta = () => {},
   catalogSupplierFilter = "all", setCatalogSupplierFilter = () => {},
   catalogCategoryOptions = [], catalogCategoryPrestaOptions = [], catalogSupplierOptions = [], catalogCategoryCounts = [],
+  catalogPrestaCategoryCounts = { byName: {}, byId: {} }, openPrestaCategoryManager = null,
   colFilters = {}, setColFilters = () => {},
   STATUS = [], catalogSummaryTiles = [],
   page = 1, setPage = () => {}, PAGE_SIZE = 50, totalPages = 1, pageSafe = 1,
@@ -144,6 +173,7 @@ export default function CatalogueBetaView({
   exportCatalogXlsx = () => {}, catalogExportXlsxBusy = false, catalogXlsxSelectedCount = 0, catalogXlsxTotalColumns = 0,
   onRefreshData = null,
   money = (n) => `${n} F`, mojibakeFix = (s) => s, ProductThumb = () => null,
+  getPromoPrice = () => null,
   API_BASE = "",
   updateSelectedRowsDesignationPresta = null, catalogManualDesignationState = { loading: false, error: "", success: "" },
   openCategoryBulkModal = null, categoryBulkState = { loading: false, error: "", success: "" },
@@ -152,6 +182,7 @@ export default function CatalogueBetaView({
   openPhotoshopTemplateManager = null, exportPhotoshopDataDriven = null, photoshopExportState = { loading: false, error: "", success: "" },
   onOpenScanner = null,
   remotionCount = 0, sendSelectedToRemotion = null,
+  mobile = false,
 }) {
   const kpis = useMemo(() => (
     KPI_ORDER.map((meta) => {
@@ -193,6 +224,50 @@ export default function CatalogueBetaView({
   const [openMenu, setOpenMenu] = useState(null); // 'export' | 'layout' | 'more' | null
   const [note, setNote] = useState("");
   const [openId, setOpenId] = useState(null);
+  // Fiche produit : glisser vers la droite pour fermer (en plus de la croix).
+  const swipeRef = useRef(null);
+  const swipeStart = (e) => {
+    const t = e.touches?.[0];
+    if (!t) return;
+    // Pas de geste si le doigt part d'une zone qui défile déjà à l'horizontale (onglets, vignettes).
+    for (let el = e.target; el && el !== e.currentTarget; el = el.parentElement) {
+      const ox = getComputedStyle(el).overflowX;
+      if ((ox === "auto" || ox === "scroll") && el.scrollWidth > el.clientWidth + 2) return;
+    }
+    swipeRef.current = { x: t.clientX, y: t.clientY, t: Date.now(), dx: 0, active: false, dead: false };
+  };
+  const swipeMove = (e) => {
+    const s = swipeRef.current;
+    const t = e.touches?.[0];
+    if (!s || s.dead || !t) return;
+    const dx = t.clientX - s.x;
+    const dy = t.clientY - s.y;
+    if (!s.active) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { s.dead = true; return; } // défilement vertical
+      if (dx > 10 && dx > Math.abs(dy) * 1.2) s.active = true;
+      else return;
+    }
+    s.dx = Math.max(0, dx);
+    e.currentTarget.style.transition = "none";
+    e.currentTarget.style.transform = `translateX(${s.dx}px)`;
+    e.currentTarget.style.opacity = String(Math.max(0.4, 1 - s.dx / 400));
+  };
+  const swipeEnd = (e) => {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    if (!s || !s.active) return;
+    const el = e.currentTarget;
+    const fast = s.dx > 40 && s.dx / Math.max(1, Date.now() - s.t) > 0.5;
+    el.style.transition = "transform .18s ease, opacity .18s ease";
+    if (s.dx > 80 || fast) {
+      el.style.transform = "translateX(110%)";
+      el.style.opacity = "0";
+      setTimeout(() => { el.style.transform = ""; el.style.opacity = ""; el.style.transition = ""; setOpenId(null); }, 170);
+    } else {
+      el.style.transform = "";
+      el.style.opacity = "";
+    }
+  };
   const [catExpanded, setCatExpanded] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(true);
 
@@ -298,6 +373,145 @@ export default function CatalogueBetaView({
     return items;
   })();
 
+  // Téléphone : résumé des filtres actifs pour la ligne de puces de MobileFilterBar.
+  const mobileFilterCount = (filter !== "all" ? 1 : 0) + (selectedCats.length ? 1 : 0) + (catPresta !== "all" ? 1 : 0)
+    + (catalogSupplierFilter !== "all" ? 1 : 0) + ((colFilters.published || "all") !== "all" ? 1 : 0)
+    + (colFilters.priceMin || colFilters.priceMax ? 1 : 0) + (colFilters.stockMin || colFilters.stockMax ? 1 : 0);
+  const resetMobileFilters = () => {
+    setFilter("all"); setCat("all"); setCatPresta("all"); setCatalogSupplierFilter("all");
+    setColFilters((prev) => ({ ...prev, published: "all", priceMin: "", priceMax: "", stockMin: "", stockMax: "" }));
+    setPage(1);
+  };
+
+  // Champs de filtre : panneau latéral sur PC, feuille du bas sur téléphone (MobileFilterBar).
+  const filterFields = (
+    <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <span style={fieldLabelStyle}>État</span>
+            {STATUS.map((s) => (
+              <label key={s.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={filter === s.id}
+                  onChange={() => { setFilter(s.id); setPage(1); }}
+                  style={{ accentColor: T.primary }}
+                />
+                <span style={{ flex: 1 }}>{s.label}</span>
+                <span style={{ color: T.textMuted, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>({s.count})</span>
+              </label>
+            ))}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <span style={fieldLabelStyle}>Catégorie Sage</span>
+            <SearchSelect
+              value=""
+              displayLabel={selectedCats.length ? `${selectedCats.length} catégorie(s) sélectionnée(s)` : "Toutes catégories"}
+              placeholder="Tapez pour chercher…"
+              options={[
+                ...(selectedCats.length > 0 ? [{ value: "all", label: "Toutes catégories (réinitialiser)" }] : []),
+                ...catalogCategoryCounts.filter(([c]) => !selectedCats.includes(c)).map(([c, n]) => ({ value: c, label: `+ ${mojibakeFix(c)} (${n})` })),
+              ]}
+              onChange={(v) => {
+                if (v === "all") setCat("all");
+                else if (!selectedCats.includes(v)) setCat([...selectedCats, v]);
+                setPage(1);
+              }}
+              style={selectStyle}
+            />
+            {selectedCats.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                {selectedCats.map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => toggleCat(c)}
+                    title="Retirer cette catégorie"
+                    style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 999, border: `1px solid ${T.primary}`, background: "transparent", color: T.primary, fontSize: 11, fontWeight: 600, cursor: "pointer" }}
+                  >
+                    {mojibakeFix(c)} ×
+                  </button>
+                ))}
+              </div>
+            )}
+            {(catExpanded ? catalogCategoryCounts : catalogCategoryCounts.slice(0, 5)).map(([name, count]) => (
+              <label key={name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={selectedCats.includes(name)}
+                  onChange={() => toggleCat(name)}
+                  style={{ accentColor: T.primary }}
+                />
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mojibakeFix(name)}</span>
+                <span style={{ color: T.textMuted, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>({count})</span>
+              </label>
+            ))}
+            {catalogCategoryCounts.length > 5 && (
+              <button onClick={() => setCatExpanded((v) => !v)} style={{ alignSelf: "flex-start", background: "none", border: "none", color: T.primary, fontSize: 11.5, fontWeight: 600, cursor: "pointer", padding: 0 }}>
+                {catExpanded ? "Voir moins" : "Voir plus"}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={fieldLabelStyle}>Catégorie Presta</span>
+              {typeof openPrestaCategoryManager === "function" && (
+                <button
+                  onClick={openPrestaCategoryManager}
+                  title="Afficher / masquer ou supprimer des catégories PrestaShop"
+                  style={{ background: "none", border: "none", color: T.primary, fontSize: 11.5, fontWeight: 600, cursor: "pointer", padding: 0 }}
+                >
+                  Gérer
+                </button>
+              )}
+            </span>
+            <SearchSelect
+              value={catPresta}
+              placeholder="Tapez pour chercher…"
+              options={[
+                { value: "all", label: "Toutes catégories Presta" },
+                ...catalogCategoryPrestaOptions.map((c) => ({ value: c, label: `${c} (${catalogPrestaCategoryCounts.byName?.[c] || 0})` })),
+              ]}
+              onChange={(v) => { setCatPresta(v); setPage(1); }}
+              style={selectStyle}
+            />
+          </div>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Fournisseur</span>
+            <select value={catalogSupplierFilter} onChange={(e) => { setCatalogSupplierFilter(e.target.value); setPage(1); }} style={selectStyle}>
+              <option value="all">Tous fournisseurs</option>
+              {catalogSupplierOptions.map((s) => <option key={s} value={s}>{mojibakeFix(s)}</option>)}
+            </select>
+          </label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Prix TTC</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input type="number" placeholder="Min" value={colFilters.priceMin || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, priceMin: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+              <span style={{ color: T.textMuted }}>—</span>
+              <input type="number" placeholder="Max" value={colFilters.priceMax || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, priceMax: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Stock</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input type="number" placeholder="Min" value={colFilters.stockMin || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, stockMin: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+              <span style={{ color: T.textMuted }}>—</span>
+              <input type="number" placeholder="Max" value={colFilters.stockMax || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, stockMax: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
+            </div>
+          </div>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <span style={fieldLabelStyle}>Publié</span>
+            <select value={colFilters.published || "all"} onChange={(e) => { setColFilters((prev) => ({ ...prev, published: e.target.value })); setPage(1); }} style={selectStyle}>
+              <option value="all">Publié : tous</option>
+              <option value="published">Publié : Oui</option>
+              <option value="unpublished">Publié : Non</option>
+              <option value="unknown">Publié : Inconnu</option>
+            </select>
+          </label>
+          <div style={{ fontSize: 11, color: T.textMuted, paddingTop: 4, borderTop: `1px solid ${T.border}` }}>
+            {groupedFiltered.length.toLocaleString("fr-FR")} parent(s) · valeur stock {money(visibleStockValue)}
+          </div>
+    </>
+  );
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }} onClick={() => openMenu && setOpenMenu(null)}>
       {ctxMenu && (
@@ -329,6 +543,8 @@ export default function CatalogueBetaView({
         </div>
       )}
 
+      {/* Téléphone (proposition 2b) : pas de titre ni de barre d'actions, la recherche passe en tête. */}
+      {!mobile && (
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-start" }}>
         <div style={{ flex: "1 1 260px" }}>
           <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.02em", color: T.textPrimary }}>Catalogue Produits</div>
@@ -414,8 +630,10 @@ export default function CatalogueBetaView({
           </div>
         </div>
       </div>
+      )}
 
-      <div style={{ display: "flex", gap: 20, borderBottom: `1px solid ${T.border}` }}>
+      {!mobile && (
+      <div style={{ display: "flex", gap: 20, borderBottom: `1px solid ${T.border}`, overflowX: "auto", scrollbarWidth: "none" }}>
         {MAIN_TABS.map(([id, label]) => (
           <button
             key={id}
@@ -431,6 +649,7 @@ export default function CatalogueBetaView({
           </button>
         ))}
       </div>
+      )}
 
       {note && (
         <div style={{ background: T.primarySoft, color: T.primary, border: `1px solid ${T.primary}`, borderRadius: 10, padding: "9px 12px", fontSize: 12.5, fontWeight: 600 }}>
@@ -438,6 +657,7 @@ export default function CatalogueBetaView({
         </div>
       )}
 
+      {!mobile && (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
         {kpis.map((k) => {
           const clickable = !!(k.onClick || k.filterId);
@@ -463,6 +683,7 @@ export default function CatalogueBetaView({
           );
         })}
       </div>
+      )}
 
       {mainTab === "sync" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -527,16 +748,22 @@ export default function CatalogueBetaView({
         </div>
       ) : (
       <>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-        <div style={{ flex: "1 1 260px", minWidth: 200, height: 40, border: `1px solid ${T.border}`, borderRadius: 11, background: T.surface, display: "flex", alignItems: "center", padding: "0 12px", gap: 8 }}>
+      <div
+        className={mobile ? "hi-catalog-sticky-bar" : undefined}
+        style={mobile
+          // Téléphone : recherche + Scan + Filtres restent visibles au défilement.
+          ? { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", position: "sticky", top: "var(--hi-sticky-top, 0px)", zIndex: 30, background: "#f6f5f2", margin: "0 -10px", padding: "8px 10px", boxShadow: "0 6px 12px -10px rgba(35,31,32,.45)" }
+          : { display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}
+      >
+        <div style={{ flex: mobile ? "1 1 0" : "1 1 260px", minWidth: mobile ? 0 : 200, height: mobile ? 46 : 40, border: `1px solid ${T.border}`, borderRadius: mobile ? 12 : 11, background: T.surface, display: "flex", alignItems: "center", padding: "0 12px", gap: 8 }}>
           <span style={{ color: T.textMuted, fontSize: 13 }}>🔍</span>
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Nom, référence, catégorie, fournisseur…"
-            style={{ border: "none", outline: "none", background: "none", fontSize: 13, color: T.textPrimary, flex: 1, minWidth: 0, fontFamily: "inherit" }}
+            placeholder={mobile ? "Nom, référence, code-barres…" : "Nom, référence, catégorie, fournisseur…"}
+            style={{ border: "none", outline: "none", background: "none", fontSize: mobile ? 16 : 13, color: T.textPrimary, flex: 1, minWidth: 0, fontFamily: "inherit" }}
           />
-          {typeof onOpenScanner === "function" && (
+          {!mobile && typeof onOpenScanner === "function" && (
             <button
               onClick={onOpenScanner}
               title="Scanner un code-barres"
@@ -544,15 +771,58 @@ export default function CatalogueBetaView({
             >📷</button>
           )}
         </div>
+        {mobile && typeof onOpenScanner === "function" && (
+          <button
+            type="button"
+            onClick={onOpenScanner}
+            aria-label="Scanner un code-barres"
+            style={{ flex: "none", width: 46, height: 46, borderRadius: 12, border: "none", background: "#FBBA00", color: "#231f20", fontSize: 18, cursor: "pointer" }}
+          >
+            <i className="fa-solid fa-barcode" aria-hidden="true" />
+          </button>
+        )}
+        {mobile ? (
+          // Téléphone : tri, filtres et synchro des stocks repliés dans une feuille du bas ;
+          // les indicateurs deviennent des pastilles-filtres à côté du bouton Filtres (proposition 2b).
+          <div style={{ flex: "1 1 100%", minWidth: 0 }}>
+            <MobileFilterBar
+              activeCount={mobileFilterCount}
+              onReset={resetMobileFilters}
+              actions={kpis.filter((k) => k.onClick || k.filterId).map((k) => {
+                const on = String(filter || "") === String(k.filterId || "__none__");
+                return (
+                  <button
+                    key={k.label}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => handleKpiClick(k)}
+                    style={{ flex: "none", minHeight: 40, padding: "0 12px", borderRadius: 999, border: `1px solid ${on ? "#FBBA00" : T.border}`, background: on ? "#FBBA00" : "#fff", color: "#231f20", fontWeight: on ? 700 : 600, fontSize: 13, whiteSpace: "nowrap", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}
+                  >
+                    <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 4, background: k.tone || T.textMuted }} />
+                    {k.label} <b>{k.value}</b>
+                  </button>
+                );
+              })}
+            >
+              <SheetLabel>Trier par</SheetLabel>
+              <SheetSelect aria-label="Trier par" value={sort} onChange={(e) => setSort(e.target.value)}>
+                {SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </SheetSelect>
+              {filterFields}
+              <button
+                type="button"
+                onClick={syncCatalogStocksToPresta}
+                disabled={catalogStockSyncState.loading || (catalogStockSyncScope?.refs?.length || 0) === 0}
+                style={{ minHeight: 44, borderRadius: 12, border: `1px solid ${T.border}`, background: "#fff", color: T.textPrimary, fontSize: 14, fontWeight: 600, cursor: "pointer", opacity: (catalogStockSyncScope?.refs?.length || 0) === 0 ? 0.5 : 1 }}
+              >
+                {catalogStockSyncState.loading ? "Sync stocks…" : `Synchroniser les stocks vers PrestaShop (${catalogStockSyncScope?.refs?.length || 0})`}
+              </button>
+            </MobileFilterBar>
+          </div>
+        ) : (
+        <>
         <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ ...selectStyle, width: "auto", minWidth: 170 }}>
-          <option value="name_asc">Nom A-Z</option>
-          <option value="name_desc">Nom Z-A</option>
-          <option value="stock_desc">Stock décroissant</option>
-          <option value="stock_asc">Stock croissant</option>
-          <option value="priceShop_desc">TTC décroissant</option>
-          <option value="priceShop_asc">TTC croissant</option>
-          <option value="sales_desc">Ventes décroissantes</option>
-          <option value="days_desc">Rotation lente</option>
+          {SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <button
           onClick={() => setFiltersOpen((v) => !v)}
@@ -573,119 +843,15 @@ export default function CatalogueBetaView({
         >
           {catalogStockSyncState.loading ? "Sync stocks…" : `Sync stocks (${catalogStockSyncScope?.refs?.length || 0})`}
         </button>
+        </>
+        )}
       </div>
 
       <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
-        {filtersOpen && (
+        {filtersOpen && !mobile && (
         <aside style={{ width: 220, flexShrink: 0, background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ fontSize: 13, fontWeight: 700, color: T.textPrimary }}>Filtres</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <span style={fieldLabelStyle}>État</span>
-            {STATUS.map((s) => (
-              <label key={s.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={filter === s.id}
-                  onChange={() => { setFilter(s.id); setPage(1); }}
-                  style={{ accentColor: T.primary }}
-                />
-                <span style={{ flex: 1 }}>{s.label}</span>
-                <span style={{ color: T.textMuted, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>({s.count})</span>
-              </label>
-            ))}
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <span style={fieldLabelStyle}>Catégorie Sage</span>
-            <select
-              value="__add"
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v === "all") setCat("all");
-                else if (v !== "__add" && !selectedCats.includes(v)) setCat([...selectedCats, v]);
-                setPage(1);
-              }}
-              style={selectStyle}
-            >
-              <option value="__add" disabled>
-                {selectedCats.length ? `${selectedCats.length} catégorie(s) sélectionnée(s)` : "Toutes catégories"}
-              </option>
-              {selectedCats.length > 0 && <option value="all">Toutes catégories (réinitialiser)</option>}
-              {catalogCategoryOptions.filter((c) => !selectedCats.includes(c)).map((c) => <option key={c} value={c}>+ {mojibakeFix(c)}</option>)}
-            </select>
-            {selectedCats.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                {selectedCats.map((c) => (
-                  <button
-                    key={c}
-                    onClick={() => toggleCat(c)}
-                    title="Retirer cette catégorie"
-                    style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 999, border: `1px solid ${T.primary}`, background: "transparent", color: T.primary, fontSize: 11, fontWeight: 600, cursor: "pointer" }}
-                  >
-                    {mojibakeFix(c)} ×
-                  </button>
-                ))}
-              </div>
-            )}
-            {(catExpanded ? catalogCategoryCounts : catalogCategoryCounts.slice(0, 5)).map(([name, count]) => (
-              <label key={name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={selectedCats.includes(name)}
-                  onChange={() => toggleCat(name)}
-                  style={{ accentColor: T.primary }}
-                />
-                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mojibakeFix(name)}</span>
-                <span style={{ color: T.textMuted, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>({count})</span>
-              </label>
-            ))}
-            {catalogCategoryCounts.length > 5 && (
-              <button onClick={() => setCatExpanded((v) => !v)} style={{ alignSelf: "flex-start", background: "none", border: "none", color: T.primary, fontSize: 11.5, fontWeight: 600, cursor: "pointer", padding: 0 }}>
-                {catExpanded ? "Voir moins" : "Voir plus"}
-              </button>
-            )}
-          </div>
-          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <span style={fieldLabelStyle}>Catégorie Presta</span>
-            <select value={catPresta} onChange={(e) => { setCatPresta(e.target.value); setPage(1); }} style={selectStyle}>
-              <option value="all">Toutes catégories Presta</option>
-              {catalogCategoryPrestaOptions.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <span style={fieldLabelStyle}>Fournisseur</span>
-            <select value={catalogSupplierFilter} onChange={(e) => { setCatalogSupplierFilter(e.target.value); setPage(1); }} style={selectStyle}>
-              <option value="all">Tous fournisseurs</option>
-              {catalogSupplierOptions.map((s) => <option key={s} value={s}>{mojibakeFix(s)}</option>)}
-            </select>
-          </label>
-          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <span style={fieldLabelStyle}>Prix TTC</span>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <input type="number" placeholder="Min" value={colFilters.priceMin || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, priceMin: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
-              <span style={{ color: T.textMuted }}>—</span>
-              <input type="number" placeholder="Max" value={colFilters.priceMax || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, priceMax: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
-            </div>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <span style={fieldLabelStyle}>Stock</span>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <input type="number" placeholder="Min" value={colFilters.stockMin || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, stockMin: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
-              <span style={{ color: T.textMuted }}>—</span>
-              <input type="number" placeholder="Max" value={colFilters.stockMax || ""} onChange={(e) => { setColFilters((prev) => ({ ...prev, stockMax: e.target.value })); setPage(1); }} style={{ ...selectStyle, height: 34, padding: "0 8px" }} />
-            </div>
-          </div>
-          <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <span style={fieldLabelStyle}>Publié</span>
-            <select value={colFilters.published || "all"} onChange={(e) => { setColFilters((prev) => ({ ...prev, published: e.target.value })); setPage(1); }} style={selectStyle}>
-              <option value="all">Publié : tous</option>
-              <option value="published">Publié : Oui</option>
-              <option value="unpublished">Publié : Non</option>
-              <option value="unknown">Publié : Inconnu</option>
-            </select>
-          </label>
-          <div style={{ fontSize: 11, color: T.textMuted, paddingTop: 4, borderTop: `1px solid ${T.border}` }}>
-            {groupedFiltered.length.toLocaleString("fr-FR")} parent(s) · valeur stock {money(visibleStockValue)}
-          </div>
+          {filterFields}
         </aside>
         )}
 
@@ -831,7 +997,40 @@ export default function CatalogueBetaView({
             </div>
           )}
 
-          {view === "cards" ? (
+          {mobile ? (
+            // Téléphone : liste pleine largeur (vignette, nom sur 2 lignes, prix, stock) à la place du tableau 10 colonnes.
+            <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, overflow: "hidden" }}>
+              {visibleRows.length === 0 ? (
+                <div style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</div>
+              ) : visibleRows.map((p, i) => {
+                const stockMeta = statusForStock(p.stock, p.stockMin);
+                const children = Array.isArray(p?.children) ? p.children : [];
+                return (
+                  <button
+                    key={p.groupKey || p.id}
+                    type="button"
+                    onClick={() => openDrawer(p)}
+                    style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "10px 12px", border: "none", borderTop: i ? `1px solid ${T.border}` : "none", background: openId === p.id ? T.primarySoft : "transparent", textAlign: "left", cursor: "pointer", fontFamily: "inherit", color: T.textPrimary }}
+                  >
+                    <ProductThumb product={p} size={48} />
+                    <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+                      <span style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.25, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{mojibakeFix(p.name || "")}</span>
+                      <span style={{ fontSize: 11.5, color: T.textMuted }}>
+                        {p.displayRef ? mojibakeFix(p.displayRef) : "—"}
+                        {children.length > 1 ? ` · ${children.length} déclinaisons` : ""}
+                      </span>
+                    </span>
+                    <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flexShrink: 0 }}>
+                      <span style={{ fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" }}><PromoPrice price={p.priceShop} promo={getPromoPrice(p)} money={money} /></span>
+                      <span style={{ display: "inline-flex", height: 20, padding: "0 8px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>
+                        {stockMeta.label} · {p.stock}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : view === "cards" ? (
             <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 14 }}>
               {visibleRows.length === 0 ? (
                 <div style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</div>
@@ -846,7 +1045,7 @@ export default function CatalogueBetaView({
                         </div>
                         <div style={{ padding: 10, display: "flex", flexDirection: "column", gap: 4 }}>
                           <div style={{ fontSize: 12, fontWeight: 600, color: T.textPrimary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mojibakeFix(p.name || "")}</div>
-                          {showPriceComparison ? <div style={{ fontSize: 12 }}>Sage TTC {priceCells(p, "sageTtc")}Presta TTC {priceCells(p, "prestaTtc")}Écart {priceCells(p, "diff")}</div> : <div style={{ fontSize: 13, fontWeight: 700 }}>{money(p.priceShop)}</div>}
+                          {showPriceComparison ? <div style={{ fontSize: 12 }}>Sage TTC {priceCells(p, "sageTtc")}Presta TTC {priceCells(p, "prestaTtc")}Écart {priceCells(p, "diff")}</div> : <div style={{ fontSize: 13, fontWeight: 700 }}><PromoPrice price={p.priceShop} promo={getPromoPrice(p)} money={money} align="flex-start" /></div>}
                           <span style={{ alignSelf: "flex-start", display: "inline-flex", height: 19, padding: "0 7px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 9.5, fontWeight: 700, alignItems: "center" }}>{stockMeta.label}</span>
                         </div>
                       </div>
@@ -930,7 +1129,7 @@ export default function CatalogueBetaView({
                         <td style={{ padding: "11px 12px", fontSize: 12 }}>{p.category ? mojibakeFix(p.category) : "—"}</td>
                         <td style={{ padding: "11px 12px", fontSize: 12, color: T.textSecondary }}>{p.supplier ? mojibakeFix(p.supplier) : "—"}</td>
                         <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{p.stock}</td>
-                        {showPriceComparison ? ["sageTtc", "prestaTtc", "diff"].map(field => <td key={field} style={{ padding: "6px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{priceCells(p, field)}</td>) : <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" }}>{money(p.priceShop)}</td>}
+                        {showPriceComparison ? ["sageTtc", "prestaTtc", "diff"].map(field => <td key={field} style={{ padding: "6px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{priceCells(p, field)}</td>) : <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" }}><PromoPrice price={p.priceShop} promo={getPromoPrice(p)} money={money} /></td>}
                         <td style={{ padding: "11px 12px" }}>
                           <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{stockMeta.label}</span>
                         </td>
@@ -967,7 +1166,7 @@ export default function CatalogueBetaView({
                             <td style={{ padding: "7px 12px", textAlign: "right", fontSize: 12, fontWeight: 600 }}>{child.stock}</td>
                             {showPriceComparison
                               ? ["sageTtc", "prestaTtc", "diff"].map(field => <td key={field} style={{ padding: "6px 12px", textAlign: "right", fontSize: 12 }}>{priceCells(cp, field)}</td>)
-                              : <td style={{ padding: "7px 12px", textAlign: "right", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>{money(cp.priceShop)}</td>}
+                              : <td style={{ padding: "7px 12px", textAlign: "right", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}><PromoPrice price={cp.priceShop} promo={getPromoPrice(cp)} money={money} /></td>}
                             <td style={{ padding: "7px 12px" }}>{pill(cStock)}</td>
                             <td style={{ padding: "7px 12px" }}>{pill(cPub)}</td>
                             <td style={{ padding: "7px 12px" }}>{pill(cSync)}</td>
@@ -1000,7 +1199,8 @@ export default function CatalogueBetaView({
           }}
         >
           {openProduct && (
-            <div style={{ width: "100%", height: "calc(100dvh - 120px)", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, display: "flex", flexDirection: "column", maxHeight: "calc(100dvh - 120px)", overflow: "hidden" }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ width: "100%", height: "calc(100dvh - 120px)", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, display: "flex", flexDirection: "column", maxHeight: "calc(100dvh - 120px)", overflow: "hidden" }} onClick={(e) => e.stopPropagation()}
+              onTouchStart={swipeStart} onTouchMove={swipeMove} onTouchEnd={swipeEnd} onTouchCancel={swipeEnd}>
               <div style={{ display: "flex", flexShrink: 0, alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: `1px solid ${T.border}` }}>
                 <div style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: T.textPrimary, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {mojibakeFix(openProduct.name || "")}

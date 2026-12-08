@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Poser une question à Sage — House Insight</title>
+  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/question/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1><i class="fa-solid fa-comments"></i> Poser une question à Sage</h1>
+      <p class="sub">IA locale (sur ce poste) · lecture seule · prototype</p>
+    </div>
+    <div class="status" id="status">Connexion…</div>
+  </header>
+
+  <main>
+    <section class="card" id="loginCard" hidden>
+      <h2>Connexion</h2>
+      <p class="muted">Identifiant et mot de passe House Insight ou Windows (compte administrateur).</p>
+      <form id="loginForm" class="login">
+        <input id="loginUser" autocomplete="username" placeholder="Identifiant" required>
+        <input id="loginPass" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
+        <button class="btn primary" type="submit">Se connecter</button>
+      </form>
+      <p class="error" id="loginError"></p>
+    </section>
+
+    <section class="card" id="askCard" hidden>
+      <form id="askForm">
+        <textarea id="question" rows="3" placeholder="Ex. : Quels BC clients en cours ont un article dont le stock à terme est négatif ?" required></textarea>
+        <div class="row">
+          <label>Modèle <select id="model"></select></label>
+          <label class="check"><input type="checkbox" id="think"> Réflexion approfondie (plus lent)</label>
+          <span class="spacer"></span>
+          <button class="btn primary" id="askBtn" type="submit"><i class="fa-solid fa-paper-plane"></i> Demander</button>
+        </div>
+      </form>
+      <div class="examples" id="examples"></div>
+    </section>
+
+    <section class="card" id="runCard" hidden>
+      <div class="run-head">
+        <h2 id="runTitle">En cours…</h2>
+        <span class="timer" id="timer"></span>
+      </div>
+      <ol class="steps" id="steps"></ol>
+      <div class="answer" id="answer" hidden></div>
+      <div class="result" id="result" hidden>
+        <div class="result-head">
+          <strong id="resultInfo"></strong>
+          <button class="btn" id="exportBtn" type="button"><i class="fa-solid fa-file-excel"></i> Exporter en Excel</button>
+        </div>
+        <div class="table-wrap"><table id="table"></table></div>
+        <details class="sql"><summary>Requête utilisée (pour vérifier)</summary><pre id="finalSql"></pre></details>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/question/app.js"></script>
+</body>
+</html>

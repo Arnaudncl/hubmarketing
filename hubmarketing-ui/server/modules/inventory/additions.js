@@ -181,7 +181,7 @@ export function additionSellerView(add) {
     history: undefined,
     lines: (add.lines || []).map((l) => ({
       key: l.key, ref: l.ref, name: l.name, gammeLabel: l.gammeLabel, qty: l.qty, note: l.note, noPu: !(l.puHt > 0),
-      done: l.done ? { how: l.done.how, ok: l.done.ok, at: l.done.at } : null,
+      done: l.done ? { how: l.done.how, ok: l.done.ok, at: l.done.at, piece: l.done.ok ? (l.done.piece || '') : '' } : null,
     })),
   };
 }
@@ -194,5 +194,7 @@ export function additionSummary(add) {
     validatedAt: add.validatedAt || null, validatedBy: add.validatedBy || '',
     lines: lines.length, qty: lines.reduce((s, l) => s + num(l.qty), 0), noPu: lines.filter((l) => !(l.puHt > 0) && !isDone(l)).length,
     gamme: lines.filter((l) => l.gammeNo).length, done: lines.filter(isDone).length,
+    // N° des mouvements d'entrée créés dans Sage (un par passage de la direction), sans doublon.
+    sagePieces: [...new Set(lines.filter((l) => l.done?.how === 'sage' && l.done.ok && l.done.piece).map((l) => String(l.done.piece)))],
   };
 }

@@ -1,7 +1,7 @@
 {
   "name": "hubmarketing-ui",
   "private": true,
-  "version": "1.0.205",
+  "version": "1.0.213",
   "main": "desktop/main.cjs",
   "type": "module",
   "scripts": {
@@ -19,12 +19,15 @@
     "desktop:pack:mac": "npm run build && electron-builder --mac dmg zip",
     "desktop:pack:linux": "npm run build && electron-builder --linux AppImage",
     "deploy:64": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64.ps1",
-    "deploy:64:ui": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64-ui.ps1"
+    "deploy:64:ui": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64-ui.ps1",
+    "deploy:64:fast": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64-fast.ps1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
     "@fortawesome/fontawesome-free": "^7.3.1",
     "@imgly/background-removal": "^1.4.5",
+    "@simplewebauthn/browser": "^13.3.0",
+    "@simplewebauthn/server": "^13.3.3",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "exceljs": "^4.4.0",
@@ -71,6 +74,8 @@
     ],
     "asarUnpack": [
       "dist/**/*",
+      "server/*.{js,mjs,cjs}",
+      "server/modules/**/*.{js,mjs,cjs}",
       "node_modules/@fortawesome/fontawesome-free/**/*",
       "node_modules/jsbarcode/dist/**/*"
     ],

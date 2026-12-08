@@ -127,6 +127,20 @@ function priceHtml(a) {
     ? `<s>${fmtF(a.priceTtc)}</s><span style="color:var(--red)">${fmtF(a.discountedTtc)}</span><span class="chip red" style="margin-top:2px">-${fmtQty(a.remisePct)} %</span>`
     : fmtF(a.priceTtc);
 }
+// Stock par coloris (articles à gamme) : un tableau coloris × dépôt, le coloris scanné en tête et mis en avant.
+function colorisHtml(a) {
+  if (!a.gammes?.length) return '';
+  const depots = Object.keys(a.stocks);
+  const list = [...a.gammes].sort((x, y) => (y.no === a.scan?.gammeNo) - (x.no === a.scan?.gammeNo));
+  const cols = 'grid-template-columns:minmax(0,1.6fr) repeat(' + depots.length + ',minmax(0,1fr))';
+  return '<details class="coloris"' + (a.scan ? ' open' : '') + '><summary>' + icon('boxes', 14) + a.gammes.length + ' coloris · stock par coloris' +
+    (a.scan?.gammeLabel ? ' <span class="chip green">Scanné : ' + esc(a.scan.gammeLabel) + '</span>' : '') + '</summary>' +
+    '<div class="coloris-row head" style="' + cols + '"><span>Coloris</span>' + depots.map(d => '<span>' + esc(d) + '</span>').join('') + '</div>' +
+    list.map(g => '<div class="coloris-row' + (g.no === a.scan?.gammeNo ? ' on' : '') + '" style="' + cols + '"><span>' + esc(g.label) + '</span>' +
+      depots.map(d => '<b class="' + (Number(g.stocks?.[d]) > 0 ? '' : 'zero') + '">' + fmtQty(g.stocks?.[d] ?? 0) + '</b>').join('') + '</div>').join('') +
+    '</details>';
+}
+
 function renderResults() {
   const box = $('#results');
   if (!box) return;
@@ -144,7 +158,7 @@ function renderResults() {
   box.innerHTML = rows.map(a => {
     const selectedDepot = state.stockDepot !== 'ALL' ? state.stockDepot : (state.me.depots.find(d => Number(a.stocks[d]) > 0) || state.me.depots[0]);
     return '<article class="item"><div class="row between" style="align-items:flex-start"><div class="grow"><div class="row wrap" style="gap:5px"><span class="tag">' + esc(a.ref) + '</span>' + (a.family ? '<span class="chip green">' + esc(a.family) + '</span>' : '') + '</div><h3>' + esc(a.name) + '</h3></div><div class="price">' + priceHtml(a) + '<span class="muted small" style="display:block;font-weight:400;font-size:12px">' + (a.priceIsTtc ? 'TTC' : 'HT') + '</span></div></div>' +
-      '<div class="stocks">' + Object.entries(a.stocks).map(([depot,qty]) => '<div><span>' + esc(depot) + '</span><b class="' + (qty > 0 ? '' : 'zero') + '">' + fmtQty(qty) + '</b></div>').join('') + '</div><div class="stock-actions">' +
+      '<div class="stocks">' + Object.entries(a.stocks).map(([depot,qty]) => '<div><span>' + esc(depot) + '</span><b class="' + (qty > 0 ? '' : 'zero') + '">' + fmtQty(qty) + '</b></div>').join('') + '</div>' + colorisHtml(a) + '<div class="stock-actions">' +
       '<select id="sale-depot-' + esc(a.ref) + '" aria-label="Dépôt pour ' + esc(a.ref) + '">' + state.me.depots.map(d => '<option value="' + esc(d) + '"' + (d === selectedDepot ? ' selected' : '') + '>' + esc(d) + ' (' + fmtQty(a.stocks[d]) + ')</option>').join('') + '</select>' +
       '<button class="btn soft sm" data-act="add-label" data-ref="' + esc(a.ref) + '" aria-label="Créer une étiquette">' + icon('file-text',15) + '</button></div>' +
       (state.me.permissions.includes('sales.create') ? '<div class="stock-add"><div class="add-qty" role="group" aria-label="Quantité à ajouter pour ' + esc(a.ref) + '"><button data-act="add-qty" data-step="-1" data-ref="' + esc(a.ref) + '" aria-label="Moins">−</button>' +
@@ -760,7 +774,7 @@ function renderLabels() {
 async function addLabelFromCode(code) {
   try {
     const { rows } = await api(`/articles?q=${encodeURIComponent(code)}`);
-    const a = rows.find((r) => r.ref === code || r.barcode === code) || (rows.length === 1 ? rows[0] : null);
+    const a = rows.find((r) => r.ref === code || r.barcode === code || r.scan) || (rows.length === 1 ? rows[0] : null);
     if (!a) { beep(false); toast(rows.length ? `${rows.length} articles correspondent : précisez la référence.` : `${code} introuvable.`, 'err'); return; }
     state.search.rows = [a, ...state.search.rows.filter((r) => r.ref !== a.ref)];
     beep(true);
@@ -803,7 +817,7 @@ function additionCard(add) {
   const [tone, ic, label] = ADD_HISTORY_STATUS[add.status] || ['', 'clock', add.statusLabel];
   return `<article class="doc-card" data-act="add-detail" data-id="${esc(add.id)}" role="button" tabindex="0">
     <div class="grow">
-      <div class="row wrap" style="gap:6px"><span class="mono doc-ref">${esc(add.number)}</span><span class="chip">Ajout (${esc(add.depot)})</span>${/TEST/.test(add.database) ? `<span class="chip amber">${esc(add.database)}</span>` : ''}${add.noPu ? `<span class="chip red">${add.noPu} sans PU HT</span>` : ''}</div>
+      <div class="row wrap" style="gap:6px"><span class="mono doc-ref">${esc(add.number)}</span><span class="chip">Ajout (${esc(add.depot)})</span>${/TEST/.test(add.database) ? `<span class="chip amber">${esc(add.database)}</span>` : ''}${add.noPu ? `<span class="chip red">${add.noPu} sans PU HT</span>` : ''}${(add.sagePieces || []).map((p) => `<span class="chip green" title="N° de pièce de l'entrée de stock dans Sage">${icon('file-check-2', 12)} Sage <b class="mono">${esc(p)}</b></span>`).join('')}</div>
       <p class="doc-object">Ajout de quantité · ${add.lines} article(s)${add.comment ? ` · ${esc(add.comment)}` : ''}</p>
       <p class="doc-meta">${icon('user', 12)} Vendeur : ${esc(add.createdBy)} • ${frDateTime(add.validatedAt || add.createdAt)}</p>
     </div>
@@ -818,7 +832,7 @@ async function showAddition(id) {
       title: `<span class="mono">${esc(add.number)}</span> · ${esc(add.statusLabel)}`,
       body: `${add.closedReason ? `<div class="card warn small" style="margin-bottom:10px">Motif : ${esc(add.closedReason)}</div>` : ''}
         ${add.lines.map((l) => `<div class="doc-row"><span class="mono">${esc(l.ref)}</span><span class="ellipsis">${esc(l.name)}${l.gammeLabel ? ` · ${esc(l.gammeLabel)}` : ''}</span><b class="mono">+${fmtQty(l.qty)}</b>
-          <span class="small">${l.done && (l.done.how !== 'sage' || l.done.ok) ? esc(how[l.done.how]) : l.noPu ? '<span style="color:var(--red)">Sans PU HT</span>' : 'En attente'}</span></div>`).join('')}`,
+          <span class="small">${l.done && (l.done.how !== 'sage' || l.done.ok) ? (l.done.how === 'sage' && l.done.piece ? `Entrée Sage <b class="mono">${esc(l.done.piece)}</b>` : esc(how[l.done.how])) :l.noPu ? '<span style="color:var(--red)">Sans PU HT</span>' : 'En attente'}</span></div>`).join('')}`,
     });
   } catch (e) { toast(e.message, 'err'); }
 }

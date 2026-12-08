@@ -12,11 +12,20 @@ import RemotionExportModule from "./components/RemotionExportModule.jsx";
 import LabelPrintModule from "./components/LabelPrintModule.jsx";
 import TemplateGeneratorModule from "./components/TemplateGeneratorModule.jsx";
 import CatalogueBetaView from "./components/CatalogueBetaView.jsx";
+import SearchSelect from "./components/SearchSelect.jsx";
+import PrestaCategoryManager from "./components/PrestaCategoryManager.jsx";
 import ArrivalsSelectionModule from "./components/ArrivalsSelectionModule.jsx";
 import CompactProductPanel from "./components/CompactProductPanel.jsx";
 import ProductSheetDrawer, { DocumentsTab as ProductDocumentsTab } from "./components/ProductSheetDrawer.jsx";
 import { collectProductRefs } from "./components/productRefs.js";
 import SageRecordModal from "./components/SageRecordModal.jsx";
+import AppSetupCard from "./components/AppSetupCard.jsx";
+import MobileFilterBar, { MobileFilterScope, SheetChips, SheetLabel, SheetSelect } from "./components/MobileFilterBar.jsx";
+import MobileTabBar from "./components/MobileTabBar.jsx";
+import ProClientMobileSheet from "./components/ProClientMobileSheet.jsx";
+import ProClientsMobileList from "./components/ProClientsMobileList.jsx";
+import PasskeyPanel from "./components/PasskeyPanel.jsx";
+import { loginWithPasskey, passkeyHostOk, passkeySupported, enrolledUser, PASSKEY_URL } from "./passkey.js";
 
 const PACK_FORMATS = ["Post Carre (1:1)", "Story (9:16)", "Banniere Web"];
 const isRenderableImageSrc = (src) => {
@@ -1049,36 +1058,80 @@ const API_BASE = (() => {
 const HOUSE_MODULE_TABS = [
   { id: "insight", label: "House Insight" },
   { id: "campagne", label: "Campagnes", path: "/campagne" },
-  { id: "hflow", label: "H-Flow", port: 4310 },
-  // Même H-Flow, écran de connexion réservé aux comptes vendeur (tableau des Sorties).
-  { id: "hflow-vendeur", label: "H-Flow Vendeur", port: 4310, portPath: "/vendeur" },
-  { id: "hsocial", label: "H-Social", port: 4320 },
+  // httpsPort : même appli servie en HTTPS (certificat House Store), utilisée quand House Insight est en https.
+  { id: "hflow", label: "H-Flow", port: 4310, httpsPort: 4311 },
+  // H-Flow à jour (tableau des Sorties) : seul onglet H-Flow de la barre, l'outil « hflow » du portail est masqué.
+  { id: "hflow-vendeur", label: "H-Flow", port: 4310, httpsPort: 4311, portPath: "/vendeur" },
+  { id: "hsocial", label: "H-Social", port: 4320, httpsPort: 4321 },
 ];
 const houseModuleUrl = (tab) => {
   const api = new URL(API_BASE, typeof window === "undefined" ? "http://127.0.0.1:4000" : window.location.href);
   if (tab.path) return new URL(tab.path, api.origin).href;
-  // H-Flow et H-Social ne servent qu'en http : ne pas reprendre le https de House Insight (smartphone, port 4443).
-  return `http://${api.hostname}:${tab.port}${tab.portPath || "/"}`;
+  // H-Flow et H-Social : leur port HTTPS quand House Insight est en https (caméra, appli installable,
+  // affichage dans House Insight), sinon leur port http.
+  const secure = typeof window !== "undefined" && window.location.protocol === "https:" && tab.httpsPort;
+  return `${secure ? "https" : "http"}://${api.hostname}:${secure ? tab.httpsPort : tab.port}${tab.portPath || "/"}`;
 };
 // Outils du portail (server/modules/portal/apps.js), affichés en iframe dans House Insight.
 // La vraie liste vient de /api/portal/me (droits du compte) ; celle-ci ne sert que si le serveur ne répond pas.
 // Chaque outil revérifie la session et les droits de son côté (même cookie que House Insight).
 const HOUSE_TOOL_FALLBACK = [
   { id: "campagnes", label: "Campagnes", path: "/campagne" },
-  { id: "inventaire", label: "Magasin", path: "/inventaire" },
-  { id: "inventaire-direction", label: "Inventaire", path: "/inventaire/direction" },
+  { id: "inventaire", label: "House Store", path: "/inventaire" },
+  { id: "inventaire-direction", label: "Demandes d’inventaire", path: "/inventaire/direction" },
   { id: "articles", label: "Création d’articles", path: "/articles/" },
   { id: "hflow", label: "H-Flow", path: "/api/portal/open/hflow" },
+  { id: "hsocial", label: "H-Social", path: "/api/portal/open/hsocial" },
 ];
-// Outils hors portail, gardés dans la barre (H-Flow Vendeur, H-Social).
-const HOUSE_TOOL_EXTRAS = HOUSE_MODULE_TABS.filter((tab) => ["hflow-vendeur", "hsocial"].includes(tab.id));
-// Une page https (House Insight sur :4443) ne peut pas afficher un outil en http (H-Flow, H-Social) :
-// le navigateur le bloque, l'outil s'ouvre alors dans un nouvel onglet.
+// Outil hors portail, gardé dans la barre (H-Flow Vendeur).
+const HOUSE_TOOL_EXTRAS = HOUSE_MODULE_TABS.filter((tab) => tab.id === "hflow-vendeur");
+// H-Social est une app du portail (droits par rôle) ; on l'affiche par son port direct
+// (https 4321 quand House Insight est en https) plutôt que par la redirection du portail.
+const HSOCIAL_TAB = HOUSE_MODULE_TABS.find((tab) => tab.id === "hsocial");
+const HOUSE_TOOL_ACCOUNT_HINTS = {
+  campagnes: "Compte House Insight ou Windows House Store",
+  inventaire: "Compte House Insight",
+  "inventaire-direction": "Compte House Insight",
+  articles: "Compte House Insight",
+  "canva-studio": "Compte Canva",
+};
+const houseToolAccountHint = (tool) => HOUSE_TOOL_ACCOUNT_HINTS[tool.id];
+// Une page https (House Insight sur :4443) ne peut pas afficher un outil en http : le navigateur le
+// bloque, l'outil s'ouvre alors dans un nouvel onglet. H-Flow et H-Social ont un port HTTPS (httpsPort).
 const houseToolEmbeddable = (tab) => {
   if (typeof window === "undefined") return false;
-  const httpOnly = tab.id === "hflow" || !!tab.port;
-  return !(window.location.protocol === "https:" && (httpOnly || new URL(houseModuleUrl(tab)).protocol === "http:"));
+  if (window.location.protocol !== "https:") return true;
+  // Outil « hflow » du portail : la redirection du serveur suit le protocole de la page.
+  if (tab.id === "hflow" && !tab.port) return true;
+  return new URL(houseModuleUrl(tab)).protocol === "https:";
 };
+// Chargement d'un outil en iframe : barre et étapes jusqu'au premier « load » de sa page.
+// Le navigateur ne donne pas d'avancement réel : la barre avance d'elle-même, les étapes suivent le temps.
+function HouseToolLoading({ label }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const t0 = Date.now();
+    const timer = setInterval(() => setElapsed((Date.now() - t0) / 1000), 300);
+    return () => clearInterval(timer);
+  }, []);
+  const steps = [`Ouverture de ${label}`, "Vérification de ta session", "Chargement de la page"];
+  const current = elapsed < 0.6 ? 0 : elapsed < 1.5 ? 1 : 2;
+  const pct = Math.round(95 * (1 - Math.exp(-elapsed / 3)));
+  return (
+    <div className="hi-tool-loading" role="status" aria-live="polite">
+      <div className="hi-tool-loading-card">
+        <h3>Ouverture de {label}…</h3>
+        <div className="hi-tool-loading-bar"><div style={{ width: `${pct}%` }} /></div>
+        <ul>
+          {steps.map((step, i) => (
+            <li key={step} className={i < current ? "done" : i === current ? "run" : ""}><i>{i < current ? "✓" : ""}</i>{step}</li>
+          ))}
+        </ul>
+        {elapsed > 12 && <p>Plus long que d’habitude… Le serveur de {label} répond lentement.</p>}
+      </div>
+    </div>
+  );
+}
 const SUPERVISOR_BASES = (() => {
   const envBasesRaw = String(import.meta?.env?.VITE_SUPERVISOR_BASES || "").trim();
   if (envBasesRaw) {
@@ -1317,6 +1370,11 @@ const formatDateFr = (value, fallback = "—") => {
 const formatDateTimeFr = (value, fallback = "—") => {
   const dt = asDate(value);
   return Number.isNaN(dt.getTime()) ? fallback : dt.toLocaleString("fr-FR", DATE_TIME_OPTIONS);
+};
+const formatPromoDate = (value) => {
+  const ymd = normalizeYmd(value);
+  const date = asDate(ymd || value);
+  return date.getUTCFullYear() >= 1900 ? formatDateFr(ymd ? `${ymd}T00:00:00` : date) : "Date non renseignée";
 };
 const fmtDate = d => {
   const dt = d ? new Date(d) : null;
@@ -7702,7 +7760,7 @@ function usePromotionPerformanceKpis(promotions = [], refreshKey = 0) {
           metrics.impactCa = metrics.caDuring - metrics.caBefore;
           metrics.impactMargin = metrics.marginDuring - metrics.marginBefore;
           metrics.roi = metrics.promoCost > 0 ? metrics.impactMargin / metrics.promoCost : null;
-          return { id: promoId, promo: { ...promo, ...(json?.meta || {}) }, periods: json?.periods || null, articles: details.length, ...metrics, error: "" };
+          return { id: promoId, promo: { ...promo, ...(json?.meta || {}) }, periods: json?.periods || null, articles: details.length, ...metrics, error: json?.periods ? "" : "Comparaison indisponible sans période valide." };
         } catch (error) {
           if (error?.name === "AbortError") return null;
           return { id: promoId, promo, periods: null, articles: toNum(promo?.articles || 0), before: 0, during: 0, delta: 0, deltaPct: null, impactCa: 0, impactMargin: 0, promoCost: 0, roi: null, stock: 0, error: error?.message || "Détail indisponible." };
@@ -7751,7 +7809,7 @@ function PromotionPerformanceKpiPanel({ promotions = [], refreshKey = 0, mobile 
         <div style={{ overflowX: "auto", border: `1px solid ${T.border}`, borderRadius: 11 }}><table style={{ width: "100%", minWidth: 980, borderCollapse: "collapse", fontSize: 10.5 }}>
           <thead><tr style={{ background: "#f8fafc" }}>{["Promotion", "Période", "Remise", "Articles", "Avant", "Pendant", "Impact", "Évolution", "Impact CA", "Impact marge", "ROI", "Stock"].map((head) => <th key={head} style={{ padding: "8px 9px", textAlign: "left", color: T.ivoryMuted, fontSize: 9, textTransform: "uppercase", letterSpacing: .45, whiteSpace: "nowrap" }}>{head}</th>)}</tr></thead>
           <tbody>{performance.rows.map((row) => {
-            const period = row?.periods ? `${formatDateFr(row.periods.duringStart, "—")} → ${formatDateFr(row.periods.duringEnd, "—")}` : `${formatDateFr(row?.promo?.dateDebut, "—")} → ${formatDateFr(row?.promo?.dateFin, "—")}`;
+            const period = row?.periods ? `${formatDateFr(row.periods.duringStart, "—")} → ${formatDateFr(row.periods.duringEnd, "—")}` : `${formatPromoDate(row?.promo?.dateDebut)} → ${formatPromoDate(row?.promo?.dateFin)}`;
             return <tr key={`promotion-performance-row-${row.id}`} style={{ borderTop: `1px solid ${T.border}55` }}><td style={{ padding: "8px 9px", minWidth: 190, fontWeight: 800, color: T.ink }}>{mojibakeFix(row?.promo?.intitule || `Promo #${row.id}`)}{row.error && <div style={{ marginTop: 2, fontSize: 9, color: T.red }}>{row.error}</div>}</td><td style={{ padding: "8px 9px", whiteSpace: "nowrap" }}>{period}</td><td style={{ padding: "8px 9px" }}>{toNum(row?.promo?.remise || 0)}%</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.articles)}</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.before)}</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.during)}</td><td style={{ padding: "8px 9px", color: colorFor(row.delta), fontWeight: 900 }}>{signed(row.delta)}</td><td style={{ padding: "8px 9px", color: colorFor(row.deltaPct), fontWeight: 800 }}>{signedPct(row.deltaPct)}</td><td style={{ padding: "8px 9px", color: colorFor(row.impactCa), whiteSpace: "nowrap" }}>{money(row.impactCa)}</td><td style={{ padding: "8px 9px", color: colorFor(row.impactMargin), whiteSpace: "nowrap" }}>{money(row.impactMargin)}</td><td style={{ padding: "8px 9px", color: colorFor(row.roi) }}>{row.roi === null ? "N/A" : `${toNum(row.roi).toFixed(2)}x`}</td><td style={{ padding: "8px 9px" }}>{fmtInt(row.stock)}</td></tr>;
           })}</tbody>
         </table></div>
@@ -7800,6 +7858,9 @@ function HomeDashboardModule({
   const [nowTime, setNowTime] = useState(() => new Date());
   const [dashboardRefreshTick, setDashboardRefreshTick] = useState(0);
   const [dashboardStyleOpen, setDashboardStyleOpen] = useState(false);
+  // Téléphone (proposition 3b) : cartes en carrousel, le reste du tableau de bord à la demande.
+  const [homeShowAll, setHomeShowAll] = useState(false);
+  const [homeSlide, setHomeSlide] = useState(0);
   const [dashboardCustomCssEnabled, setDashboardCustomCssEnabled] = useState(() => {
     try {
       const raw = localStorage.getItem(HOME_DASHBOARD_CUSTOM_CSS_ENABLED_KEY);
@@ -7965,7 +8026,7 @@ function HomeDashboardModule({
           metrics.impactCa = metrics.caDuring - metrics.caBefore;
           metrics.impactMargin = metrics.marginDuring - metrics.marginBefore;
           metrics.roi = metrics.promoCost > 0 ? metrics.impactMargin / metrics.promoCost : null;
-          return { id: promoId, promo: { ...promo, ...(json?.meta || {}) }, periods: json?.periods || null, articles: details.length, ...metrics, error: "" };
+          return { id: promoId, promo: { ...promo, ...(json?.meta || {}) }, periods: json?.periods || null, articles: details.length, ...metrics, error: json?.periods ? "" : "Comparaison indisponible sans période valide." };
         } catch (error) {
           if (error?.name === "AbortError") return null;
           return { id: promoId, promo, periods: null, articles: toNum(promo?.articles || 0), before: 0, during: 0, delta: 0, deltaPct: null, impactCa: 0, impactMargin: 0, roi: null, stock: 0, up: 0, down: 0, flat: 0, error: error?.message || "Détail indisponible." };
@@ -9267,7 +9328,7 @@ function HomeDashboardModule({
                         {promotionKpiState.rows.map((row) => {
                           const period = row?.periods
                             ? `${formatDateFr(row.periods.duringStart, "—")} → ${formatDateFr(row.periods.duringEnd, "—")}`
-                            : `${formatDateFr(row?.promo?.dateDebut, "—")} → ${formatDateFr(row?.promo?.dateFin, "—")}`;
+                            : `${formatPromoDate(row?.promo?.dateDebut)} → ${formatPromoDate(row?.promo?.dateFin)}`;
                           return (
                             <tr key={`home-promo-row-${row.id}`} style={{borderTop:`1px solid ${T.border}55`}}>
                               <td style={{padding:"8px 9px",fontWeight:800,minWidth:190}}>{mojibakeFix(row?.promo?.intitule || `Promo #${row.id}`)}{row.error && <div style={{fontSize:9,color:T.red,marginTop:2}}>{row.error}</div>}</td>
@@ -9479,7 +9540,8 @@ function HomeDashboardModule({
       </div>
       )}
       {true ? (
-        <div style={{ display: "grid", gap: uiCompact ? 10 : 14 }}>
+        <div style={{ display: "grid", gap: uiCompact ? 10 : 14, minWidth: 0 }}>
+          {!uiMobile && (
           <section style={{ borderRadius: uiRadius + 6, border: "1px solid rgba(35,31,32,.08)", background: "linear-gradient(180deg,#ffffff,#f7f3ef)", padding: uiMobile ? "12px" : "18px 20px", boxShadow: "0 12px 34px rgba(35,31,32,.06)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: uiMobile ? "flex-start" : "center", gap: 12, flexWrap: "wrap" }}>
               <div style={{ display: "grid", gap: 8 }}>
@@ -9504,7 +9566,8 @@ function HomeDashboardModule({
                 <div style={{ fontSize: uiMobile ? 10 : 12, color: "#7a6f67", fontFamily: "'DM Mono',monospace" }}>
                   {formatDateTimeFr(nowTime, "—")}
                 </div>
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: uiMobile ? "flex-start" : "flex-end" }}>
+                {!uiMobile && (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
                   {HOME_PERIOD_OPTIONS.map((opt) => (
                     <button
                       key={`period-house-${opt.key}`}
@@ -9540,11 +9603,57 @@ function HomeDashboardModule({
                     {dashboardRefreshing ? "Actualisation..." : "Actualiser"}
                   </button>
                 </div>
+                )}
               </div>
             </div>
           </section>
+          )}
 
-          <section style={{ background: "#fff", border: `1px solid ${T.border}`, borderRadius: uiRadius + 4, padding: uiMobile ? 10 : 14, display: "grid", gridTemplateColumns: uiMobile ? "1fr" : "repeat(auto-fit,minmax(180px,1fr))", gap: 8, boxShadow: "0 8px 24px rgba(35,31,32,.05)" }}>
+          {uiMobile ? (
+            // Téléphone (proposition C) : période et filtres repliés en une ligne de puces + feuille.
+            <MobileFilterBar
+              activeCount={(supplierFilter !== "all" ? 1 : 0) + (categoryFilter !== "all" ? 1 : 0) + (supplierStatusFilter !== "active" ? 1 : 0)}
+              chips={[
+                HOME_PERIOD_OPTIONS.find((o) => o.key === activePeriodKey)?.label || "Période",
+                supplierFilter !== "all" ? mojibakeFix(supplierFilter) : "Tous fournisseurs",
+                ...(categoryFilter !== "all" ? [mojibakeFix(categoryFilter)] : []),
+              ]}
+              onReset={() => { setSupplierFilter("all"); setCategoryFilter("all"); setSupplierStatusFilter("active"); }}
+              actions={(
+                <button
+                  type="button"
+                  onClick={refreshDashboardData}
+                  disabled={dashboardRefreshing}
+                  aria-label="Actualiser"
+                  title="Actualiser"
+                  style={{ flex: "none", width: 40, height: 40, borderRadius: 999, border: "1px solid #e2e1dd", background: "#fff", color: HOUSE.black, cursor: dashboardRefreshing ? "wait" : "pointer" }}
+                >
+                  <i className={`fa-solid fa-rotate-right${dashboardRefreshing ? " fa-spin" : ""}`} aria-hidden="true" />
+                </button>
+              )}
+            >
+              <SheetLabel>Période</SheetLabel>
+              <SheetChips options={HOME_PERIOD_OPTIONS.map((o) => ({ value: o.key, label: o.label }))} value={activePeriodKey} onChange={setPeriodPreset} />
+              <div style={{ fontSize: 12, color: "#5e5a5b" }}>{formatDateFr(periodRange.from, "—")} → {formatDateFr(periodRange.to, "—")}</div>
+              <SheetLabel>Fournisseur</SheetLabel>
+              <SheetSelect aria-label="Fournisseur" value={supplierFilter} onChange={(e) => setSupplierFilter(e.target.value)}>
+                <option value="all">Tous les fournisseurs</option>
+                {supplierOptions.map((s) => <option key={`sfm-${s.name}`} value={s.name}>{mojibakeFix(s.name)}{s.dormant ? " · sommeil Sage" : ""}</option>)}
+              </SheetSelect>
+              <SheetLabel>Catégorie</SheetLabel>
+              <SheetSelect aria-label="Catégorie" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+                <option value="all">Toutes les catégories</option>
+                {categoryOptions.map((s) => <option key={`cfm-${s}`} value={s}>{mojibakeFix(s)}</option>)}
+              </SheetSelect>
+              <SheetLabel>Statut fournisseur</SheetLabel>
+              <SheetChips
+                options={[{ value: "active", label: "Actifs" }, { value: "dormant", label: "En sommeil" }, { value: "all", label: "Tous" }]}
+                value={supplierStatusFilter}
+                onChange={setSupplierStatusFilter}
+              />
+            </MobileFilterBar>
+          ) : (
+          <section style={{ background: "#fff", border: `1px solid ${T.border}`, borderRadius: uiRadius + 4, padding: 14, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 8, boxShadow: "0 8px 24px rgba(35,31,32,.05)" }}>
             <select value={supplierFilter} onChange={(e) => setSupplierFilter(e.target.value)} style={{ height: 38, borderRadius: 999, border: `1px solid ${T.border}`, padding: "0 12px", background: "#fff", color: T.ink }}>
               <option value="all">Fournisseur</option>
               {supplierOptions.map((s) => <option key={`sf-house-${s.name}`} value={s.name}>{mojibakeFix(s.name)}{s.dormant ? " · sommeil Sage" : ""}</option>)}
@@ -9558,10 +9667,11 @@ function HomeDashboardModule({
               <option value="dormant">Fournisseurs en sommeil</option>
               <option value="all">Tous statuts</option>
             </select>
-            <div style={{ height: 38, borderRadius: 999, border: `1px solid ${T.border}`, padding: "0 12px", display: "flex", alignItems: "center", fontSize: uiMobile ? 10 : 11, color: T.ivoryMuted }}>
+            <div style={{ height: 38, borderRadius: 999, border: `1px solid ${T.border}`, padding: "0 12px", display: "flex", alignItems: "center", fontSize: 11, color: T.ivoryMuted }}>
               {formatDateFr(periodRange.from, "—")} → {formatDateFr(periodRange.to, "—")}
             </div>
           </section>
+          )}
 
           {dashboardStyleOpen && !uiMobile && (
             <section style={{ borderRadius: 14, border: `1px solid ${T.border}`, background: "#fff", padding: 12, boxShadow: "0 8px 20px rgba(15,23,42,.06)", display: "grid", gap: 10 }}>
@@ -9589,7 +9699,18 @@ function HomeDashboardModule({
             </section>
           )}
 
-          <div style={{ display: "grid", gridTemplateColumns: uiMobile ? "1fr" : "minmax(0,1.65fr) minmax(260px,.7fr) minmax(260px,.7fr)", gap: uiCompact ? 8 : 12 }}>
+          {uiMobile && <style>{".hi-home-carousel{scrollbar-width:none}.hi-home-carousel::-webkit-scrollbar{display:none}.hi-home-carousel>*{flex:0 0 86%;scroll-snap-align:center;min-width:0}"}</style>}
+          <div
+            className={uiMobile ? "hi-home-carousel" : undefined}
+            onScroll={uiMobile ? (e) => {
+              const el = e.currentTarget;
+              const first = el.firstElementChild;
+              if (first) setHomeSlide(Math.round(el.scrollLeft / (first.offsetWidth + 10)));
+            } : undefined}
+            style={uiMobile
+              ? { display: "flex", gap: 10, overflowX: "auto", scrollSnapType: "x mandatory", minWidth: 0 }
+              : { display: "grid", gridTemplateColumns: "minmax(0,1.65fr) minmax(260px,.7fr) minmax(260px,.7fr)", gap: uiCompact ? 8 : 12 }}
+          >
             <button onClick={() => setKpiModal({ open: true, key: "encaissements" })} style={{ textAlign: "left", border: "1px solid rgba(255,255,255,.06)", borderRadius: uiRadius + 10, background: "linear-gradient(135deg,#231f20 0%,#111111 58%,#2f2a2c 100%)", color: "#fff", padding: uiMobile ? "18px 16px" : "26px 28px", boxShadow: "0 24px 56px rgba(35,31,32,.28)", position: "relative", overflow: "hidden", cursor: "pointer" }}>
               <div style={{ position: "absolute", inset: 0, background: "radial-gradient(circle at top right, rgba(227,6,19,.18), transparent 28%), radial-gradient(circle at 20% 100%, rgba(104,89,163,.14), transparent 32%)" }} />
               <div style={{ position: "relative", zIndex: 1 }}>
@@ -9624,7 +9745,7 @@ function HomeDashboardModule({
                     <div style={{ marginTop: 4, fontSize: 22, fontWeight: 900 }}>{fmtInt(daySnapshotView.paymentDocs || daySnapshotView.salesDocs)} docs</div>
                   </div>
                 </div>
-                <div style={{ marginTop: 22, height: 104, opacity: 0.34, pointerEvents: "none" }}>
+                <div style={{ marginTop: uiMobile ? 12 : 22, height: uiMobile ? 44 : 104, opacity: 0.34, pointerEvents: "none" }}>
                   <svg viewBox="0 0 400 100" preserveAspectRatio="none" style={{ width: "100%", height: "100%" }}>
                     <defs>
                       <linearGradient id="house-home-hero" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -9670,6 +9791,13 @@ function HomeDashboardModule({
               </div>
             </button>
           </div>
+          {uiMobile && (
+            <div aria-hidden="true" style={{ display: "flex", justifyContent: "center", gap: 6, marginTop: -4 }}>
+              {[0, 1, 2].map((i) => (
+                <span key={`home-dot-${i}`} style={{ width: homeSlide === i ? 18 : 6, height: 6, borderRadius: 3, background: homeSlide === i ? HOUSE.black : "#cfc9c2", transition: "width .2s" }} />
+              ))}
+            </div>
+          )}
 
           <div style={{ display: "grid", gridTemplateColumns: uiMobile ? "1fr" : "minmax(0,1.08fr) minmax(0,.92fr)", gap: uiCompact ? 8 : 12 }}>
             <section style={{ background: "#fff", borderRadius: uiRadius + 8, border: `1px solid ${T.border}`, boxShadow: "0 10px 28px rgba(35,31,32,.05)", overflow: "hidden" }}>
@@ -9751,7 +9879,7 @@ function HomeDashboardModule({
                   </button>
                 ))}
 
-                <div style={{ marginTop: 4, display: "grid", gridTemplateColumns: uiMobile ? "1fr" : "repeat(auto-fit,minmax(150px,1fr))", gap: 8 }}>
+                <div style={{ marginTop: 4, display: (uiMobile && !homeShowAll) ? "none" : "grid", gridTemplateColumns: uiMobile ? "repeat(2,minmax(0,1fr))" : "repeat(auto-fit,minmax(150px,1fr))", gap: 8 }}>
                   {kpiCards.slice(3).map((card) => (
                     <button key={`home-kpi-secondary-${card.key}`} onClick={() => setKpiModal({ open: true, key: card.key })} style={{ textAlign: "left", borderRadius: 16, border: `1px solid ${card.color}33`, background: `${card.color}10`, padding: "11px 12px", cursor: "pointer" }}>
                       <div style={{ fontSize: 10, color: "#7c8793", textTransform: "uppercase", letterSpacing: "0.14em", fontWeight: 800 }}>{card.label}</div>
@@ -9764,6 +9892,17 @@ function HomeDashboardModule({
             </section>
           </div>
 
+          {uiMobile && !homeShowAll && (
+            <button
+              type="button"
+              onClick={() => setHomeShowAll(true)}
+              style={{ minHeight: 48, borderRadius: 14, border: `1px solid ${T.border}`, background: "#fff", color: HOUSE.black, fontWeight: 800, fontSize: 14, cursor: "pointer" }}
+            >
+              Voir tout le tableau de bord →
+            </button>
+          )}
+
+          {(!uiMobile || homeShowAll) && (<>
           {(dormantStats.suppliers > 0 || ruptureKpiIgnoredSupplierCount > 0) && (
             <div style={{ display: "grid", gap: 8 }}>
               {dormantStats.suppliers > 0 && (
@@ -9865,6 +10004,7 @@ function HomeDashboardModule({
               </table>
             </div>
           </section>
+          </>)}
         </div>
       ) : (
       <>
@@ -10190,6 +10330,7 @@ function ProductsModule({
   const [categoryBulkModalOpen, setCategoryBulkModalOpen] = useState(false);
   const [categoryBulkSelectedId, setCategoryBulkSelectedId] = useState("");
   const [categoryBulkState, setCategoryBulkState] = useState({ loading: false, error: "", success: "" });
+  const [prestaCategoryManagerOpen, setPrestaCategoryManagerOpen] = useState(false);
   const [catalogBulkSyncState, setCatalogBulkSyncState] = useState({ loading: false, error: "", success: "" });
   const [catalogBulkPublishState, setCatalogBulkPublishState] = useState({ loading: false, error: "", success: "" });
   const [supplierImagesModalOpen, setSupplierImagesModalOpen] = useState(false);
@@ -10978,8 +11119,8 @@ function ProductsModule({
   }, [activeSortDirection, activeSortKey]);
   const changeCatalogSearch = useCallback((value) => {
     setSearch(value);
+    // La recherche garde le filtre choisi (« En stock » par défaut) : il ne change que si on le modifie.
     if (String(value || "").trim()) {
-      setFilter("all");
       setCat("all");
       setCatPresta("all");
       setCatalogSupplierFilter("all");
@@ -11187,6 +11328,19 @@ function ProductsModule({
       String(mojibakeFix(a || "")).localeCompare(String(mojibakeFix(b || "")), "fr", { sensitivity: "base" })
     ));
   })();
+  // Nombre de produits du catalogue par catégorie Presta (catégorie par défaut de chaque article).
+  const catalogPrestaCategoryCounts = useMemo(() => {
+    const byName = {};
+    const byId = {};
+    (PRODUCTS || []).forEach((p) => {
+      if (!p?.presta) return;
+      const name = String(p?.categoryPresta || "").trim();
+      if (name) byName[name] = (byName[name] || 0) + 1;
+      const id = toNum(p?.categoryPrestaId || 0);
+      if (id) byId[id] = (byId[id] || 0) + 1;
+    });
+    return { byName, byId };
+  }, [PRODUCTS]);
   const catalogSupplierOptions = (() => {
     const values = new Set();
     (PRODUCTS || []).forEach((p) => {
@@ -12169,37 +12323,50 @@ function ProductsModule({
       setCategoryBulkState({ loading: false, error: "Aucun article PrestaShop synchronisé dans la sélection.", success: "" });
       return;
     }
-    setCategoryBulkState({ loading: true, error: "", success: "" });
+    const total = prestaTargets.length;
+    setCategoryBulkState({ loading: true, error: "", success: "", progress: { done: 0, total } });
     let success = 0;
+    let done = 0;
     const errors = [];
-    for (const product of prestaTargets) {
-      const pid = toNum(product?.id || 0);
-      try {
-        const r = await fetch(`${API_BASE}/prestashop/update-category`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ productId: pid, categoryId }),
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
-        success += 1;
-      } catch (e) {
-        const ref = mojibakeFix(String(product?.displayRef || product?.ref || product?.name || `#${pid}`));
-        errors.push(`${ref}: ${e?.message || "échec"}`);
+    // Chaque article = GET + PUT complet côté PrestaShop : on en traite plusieurs en parallèle
+    // (limité pour ne pas saturer le webservice) au lieu d'un par un.
+    const CONCURRENCY = 4;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < prestaTargets.length) {
+        const product = prestaTargets[cursor++];
+        const pid = toNum(product?.id || 0);
+        try {
+          const r = await fetch(`${API_BASE}/prestashop/update-category`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ productId: pid, categoryId }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
+          success += 1;
+        } catch (e) {
+          const ref = mojibakeFix(String(product?.displayRef || product?.ref || product?.name || `#${pid}`));
+          errors.push(`${ref}: ${e?.message || "échec"}`);
+        }
+        done += 1;
+        setCategoryBulkState((s) => ({ ...s, progress: { done, total } }));
       }
-    }
-    const failed = prestaTargets.length - success;
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, worker));
+    const failed = total - success;
     const firstError = String(errors[0] || "").trim();
     setCategoryBulkState({
       loading: false,
       error: failed > 0 ? `${failed} erreur(s).${firstError ? ` ${firstError}` : ""}` : "",
-      success: `Catégorie appliquée sur ${success}/${prestaTargets.length} article(s).${skipped > 0 ? ` ${skipped} ignoré(s) (non sync Presta).` : ""}`,
+      success: `Catégorie appliquée sur ${success}/${total} article(s).${skipped > 0 ? ` ${skipped} ignoré(s) (non sync Presta).` : ""}`,
     });
     if (success > 0) {
       setPhotoshopSelection(new Set());
     }
+    // Résultat affiché tout de suite ; le rechargement du catalogue se fait en arrière-plan.
     if (typeof onRefreshData === "function") {
-      await onRefreshData();
+      Promise.resolve(onRefreshData()).catch(() => {});
     }
   }, [categoryBulkState.loading, categoryBulkSelectedId, selectedPhotoshopRows, getRowChildProducts, onRefreshData]);
   const syncSelectedRowsToPresta = useCallback(async () => {
@@ -13529,6 +13696,7 @@ function ProductsModule({
   }, [groupSyncExistingValues]);
 
   const catalogueBetaProps = {
+    mobile: !!mobileMode,
     analyticsProducts: filtered, unitCost: resolveUnitCostHt, sellPriceHt: resolveSellPriceHt,
     catalogPriceRowsById, catalogPriceRows, selectedCatalogPriceRows, priceFixState,
     syncSelectedPrices: () => applyPriceCorrection(selectedCatalogPriceRows, "sélection du catalogue"),
@@ -13541,11 +13709,28 @@ function ProductsModule({
     catPresta, setCatPresta,
     catalogSupplierFilter, setCatalogSupplierFilter,
     catalogCategoryOptions, catalogCategoryPrestaOptions, catalogSupplierOptions, catalogCategoryCounts,
+    catalogPrestaCategoryCounts,
+    openPrestaCategoryManager: () => setPrestaCategoryManagerOpen(true),
     colFilters, setColFilters,
     STATUS, catalogSummaryTiles,
     page, setPage, PAGE_SIZE, totalPages, pageSafe,
     visibleStockValue,
     photoshopSelection, setPhotoshopSelection, selectedPhotoshopRows, togglePhotoshopRowSelection,
+    // Promo en cours : remise et prix promo TTC (prix boutique - remise) pour la colonne Prix TTC.
+    getPromoPrice: (p) => {
+      const meta = getActivePromotionMeta(p);
+      const promo = meta?.activeItems?.[0];
+      if (!promo) return null;
+      const remise = Math.round(toNum(promo.remise || 0));
+      const base = toNum(p?.priceShop || p?.price || 0);
+      const fin = String(promo.dateFin || "").slice(0, 10);
+      return {
+        remise,
+        label: mojibakeFix(promo.label || ""),
+        dateFin: /^\d{4}-\d{2}-\d{2}$/.test(fin) ? fin.split("-").reverse().join("/") : "",
+        promoPrice: remise > 0 && base > 0 ? Math.round(base * (1 - remise / 100)) : 0,
+      };
+    },
     renderProductPanel: (p, helpers = {}) => (
       <ProductModal
         product={p}
@@ -14676,6 +14861,15 @@ function ProductsModule({
           </div>
         </div>
       )}
+      {prestaCategoryManagerOpen && (
+        <PrestaCategoryManager
+          apiBase={API_BASE}
+          countsById={catalogPrestaCategoryCounts.byId}
+          mojibakeFix={mojibakeFix}
+          onClose={() => setPrestaCategoryManagerOpen(false)}
+          onChanged={() => { if (typeof onRefreshData === "function") Promise.resolve(onRefreshData()).catch(() => {}); }}
+        />
+      )}
       {categoryBulkModalOpen && (
         <div onClick={() => !categoryBulkState.loading && setCategoryBulkModalOpen(false)} style={{position:"fixed",inset:0,background:"rgba(2,6,23,.44)",zIndex:940,display:"grid",placeItems:"center",padding:18,backdropFilter:"blur(6px)"}}>
           <div onClick={(e)=>e.stopPropagation()} style={{width:"min(480px,94vw)",background:"linear-gradient(180deg,#ffffff,#f8fafc)",border:`1px solid ${T.border}`,borderRadius:16,display:"grid",gap:0}}>
@@ -14688,19 +14882,19 @@ function ProductsModule({
             <div style={{padding:14,display:"grid",gap:10}}>
               <label style={{display:"grid",gap:6,fontSize:10,color:"#94a3b8",textTransform:"uppercase",letterSpacing:1.2,fontWeight:800}}>
                 Nouvelle catégorie PrestaShop
-                <select
+                <SearchSelect
                   value={categoryBulkSelectedId}
-                  onChange={e => setCategoryBulkSelectedId(e.target.value)}
+                  onChange={v => setCategoryBulkSelectedId(String(v))}
                   disabled={categoryBulkState.loading}
-                  style={{height:38,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:12,color:"#334155",fontSize:12,outline:"none",padding:"0 10px",fontFamily:"inherit"}}
-                >
-                  <option value="">Sélectionner une catégorie...</option>
-                  {[...(prestaCategories || [])]
+                  placeholder="Tapez pour chercher une catégorie…"
+                  options={[...(prestaCategories || [])]
                     .sort((a, b) => mojibakeFix(String(a?.name || "")).localeCompare(mojibakeFix(String(b?.name || "")), "fr", { sensitivity: "base" }))
-                    .map(c => (
-                      <option key={`category-bulk-${c.id}`} value={String(c.id)}>{mojibakeFix(String(c.name || `Catégorie #${c.id}`))}</option>
-                    ))}
-                </select>
+                    .map(c => {
+                      const n = catalogPrestaCategoryCounts.byId[toNum(c.id)] || 0;
+                      return { value: String(c.id), label: `${mojibakeFix(String(c.name || `Catégorie #${c.id}`))} (${n})` };
+                    })}
+                  style={{height:38,background:"#fff",border:"1px solid rgba(203,213,225,.95)",borderRadius:12,color:"#334155",fontSize:12,outline:"none",padding:"0 10px",fontFamily:"inherit",textTransform:"none",letterSpacing:0,fontWeight:400}}
+                />
               </label>
               <div style={{fontSize:10,color:T.ivoryMuted}}>
                 Seuls les articles déjà synchronisés avec PrestaShop seront modifiés ; les autres seront ignorés.
@@ -14715,7 +14909,9 @@ function ProductsModule({
                 disabled={categoryBulkState.loading || !categoryBulkSelectedId}
                 style={{padding:"7px 14px",borderRadius:8,border:"none",background:categoryBulkSelectedId ? T.bronze : T.border,color:"#fff",fontSize:12,fontWeight:700,cursor:(categoryBulkState.loading || !categoryBulkSelectedId)?"not-allowed":"pointer"}}
               >
-                {categoryBulkState.loading ? "Application..." : "Appliquer"}
+                {categoryBulkState.loading
+                  ? (categoryBulkState.progress?.total ? `Application… ${categoryBulkState.progress.done}/${categoryBulkState.progress.total}` : "Application…")
+                  : "Appliquer"}
               </button>
             </div>
           </div>
@@ -15145,12 +15341,9 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
     shadow: "0 10px 28px rgba(15,23,42,.08)",
   };
   const promoRows = useMemo(() => (promotions || []).map(p => {
-    const dStart = p?.dateDebut ? new Date(p.dateDebut) : null;
-    const dEnd = p?.dateFin ? new Date(p.dateFin) : null;
-    const fmt = d => formatDateFr(d, "—");
     return {
       ...p,
-      periode: `${fmt(dStart)} → ${fmt(dEnd)}`,
+      periode: `${formatPromoDate(p?.dateDebut)} → ${formatPromoDate(p?.dateFin)}`,
       statutLabel: p?.status === "en_cours" ? "En cours" : (p?.status === "a_venir" ? "À venir" : "Terminée"),
       statutColor: p?.status === "en_cours" ? T.green : (p?.status === "a_venir" ? T.blue : T.ivoryMuted),
     };
@@ -15673,7 +15866,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
               return {
                 id: toNum(p.id || 0),
                 intitule: mojibakeFix(p.intitule || `Promo #${p.id}`),
-                periode: `${fmtDate(p?.dateDebut)} → ${fmtDate(p?.dateFin)}`,
+                periode: `${formatPromoDate(p?.dateDebut)} → ${formatPromoDate(p?.dateFin)}`,
                 impactVolume: s.delta,
                 impactCa: s.impactCa,
                 impactMarge: s.impactMarge,
@@ -15893,7 +16086,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
       const promoTitle = mojibakeFix(String(promoDetails?.meta?.intitule || `Promo #${promoId}`));
       const periodLabel = promoDetails?.periods
         ? `${fmtDate(promoDetails.periods.duringStart)} → ${fmtDate(promoDetails.periods.duringEnd)}`
-        : `${fmtDate(promoDetails?.meta?.dateDebut)} → ${fmtDate(promoDetails?.meta?.dateFin)}`;
+        : `${formatPromoDate(promoDetails?.meta?.dateDebut)} → ${formatPromoDate(promoDetails?.meta?.dateFin)}`;
       const remisePct = Math.max(0, Math.min(100, toNum(promoRemiseById.get(promoId) ?? promoDetails?.meta?.remise ?? 0)));
       const aoa = rows.map((d) => {
         const ref = String(d?.ref || "").trim().toUpperCase();
@@ -15967,7 +16160,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
           if (!r.ok || !j?.ok) throw new Error(j?.message || `Erreur HTTP ${r.status}`);
           const meta = j?.meta || {};
           const promoTitle = mojibakeFix(meta?.intitule || `Promo #${promoId}`);
-          const promoPeriod = `${formatDateFr(meta?.dateDebut)} → ${formatDateFr(meta?.dateFin)}`;
+          const promoPeriod = `${formatPromoDate(meta?.dateDebut)} → ${formatPromoDate(meta?.dateFin)}`;
           const promoRemise = promoRemiseById.get(promoId);
           const detailRows = Array.isArray(j?.rows) ? j.rows : [];
           const promoScore = computePromoScores(detailRows, toNum(promoRemise ?? meta?.remise ?? 0));
@@ -17173,7 +17366,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
                           const delta = toNum(score?.delta || 0);
                           const period = row?.periods
                             ? `${fmtDate(row.periods.duringStart)} → ${fmtDate(row.periods.duringEnd)}`
-                            : `${fmtDate(row?.meta?.dateDebut)} → ${fmtDate(row?.meta?.dateFin)}`;
+                            : `${formatPromoDate(row?.meta?.dateDebut)} → ${formatPromoDate(row?.meta?.dateFin)}`;
                           return (
                             <tr key={`selected-performance-${row.id}`} style={{borderTop:`1px solid ${T.border}55`}}>
                               <td style={{padding:"8px 9px",fontWeight:700,color:T.ink,minWidth:180}}>{mojibakeFix(row?.meta?.intitule || `Promo #${row.id}`)}{row.error && <div style={{color:T.red,fontSize:9,marginTop:2}}>{row.error}</div>}</td>
@@ -17208,7 +17401,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
                   <div style={{fontSize:11,color:T.ivoryMuted}}>
                     {promoDetails?.periods
                       ? `Avant: ${fmtDate(promoDetails.periods.beforeStart)} → ${fmtDate(promoDetails.periods.beforeEnd)} | Pendant: ${fmtDate(promoDetails.periods.duringStart)} → ${fmtDate(promoDetails.periods.duringEnd)}`
-                      : `Période promo: ${fmtDate(promoDetails?.meta?.dateDebut)} → ${fmtDate(promoDetails?.meta?.dateFin)}`}
+                      : `Période promo: ${formatPromoDate(promoDetails?.meta?.dateDebut)} → ${formatPromoDate(promoDetails?.meta?.dateFin)} · Comparaison indisponible`}
                   </div>
                   <button
                     onClick={exportOpenPromotionDetailsXlsx}
@@ -17487,7 +17680,23 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
   );
 }
 
-function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRemoveCustomKpi = () => {}, webDesktopMode = false, openDayCashSignal = 0 }) {
+// Téléphone (proposition 1b) : section repliable, titre + valeur clé visibles ; sur PC rend le contenu tel quel.
+function MobileFold({ mobile, title, value = "", color = "#231f20", children }) {
+  if (!mobile) return children;
+  return (
+    <details style={{ background: "#fff", border: "1px solid #e6e3dd", borderRadius: 16, marginTop: 10, overflow: "hidden" }}>
+      <summary style={{ listStyle: "none", display: "flex", alignItems: "center", gap: 10, padding: "14px 12px", minHeight: 48, fontWeight: 700, fontSize: 14, color: "#231f20", cursor: "pointer" }}>
+        <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 4, background: color, flex: "none" }} />
+        <span style={{ flex: 1, minWidth: 0 }}>{title}</span>
+        {value ? <span style={{ fontWeight: 800, fontSize: 13, whiteSpace: "nowrap" }}>{value}</span> : null}
+        <i className="fa-solid fa-chevron-down" aria-hidden="true" style={{ color: "#6b6566", fontSize: 12 }} />
+      </summary>
+      <div style={{ padding: "0 4px 4px" }}>{children}</div>
+    </details>
+  );
+}
+
+function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRemoveCustomKpi = () => {}, webDesktopMode = false, openDayCashSignal = 0, dayCash, mobile = false }) {
   const rows = useMemo(() => (salesData || []).map(d => {
     const yearMonth = String(d.yearMonth || "");
     const monthDate = /^\d{4}-\d{2}$/.test(yearMonth) ? new Date(`${yearMonth}-01T00:00:00`) : null;
@@ -17513,6 +17722,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const [selectedCalendarYear, setSelectedCalendarYear] = useState(null);
   const [selectedFiscalStartYear, setSelectedFiscalStartYear] = useState(null);
   const [salesCompactMode, setSalesCompactMode] = useState(!!webDesktopMode);
+  const [mobileSummary, setMobileSummary] = useState("jour"); // téléphone : jour | semaine | mois | exercice
+  const [mobileMonth, setMobileMonth] = useState(""); // téléphone : mois choisi (AAAA-MM), vide = dernier mois connu
+  const [mobileMonthMenu, setMobileMonthMenu] = useState(false); // téléphone : liste des mois ouverte
   const [dayWeekKpi, setDayWeekKpi] = useState({ loading: true, error: "", data: null });
 
   const calendarYears = useMemo(() => {
@@ -17547,67 +17759,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
       try {
         const r = await fetch(`${API_BASE}/sage/sales-kpi`);
         const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j?.ok) {
-          const fallbackResp = await fetch(`${API_BASE}/sage/sales?limit=200000&months=2&nocache=1`);
-          const fallbackJson = await fallbackResp.json().catch(() => ({}));
-          if (!fallbackResp.ok || !fallbackJson?.ok) {
-            throw new Error(j?.message || fallbackJson?.message || `Erreur HTTP ${r.status}`);
-          }
-          const lines = Array.isArray(fallbackJson?.rows) ? fallbackJson.rows : [];
-          const toN = v => {
-            const n = Number(v || 0);
-            return Number.isFinite(n) ? n : 0;
-          };
-          const now = new Date();
-          const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-          const dayEnd = new Date(dayStart);
-          dayEnd.setDate(dayEnd.getDate() + 1);
-          const weekDay = (dayStart.getDay() + 6) % 7; // lundi=0
-          const weekStart = new Date(dayStart);
-          weekStart.setDate(weekStart.getDate() - weekDay);
-          const nextWeekStart = new Date(weekStart);
-          nextWeekStart.setDate(nextWeekStart.getDate() + 7);
-          const prevWeekStart = new Date(weekStart);
-          prevWeekStart.setDate(prevWeekStart.getDate() - 7);
-          const aggregate = (start, end) => {
-            const docs = new Set();
-            let amountHt = 0;
-            let qty = 0;
-            lines.forEach((ln, i) => {
-              const rawDate = ln?.DO_Date || ln?.cbModification || ln?.date || "";
-              const d = new Date(rawDate);
-              if (Number.isNaN(d.getTime()) || d < start || d >= end) return;
-              const q = toN(ln?.DL_Qte || ln?.Qte || ln?.quantity || 0);
-              const amt =
-                toN(ln?.DL_MontantHT) ||
-                (toN(ln?.DL_PrixUnitaire) * q) ||
-                toN(ln?.DL_MontantTTC) ||
-                (toN(ln?.DL_PUTTC) * q);
-              qty += q;
-              amountHt += amt;
-              const docId = String(ln?.DO_Piece || ln?.DO_Ref || ln?.DO_No || ln?.Piece || ln?.Numero || `L-${i}`).trim();
-              if (docId) docs.add(docId);
-            });
-            return { amountHt, qty, docs: docs.size };
-          };
-          const today = aggregate(dayStart, dayEnd);
-          const weekCurrent = aggregate(weekStart, nextWeekStart);
-          const weekPrevious = aggregate(prevWeekStart, weekStart);
-          const weekDeltaAmount = weekCurrent.amountHt - weekPrevious.amountHt;
-          const weekDeltaPct = weekPrevious.amountHt > 0 ? (weekDeltaAmount / weekPrevious.amountHt) * 100 : null;
-          const fallbackData = {
-            ok: true,
-            generatedAt: new Date().toISOString(),
-            today,
-            weekCurrent,
-            weekPrevious,
-            weekDeltaAmount,
-            weekDeltaPct,
-          };
-          if (cancelled) return;
-          setDayWeekKpi({ loading: false, error: "", data: fallbackData });
-          return;
-        }
+        if (!r.ok || !j?.ok) throw new Error(j?.message || `Erreur HTTP ${r.status}`);
         if (cancelled) return;
         setDayWeekKpi({ loading: false, error: "", data: j });
       } catch (e) {
@@ -17706,6 +17858,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     rows: [],
     totalHt: 0,
   });
+  const paymentsRequestRef = useRef(0);
   const [paymentsModal, setPaymentsModal] = useState({
     open: false,
     loading: false,
@@ -17744,6 +17897,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     xlsxBusy: false,
     error: "",
   });
+  const [customerSearch, setCustomerSearch] = useState({ q: "", loading: false, error: "", results: [] });
+  const [customerDocs, setCustomerDocs] = useState({ code: "", loading: false, error: "", docs: [], months: 36 });
+  const [customerDocsTab, setCustomerDocsTab] = useState("all");
   const [proClientPdfPreview, setProClientPdfPreview] = useState({
     open: false,
     url: "",
@@ -17880,6 +18036,49 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     setProClientExportState({ pdfBusy: false, xlsxBusy: false, error: "" });
     setProClientDetailModal({ open: true, client });
   }, [closeProClientPdfPreview]);
+  useEffect(() => {
+    const q = String(customerSearch.q || "").trim();
+    if (q.length < 2) {
+      setCustomerSearch(prev => (prev.results.length || prev.loading || prev.error ? { ...prev, loading: false, error: "", results: [] } : prev));
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setCustomerSearch(prev => ({ ...prev, loading: true, error: "" }));
+      try {
+        const r = await fetch(`${API_BASE}/sage/customers/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j?.ok === false) throw new Error(j?.message || `HTTP ${r.status}`);
+        setCustomerSearch(prev => (prev.q.trim() === q ? { ...prev, loading: false, error: "", results: Array.isArray(j.customers) ? j.customers : [] } : prev));
+      } catch (e) {
+        if (e?.name === "AbortError") return;
+        setCustomerSearch(prev => ({ ...prev, loading: false, error: String(e?.message || e), results: [] }));
+      }
+    }, 280);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [customerSearch.q]);
+  const customerDocsCode = proClientDetailModal.open ? String(proClientDetailModal?.client?.customerCode || "").trim().toUpperCase() : "";
+  useEffect(() => {
+    setCustomerDocsTab("all");
+    if (!customerDocsCode || customerDocsCode === "N/A") {
+      setCustomerDocs({ code: "", loading: false, error: "", docs: [], months: 36 });
+      return undefined;
+    }
+    const controller = new AbortController();
+    setCustomerDocs({ code: customerDocsCode, loading: true, error: "", docs: [], months: 36 });
+    (async () => {
+      try {
+        const r = await fetch(`${API_BASE}/sage/customers/${encodeURIComponent(customerDocsCode)}/documents?months=36`, { signal: controller.signal });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j?.ok === false) throw new Error(j?.message || `HTTP ${r.status}`);
+        setCustomerDocs({ code: customerDocsCode, loading: false, error: "", docs: Array.isArray(j.docs) ? j.docs : [], months: Number(j.months) || 36 });
+      } catch (e) {
+        if (e?.name === "AbortError") return;
+        setCustomerDocs({ code: customerDocsCode, loading: false, error: String(e?.message || e), docs: [], months: 36 });
+      }
+    })();
+    return () => controller.abort();
+  }, [customerDocsCode]);
   const fetchProCustomerRefDetails = useCallback(async ({ customerRef, customerCode }) => {
     const refToken = normalizeRefToken(customerRef);
     const codeToken = normalizeRefToken(customerCode);
@@ -18032,15 +18231,19 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   };
   const openPaymentsBreakdown = async scope => {
     const periods = dayWeekKpi?.data?.periods || {};
-    const today = toIsoDay(periods?.dayStart || new Date());
-    const todayDate = new Date(`${today}T00:00:00`);
-    const prev15StartDate = new Date(todayDate);
-    prev15StartDate.setDate(prev15StartDate.getDate() - 14);
-    const last15From = toIsoDay(prev15StartDate);
+    const now = new Date();
+    const today = localDateYmd(now);
+    const historyStart = new Date(now);
+    historyStart.setDate(historyStart.getDate() - 14);
     const ranges = {
+      history: {
+        title: "Détail des encaissements sur 15 jours",
+        from: localDateYmd(historyStart),
+        to: today,
+      },
       today: {
-        title: "Détail encaissements - 15 derniers jours",
-        from: last15From,
+        title: "Détail des encaissements du jour",
+        from: today,
         to: today,
       },
       weekCurrent: {
@@ -18061,6 +18264,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     };
     const selected = ranges[scope] || ranges.today;
     if (!selected.from || !selected.to) return;
+    const requestId = ++paymentsRequestRef.current;
     setPaymentsModal({
       open: true,
       loading: true,
@@ -18075,21 +18279,20 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
       const r = await fetch(`${API_BASE}/sage/payments-daily?from=${encodeURIComponent(selected.from)}&to=${encodeURIComponent(selected.to)}&nocache=1`);
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j?.ok) throw new Error(j?.message || `Erreur HTTP ${r.status}`);
+      if (requestId !== paymentsRequestRef.current) return;
       const days = Array.isArray(j?.days) ? j.days : [];
-      setPaymentsModal({
-        open: true,
+      setPaymentsModal(prev => ({
+        ...prev,
         loading: false,
-        error: "",
-        title: selected.title,
         from: String(j?.from || selected.from),
         to: String(j?.to || selected.to),
         days,
         selectedDay: String(days?.[0]?.day || ""),
-      });
+      }));
     } catch (e) {
+      if (requestId !== paymentsRequestRef.current) return;
       setPaymentsModal(prev => ({
         ...prev,
-        open: true,
         loading: false,
         error: e?.message || "Erreur détail encaissements",
         days: [],
@@ -18306,6 +18509,11 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const weekCmpValue = dayWeekKpi?.data?.weekDeltaPct;
   const weekCmpAmount = toNum(dayWeekKpi?.data?.weekDeltaAmount || 0);
   const fmtPaymentCount = (n) => `${toNum(n || 0)} règlement(s)`;
+  const dayCashToday = dayCash?.to === localDateYmd() && !!dayCash.generatedAt;
+  const dayCashLabel = dayCashToday ? money(dayCash.amount) : "—";
+  const dayCashDetail = dayCashToday
+    ? `${fmtPaymentCount(dayCash.regs)} · Màj ${formatDateTimeFr(dayCash.generatedAt)}`
+    : (dayCash?.loading ? "Chargement…" : "Encaissements indisponibles");
   const customMetricValues = useMemo(() => ({
     ca_total_ht: totalAll,
     ca_sage_ht: totalS,
@@ -19040,7 +19248,29 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         </div>
       )}
-      {proClientDetailModal.open && (
+      {proClientDetailModal.open && mobile && (
+        <ProClientMobileSheet
+          client={proClientDetailModal.client}
+          totals={selectedProClientTotals}
+          docs={customerDocs.docs}
+          docsMonths={customerDocs.months}
+          docsLoading={customerDocs.loading}
+          docsError={customerDocs.error}
+          pieces={selectedProClientPieces}
+          refGroups={selectedProClientRefGroups}
+          exportState={proClientExportState}
+          onClose={closeProClientDetailModal}
+          onPdf={openProClientPdfPreview}
+          onXlsx={exportProClientXlsx}
+          onOpenPiece={openProPieceModal}
+          money={money}
+          fmtUnits={fmtUnits}
+          fmtDateTime={fmtDateTime}
+          mojibakeFix={mojibakeFix}
+          parseNum={parseNum}
+        />
+      )}
+      {proClientDetailModal.open && !mobile && (
         <div onClick={closeProClientDetailModal} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.64)",zIndex:953,display:"grid",placeItems:"center",padding:16}}>
           <div onClick={e => e.stopPropagation()} style={{width:"min(1260px,96vw)",maxHeight:"88vh",overflow:"hidden",background:T.panel,border:`1px solid ${T.border}`,borderRadius:14,display:"flex",flexDirection:"column"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 12px",borderBottom:`1px solid ${T.border}`}}>
@@ -19089,6 +19319,92 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
                   <div style={{fontSize:15,fontWeight:800,color:T.ink}}>{Math.round(parseNum(selectedProClientTotals.distinctRefs))}</div>
                 </div>
               </div>
+              {(() => {
+                const DOC_TABS = [
+                  { key: "all", label: "Tous", match: () => true },
+                  { key: "devis", label: "Devis", match: d => d.docKind === "devis" },
+                  { key: "bc", label: "Bons de commande", match: d => d.docKind === "bc" },
+                  { key: "facture", label: "Factures", match: d => d.docKind === "facture" },
+                ];
+                const allDocs = Array.isArray(customerDocs.docs) ? customerDocs.docs : [];
+                const tab = DOC_TABS.find(t => t.key === customerDocsTab) || DOC_TABS[0];
+                const shown = allDocs.filter(tab.match);
+                const shownTotal = shown.reduce((sum, d) => sum + parseNum(d?.amountHt), 0);
+                const kindColor = { devis: T.orange, bc: T.blue, facture: T.green, livraison: T.gold, retour: T.red };
+                return (
+                  <div style={{border:`1px solid ${T.border}`,borderRadius:10,overflow:"hidden"}}>
+                    <div style={{padding:"8px 10px",display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",borderBottom:`1px solid ${T.border}`,background:T.panelRaised}}>
+                      <span style={{fontSize:11,fontWeight:700,color:T.ink,marginRight:6}}>Tous les documents · {customerDocs.months} derniers mois</span>
+                      {DOC_TABS.map(t => {
+                        const n = allDocs.filter(t.match).length;
+                        const on = t.key === tab.key;
+                        return (
+                          <button
+                            key={t.key}
+                            onClick={() => setCustomerDocsTab(t.key)}
+                            style={{padding:"4px 10px",borderRadius:999,border:`1px solid ${on ? T.blue : T.border}`,background:on ? `${T.blue}14` : "#fff",color:on ? T.blue : T.ivoryMuted,fontWeight:700,fontSize:11,cursor:"pointer"}}
+                          >
+                            {t.label} <span style={{opacity:0.75}}>({n})</span>
+                          </button>
+                        );
+                      })}
+                      <span style={{marginLeft:"auto",fontSize:11,color:T.ivoryMuted}}>Total HT : <b style={{color:T.ink}}>{money(shownTotal)}</b></span>
+                    </div>
+                    <div style={{maxHeight:320,overflow:"auto"}}>
+                      <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
+                        <thead>
+                          <tr style={{background:T.bg+"bb"}}>
+                            {["Date", "Pièce", "Type", "Réf client", "Articles", "Contenu", "Qté", "Montant HT"].map(h => (
+                              <th key={h} style={{padding:"8px 10px",textAlign:"left",color:T.ivoryMuted,fontWeight:600,fontSize:10,borderBottom:`1px solid ${T.border}`}}>{h}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {shown.map((doc, i) => {
+                            const lines = Array.isArray(doc?.lines) ? doc.lines : [];
+                            const preview = lines.slice(0, 6);
+                            const c = kindColor[doc?.docKind] || T.ivoryMuted;
+                            return (
+                              <tr key={`${doc.docType}-${doc.docId}-${i}`} onClick={() => openProPieceModal(doc)} style={{borderBottom:`1px solid ${T.border}55`,cursor:"pointer"}}>
+                                <td style={{padding:"7px 10px",whiteSpace:"nowrap"}}>{fmtDateTime(doc?.date)}</td>
+                                <td style={{padding:"7px 10px",fontFamily:"'DM Mono',monospace",color:T.blue,fontWeight:700}}>{String(doc?.docId || "—")}</td>
+                                <td style={{padding:"7px 10px",whiteSpace:"nowrap"}}>
+                                  <span style={{padding:"2px 8px",borderRadius:999,background:`${c}18`,color:c,fontWeight:700,fontSize:10}}>{doc?.docTypeLabel || "—"}</span>
+                                </td>
+                                <td style={{padding:"7px 10px",fontFamily:"'DM Mono',monospace"}}>{String(doc?.customerRef || doc?.docRef || "—")}</td>
+                                <td style={{padding:"7px 10px"}}>{Math.round(parseNum(doc?.refsCount || lines.length))}</td>
+                                <td style={{padding:"7px 10px"}}>
+                                  <div style={{display:"flex",flexWrap:"wrap",gap:4,maxWidth:380}}>
+                                    {preview.map((line, idx) => (
+                                      <span key={`${doc.docId}-${line.ref}-${idx}`} style={{padding:"2px 6px",borderRadius:999,border:`1px solid ${T.border}`,background:"#fff",fontSize:10,fontFamily:"'DM Mono',monospace"}}>
+                                        {String(line?.ref || "REF")} x{Math.round(parseNum(line?.qty))}
+                                      </span>
+                                    ))}
+                                    {lines.length > preview.length && (
+                                      <span style={{padding:"2px 6px",borderRadius:999,border:`1px solid ${T.border}`,background:T.panelRaised,fontSize:10,color:T.ivoryMuted}}>+{lines.length - preview.length}</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td style={{padding:"7px 10px"}}>{fmtUnits(parseNum(doc?.qty))}</td>
+                                <td style={{padding:"7px 10px",fontWeight:700,whiteSpace:"nowrap"}}>{money(parseNum(doc?.amountHt))}</td>
+                              </tr>
+                            );
+                          })}
+                          {customerDocs.loading && (
+                            <tr><td colSpan={8} style={{padding:"10px",color:T.ivoryMuted}}>Chargement des documents Sage…</td></tr>
+                          )}
+                          {customerDocs.error && (
+                            <tr><td colSpan={8} style={{padding:"10px",color:T.red}}>{customerDocs.error}</td></tr>
+                          )}
+                          {!customerDocs.loading && !customerDocs.error && shown.length === 0 && (
+                            <tr><td colSpan={8} style={{padding:"10px",color:T.ivoryMuted}}>Aucun document dans cette catégorie.</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
               <div style={{border:`1px solid ${T.border}`,borderRadius:10,overflow:"hidden"}}>
                 <div style={{padding:"8px 10px",fontSize:11,fontWeight:700,color:T.ink,borderBottom:`1px solid ${T.border}`,background:T.panelRaised}}>
                   Regroupement par référence client
@@ -19189,7 +19505,27 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         </div>
       )}
-      {salesSegmentModalOpen && (
+      {salesSegmentModalOpen && mobile && (
+        <ProClientsMobileList
+          rangeLabel={segmentRangeLabel}
+          totals={proTotals}
+          topClients={proClientsTop}
+          search={customerSearch}
+          onSearch={q => setCustomerSearch(prev => ({ ...prev, q }))}
+          onClearSearch={() => setCustomerSearch({ q: "", loading: false, error: "", results: [] })}
+          docs={proDocRows}
+          onOpenClient={openProClientDetailModal}
+          onOpenPiece={openProPieceModal}
+          onOpenRef={openProRefModal}
+          onClose={closeSalesSegmentModal}
+          money={money}
+          fmtUnits={fmtUnits}
+          fmtDateTime={fmtDateTime}
+          mojibakeFix={mojibakeFix}
+          parseNum={parseNum}
+        />
+      )}
+      {salesSegmentModalOpen && !mobile && (
         <div onClick={closeSalesSegmentModal} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.58)",zIndex:952,display:"grid",placeItems:"center",padding:16}}>
           <div onClick={e => e.stopPropagation()} style={{width:"min(1180px,96vw)",maxHeight:"88vh",overflow:"hidden",background:T.panel,border:`1px solid ${T.border}`,borderRadius:14,display:"flex",flexDirection:"column"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 12px",borderBottom:`1px solid ${T.border}`}}>
@@ -19200,6 +19536,57 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
               CA Pro: <b style={{color:T.ink}}>{money(parseNum(proTotals.amountHt))}</b> · Docs: {Math.round(parseNum(proTotals.docs))} · Qté: {fmtUnits(parseNum(proTotals.qty))} · Cliquer un client pour le détail des articles par pièce.
             </div>
             <div style={{padding:12,overflow:"auto",display:"grid",gap:12}}>
+              <div style={{border:`1px solid ${T.border}`,borderRadius:10,overflow:"hidden"}}>
+                <div style={{padding:"8px 10px",display:"flex",alignItems:"center",gap:10,borderBottom:`1px solid ${T.border}`,background:T.panelRaised}}>
+                  <span style={{fontSize:11,fontWeight:700,color:T.ink,whiteSpace:"nowrap"}}>Rechercher un client</span>
+                  <input
+                    value={customerSearch.q}
+                    onChange={e => setCustomerSearch(prev => ({ ...prev, q: e.target.value }))}
+                    placeholder="Nom, code client, téléphone..."
+                    style={{flex:1,minWidth:180,padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#fff",fontSize:12,color:T.ink,outline:"none"}}
+                  />
+                  {customerSearch.q && (
+                    <button onClick={() => setCustomerSearch({ q: "", loading: false, error: "", results: [] })} style={{padding:"5px 9px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:"pointer",fontSize:11}}>Effacer</button>
+                  )}
+                </div>
+                {String(customerSearch.q || "").trim().length >= 2 && (
+                  <div style={{maxHeight:240,overflow:"auto"}}>
+                    <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
+                      <thead>
+                        <tr style={{background:T.bg+"bb"}}>
+                          {["Code client", "Client", "Ville", "Téléphone", "Documents", "Dernier document"].map(h => (
+                            <th key={h} style={{padding:"8px 10px",textAlign:"left",color:T.ivoryMuted,fontWeight:600,fontSize:10,borderBottom:`1px solid ${T.border}`}}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {customerSearch.results.map((c, i) => (
+                          <tr key={`${c.customerCode}-${i}`} onClick={() => openProClientDetailModal(c)} style={{borderBottom:`1px solid ${T.border}55`,cursor:"pointer"}}>
+                            <td style={{padding:"7px 10px",fontFamily:"'DM Mono',monospace"}}>{c.customerCode}</td>
+                            <td style={{padding:"7px 10px"}}>
+                              {mojibakeFix(String(c.customerName || c.customerCode))}
+                              {c.isPro && <span style={{marginLeft:6,padding:"1px 6px",borderRadius:999,background:`${T.blue}14`,color:T.blue,fontSize:9,fontWeight:700}}>PRO</span>}
+                            </td>
+                            <td style={{padding:"7px 10px"}}>{mojibakeFix(String(c.city || "—"))}</td>
+                            <td style={{padding:"7px 10px",fontFamily:"'DM Mono',monospace"}}>{c.phone || "—"}</td>
+                            <td style={{padding:"7px 10px"}}>{Math.round(parseNum(c.docs))}</td>
+                            <td style={{padding:"7px 10px",whiteSpace:"nowrap"}}>{c.lastDocDate ? fmtDateTime(c.lastDocDate) : "—"}</td>
+                          </tr>
+                        ))}
+                        {!customerSearch.loading && !customerSearch.error && customerSearch.results.length === 0 && (
+                          <tr><td colSpan={6} style={{padding:"10px",color:T.ivoryMuted}}>Aucun client trouvé.</td></tr>
+                        )}
+                        {customerSearch.loading && (
+                          <tr><td colSpan={6} style={{padding:"10px",color:T.ivoryMuted}}>Recherche…</td></tr>
+                        )}
+                        {customerSearch.error && (
+                          <tr><td colSpan={6} style={{padding:"10px",color:T.red}}>{customerSearch.error}</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
               <div style={{border:`1px solid ${T.border}`,borderRadius:10,overflow:"hidden"}}>
                 <div style={{padding:"8px 10px",fontSize:11,fontWeight:700,color:T.ink,borderBottom:`1px solid ${T.border}`,background:T.panelRaised}}>
                   Top clients professionnels
@@ -19288,7 +19675,12 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
                   {paymentsModal.title}
                 </div>
               </div>
-              <button onClick={() => setPaymentsModal(prev => ({ ...prev, open: false }))} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:"pointer"}}>Fermer</button>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" style={{padding:"6px 10px",borderRadius:8,border:0,background:T.panelRaised,color:T.ink,cursor:"pointer"}} onClick={() => openPaymentsBreakdown(paymentsModal.from === paymentsModal.to ? "history" : "today")}>
+                  {paymentsModal.from === paymentsModal.to ? "15 derniers jours" : "Aujourd’hui"}
+                </button>
+                <button onClick={() => setPaymentsModal(prev => ({ ...prev, open: false }))} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:"pointer"}}>Fermer</button>
+              </div>
             </div>
             <div style={{padding:"8px 12px",fontSize:11,color:T.ivoryMuted,borderBottom:`1px solid ${T.border}`}}>
               Période: <b style={{color:T.ink}}>{formatDateFr(paymentsModal.from, "--")}</b> → <b style={{color:T.ink}}>{formatDateFr(paymentsModal.to, "--")}</b> · Jours: {paymentsModal.days.length} · Règlements: {paymentsRegs} · Total: <b style={{color:T.ink}}>{money(paymentsTotal)}</b>
@@ -19299,7 +19691,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
               ) : paymentsModal.error ? (
                 <div style={{padding:20,color:T.red}}>Erreur: {paymentsModal.error}</div>
               ) : (
-                <div style={{display:"grid",gridTemplateColumns:"minmax(320px,1fr) minmax(360px,1fr)",gap:12}}>
+                <div style={{display:"grid",gridTemplateColumns:mobile ? "minmax(0,1fr)" : "minmax(320px,1fr) minmax(360px,1fr)",gap:12}}>
                   <div style={{border:`1px solid ${T.border}`,borderRadius:10,overflow:"hidden"}}>
                     <div style={{padding:"8px 10px",fontSize:11,fontWeight:700,color:T.ink,borderBottom:`1px solid ${T.border}`,background:T.panelRaised}}>
                       Vue par jour
@@ -19929,7 +20321,8 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         </div>
       )}
-      <div style={{background:`linear-gradient(135deg,${T.panel},${T.bgWarm})`,border:`1px solid ${T.border}`,borderRadius:18,padding:"18px 20px",marginBottom:18,boxShadow:"0 10px 30px rgba(16,24,40,.06)"}}>
+      <div style={mobile ? {marginBottom:10} : {background:`linear-gradient(135deg,${T.panel},${T.bgWarm})`,border:`1px solid ${T.border}`,borderRadius:18,padding:"18px 20px",marginBottom:18,boxShadow:"0 10px 30px rgba(16,24,40,.06)"}}>
+        {!mobile && (
         <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:16,flexWrap:"wrap"}}>
           <div style={{minWidth:260}}>
             <SectionTitle sub={periodLabel}>Ventes</SectionTitle>
@@ -19944,6 +20337,45 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
             </div>
           </div>
         </div>
+        )}
+        {mobile ? (
+          // Téléphone : type de période et année repliés dans une feuille du bas.
+          <div>
+            <MobileFilterBar
+              activeCount={
+                (periodMode !== "fiscal" ? 1 : 0)
+                + (periodOptions.length && selectedPeriodValue !== periodOptions[periodOptions.length - 1].value ? 1 : 0)
+              }
+              chips={[
+                `${periodMode === "calendar" ? "Année" : "Exercice"} ${periodOptions.find(o => o.value === selectedPeriodValue)?.label || ""}`.trim(),
+                `Encaissé ${money(totalAll)}`,
+              ]}
+              onReset={() => {
+                setPeriodMode("fiscal");
+                if (fiscalYears.length) setSelectedFiscalStartYear(fiscalYears[fiscalYears.length - 1]);
+                if (calendarYears.length) setSelectedCalendarYear(calendarYears[calendarYears.length - 1]);
+              }}
+            >
+              <SheetLabel>Type de période</SheetLabel>
+              <SheetChips
+                options={[{ value: "fiscal", label: "Exercice (01/07 → 30/06)" }, { value: "calendar", label: "Calendaire" }]}
+                value={periodMode}
+                onChange={setPeriodMode}
+              />
+              <SheetLabel>{periodMode === "calendar" ? "Année" : "Exercice"}</SheetLabel>
+              <SheetChips
+                options={periodOptions}
+                value={selectedPeriodValue}
+                onChange={(value) => {
+                  const v = Number(value);
+                  if (!Number.isFinite(v)) return;
+                  if (periodMode === "calendar") setSelectedCalendarYear(v);
+                  else setSelectedFiscalStartYear(v);
+                }}
+              />
+            </MobileFilterBar>
+          </div>
+        ) : (<>
         <div style={{display:"flex",gap:8,marginTop:12,flexWrap:"wrap"}}>
           <Pill active={periodMode==="calendar"} color={T.blue} onClick={()=>setPeriodMode("calendar")} small>Période calendaire</Pill>
           <Pill active={periodMode==="fiscal"} color={T.bronze} onClick={()=>setPeriodMode("fiscal")} small>Période exercice (01/07 → 30/06)</Pill>
@@ -19973,20 +20405,138 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
             {salesCompactMode ? "Vue détaillée" : "Vue compacte"}
           </button>
         </div>
+        </>)}
       </div>
+      {mobile && (() => {
+        // Téléphone (proposition 1b) : un sélecteur Jour / Semaine / Exercice et 3 chiffres, à la place des 10 tuiles.
+        const k = dayWeekKpi?.data || {};
+        const loading = dayWeekKpi.loading;
+        const amt = (v) => (v ? money(toNum(v.amountHt)) : "—");
+        const cmpLabel = weekCmpValue === null || weekCmpValue === undefined ? "N/A" : `${weekCmpValue >= 0 ? "+" : ""}${weekCmpValue.toFixed(1)} %`;
+        const cmpTile = { label: "Comparatif semaine", value: loading ? "--" : cmpLabel, sub: `${weekCmpAmount >= 0 ? "+" : ""}${money(weekCmpAmount)}`, tone: weekCmpValue >= 0 ? T.green : T.red, onClick: () => openPaymentsBreakdown("weekCompare") };
+        // Mois : tous les mois connus, le plus récent en premier ; comparaison au même mois N-1.
+        const frMonth = (ym, opts) => {
+          const [y, m] = String(ym || "").split("-").map(Number);
+          if (!y || !m) return String(ym || "");
+          return new Date(y, m - 1, 1).toLocaleDateString("fr-FR", opts);
+        };
+        const monthOptions = sortedRows.filter(r => /^\d{4}-\d{2}$/.test(String(r.yearMonth || ""))).slice().reverse()
+          .map(r => ({ ...r, month: frMonth(r.yearMonth, { month: "long", year: "numeric" }), monthShort: frMonth(r.yearMonth, { month: "short", year: "2-digit" }) }));
+        const monthRow = monthOptions.find(r => r.yearMonth === mobileMonth) || monthOptions[0] || null;
+        const monthN1 = (() => {
+          const d = monthRow?.monthDate;
+          if (!d) return null;
+          const ym = `${d.getFullYear() - 1}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+          const row = sortedRows.find(x => x.yearMonth === ym);
+          return row ? { ...row, month: frMonth(ym, { month: "long", year: "numeric" }) } : null;
+        })();
+        const monthAmt = toNum(monthRow?.sageAmount || 0);
+        const monthAmtN1 = toNum(monthN1?.sageAmount || 0);
+        const monthDelta = monthAmt - monthAmtN1;
+        const monthDeltaPct = monthAmtN1 > 0 ? (monthDelta / monthAmtN1) * 100 : null;
+        const views = {
+          mois: [
+            { label: `CA Sage · ${monthRow?.month || "--"}`, value: monthRow ? money(monthAmt) : "--", sub: monthRow ? `${fmtUnits(monthRow.sage || 0)} vendues` : "Aucune donnée" },
+            { label: "Même mois N-1", value: monthN1 ? money(monthAmtN1) : "--", sub: monthN1?.month || "Pas de donnée N-1" },
+            { label: "Écart N vs N-1", value: monthDeltaPct === null ? "--" : `${monthDeltaPct >= 0 ? "+" : ""}${monthDeltaPct.toFixed(1)} %`, sub: `${monthDelta >= 0 ? "+" : "-"}${money(Math.abs(monthDelta))}`, tone: monthDelta >= 0 ? T.green : T.red },
+          ],
+          jour: [
+            { label: "Encaissé aujourd'hui", value: dayCashLabel, sub: dayCashDetail, onClick: () => openPaymentsBreakdown("today") },
+            { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
+            cmpTile,
+          ],
+          semaine: [
+            { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
+            { label: "Semaine précédente", value: amt(k.weekPrevious), sub: fmtPaymentCount(k.weekPrevious?.docs), onClick: () => openPaymentsBreakdown("weekPrevious") },
+            cmpTile,
+          ],
+          exercice: [
+            { label: `CA Sage N (${periodShort})`, value: money(totalS), sub: "Toucher pour le détail", onClick: () => openOrdersBreakdown("sage") },
+            { label: "Même période N-1", value: money(totalSageN1), sub: periodShort },
+            { label: "Écart N vs N-1", value: deltaN1Pct === null ? "--" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`, sub: `${deltaN1Amount >= 0 ? "+" : "-"}${money(Math.abs(deltaN1Amount))}`, tone: deltaN1Amount >= 0 ? T.green : T.red },
+          ],
+        };
+        const [main, ...tiles] = views[mobileSummary];
+        const tapStyle = { background: "transparent", border: "none", padding: 0, textAlign: "left", fontFamily: "inherit", color: "inherit", cursor: "pointer", width: "100%" };
+        return (
+          <div style={{ marginBottom: 12, position: "relative" }}>
+            <div role="tablist" style={{ display: "flex", background: "#fff", border: "1px solid #e6e3dd", borderRadius: 12, padding: 3, marginBottom: 10 }}>
+              {[["jour", "Jour"], ["semaine", "Semaine"], ["mois", "Mois"], ["exercice", "Exercice"]].map(([id, label]) => id === "mois" ? (
+                // « Mois » : l'onglet reste « Mois », un appui ouvre la liste des mois juste en dessous.
+                <button key={id} type="button" role="tab" aria-selected={mobileSummary === id} aria-haspopup="listbox" aria-expanded={mobileMonthMenu}
+                  onClick={() => { setMobileSummary("mois"); setMobileMonthMenu(v => !v); }}
+                  style={{ flex: 1, minHeight: 38, borderRadius: 9, border: "none", fontFamily: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 5, background: mobileSummary === id ? "#231f20" : "transparent", color: mobileSummary === id ? "#fff" : "#6b6566" }}>
+                  {label}
+                  <i className="fa-solid fa-chevron-down" aria-hidden="true" style={{ fontSize: 10, transition: "transform .15s ease", transform: mobileMonthMenu ? "rotate(180deg)" : "none" }} />
+                </button>
+              ) : (
+                <button key={id} type="button" role="tab" aria-selected={mobileSummary === id} onClick={() => { setMobileSummary(id); setMobileMonthMenu(false); }}
+                  style={{ flex: 1, minHeight: 38, borderRadius: 9, border: "none", fontFamily: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", background: mobileSummary === id ? "#231f20" : "transparent", color: mobileSummary === id ? "#fff" : "#6b6566" }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {mobileMonthMenu && (
+              <>
+                <div onClick={() => setMobileMonthMenu(false)} style={{ position: "fixed", inset: 0, zIndex: 40, background: "rgba(35,31,32,.18)" }} aria-hidden="true" />
+                <div role="listbox" aria-label="Choisir le mois"
+                  style={{ position: "absolute", left: 0, right: 0, top: 46, zIndex: 41, background: "#fff", border: "1px solid #e6e3dd", borderRadius: 14, boxShadow: "0 14px 32px -12px rgba(35,31,32,.45)", maxHeight: 320, overflowY: "auto", padding: 6 }}>
+                  {monthOptions.map((r, i) => {
+                    const year = r.yearMonth.slice(0, 4);
+                    const newYear = i === 0 || monthOptions[i - 1].yearMonth.slice(0, 4) !== year;
+                    const on = r.yearMonth === monthRow?.yearMonth;
+                    const name = frMonth(r.yearMonth, { month: "long" });
+                    return (
+                      <React.Fragment key={r.yearMonth}>
+                        {newYear && <div style={{ fontSize: 11, fontWeight: 800, color: "#6b6566", letterSpacing: 0.6, padding: "8px 10px 4px" }}>{year}</div>}
+                        <button type="button" role="option" aria-selected={on}
+                          onClick={() => { setMobileMonth(r.yearMonth); setMobileSummary("mois"); setMobileMonthMenu(false); }}
+                          style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 44, padding: "0 10px", border: "none", borderRadius: 10, fontFamily: "inherit", cursor: "pointer", textAlign: "left", background: on ? "#FBBA00" : "transparent", color: "#231f20" }}>
+                          <span style={{ flex: 1, fontSize: 15, fontWeight: on ? 800 : 600, textTransform: "capitalize" }}>{name}</span>
+                          <span style={{ fontSize: 13, fontWeight: 700, color: on ? "#231f20" : "#6b6566" }}>{money(toNum(r.sageAmount || 0))}</span>
+                          {on && <i className="fa-solid fa-check" aria-hidden="true" style={{ fontSize: 12 }} />}
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            <div style={{ background: "#fff", border: "1px solid #e6e3dd", borderRadius: 16, padding: 14 }}>
+              <button type="button" onClick={main.onClick} disabled={!main.onClick} style={tapStyle}>
+                <div style={{ fontSize: 12, color: "#6b6566", fontWeight: 600 }}>{main.label}</div>
+                <div style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.15, color: main.tone || "#231f20" }}>{main.value}</div>
+                <div style={{ fontSize: 12, color: "#6b6566" }}>{main.sub}</div>
+              </button>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8, marginTop: 12 }}>
+                {tiles.map((t) => (
+                  <button key={t.label} type="button" onClick={t.onClick} disabled={!t.onClick} style={{ ...tapStyle, background: "#f6f5f2", borderRadius: 12, padding: "10px 11px", minWidth: 0 }}>
+                    <div style={{ fontSize: 11, color: "#6b6566", fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.label}</div>
+                    <div style={{ fontSize: 17, fontWeight: 800, color: t.tone || "#231f20", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.value}</div>
+                    <div style={{ fontSize: 11, color: "#6b6566", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.sub}</div>
+                  </button>
+                ))}
+              </div>
+              <button type="button" onClick={() => openSalesLiveDashboard()} style={{ marginTop: 10, width: "100%", minHeight: 44, borderRadius: 12, border: "none", background: "#FBBA00", color: "#231f20", fontWeight: 800, fontSize: 14, fontFamily: "inherit", cursor: "pointer" }}>
+                Produits vendus aujourd'hui →
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+      {!mobile && (<>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 12, marginBottom: 16 }}>
         <button
           onClick={() => openPaymentsBreakdown("today")}
-          disabled={dayWeekKpi.loading}
-          style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:dayWeekKpi.loading?"default":"pointer"}}
+          style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:"pointer"}}
           title="Ouvrir le détail par jour"
         >
           <KpiCard
             icon="💳"
             label="Encaissements du jour"
-            value={dayWeekKpi.loading ? "--" : money(toNum(dayWeekKpi?.data?.today?.amountHt || 0))}
+            value={dayCashLabel}
             color={T.green}
-            sub={dayWeekKpi.error ? dayWeekKpi.error : `${fmtPaymentCount(dayWeekKpi?.data?.today?.docs)} · cliquer pour détail`}
+            sub={dayCashDetail}
           />
         </button>
         <button
@@ -19998,9 +20548,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           <KpiCard
             icon="📅"
             label="Semaine en cours"
-            value={dayWeekKpi.loading ? "--" : money(toNum(dayWeekKpi?.data?.weekCurrent?.amountHt || 0))}
+            value={dayWeekKpi.data ? money(toNum(dayWeekKpi.data.weekCurrent?.amountHt)) : "—"}
             color={T.bronze}
-            sub={`${fmtPaymentCount(dayWeekKpi?.data?.weekCurrent?.docs)} · cliquer pour détail`}
+            sub={dayWeekKpi.error || (dayWeekKpi.data ? `${fmtPaymentCount(dayWeekKpi.data.weekCurrent?.docs)} · cliquer pour détail` : "Chargement…")}
           />
         </button>
         <button
@@ -20012,9 +20562,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           <KpiCard
             icon="🗓️"
             label="Semaine précédente"
-            value={dayWeekKpi.loading ? "--" : money(toNum(dayWeekKpi?.data?.weekPrevious?.amountHt || 0))}
+            value={dayWeekKpi.data ? money(toNum(dayWeekKpi.data.weekPrevious?.amountHt)) : "—"}
             color={T.blue}
-            sub={`${fmtPaymentCount(dayWeekKpi?.data?.weekPrevious?.docs)} · cliquer pour détail`}
+            sub={dayWeekKpi.error || (dayWeekKpi.data ? `${fmtPaymentCount(dayWeekKpi.data.weekPrevious?.docs)} · cliquer pour détail` : "Chargement…")}
           />
         </button>
         <button
@@ -20099,13 +20649,29 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           sub={salesSegments.error ? "Segmentation indisponible" : `${Math.round(parseNum(retailTotals.docs))} docs · ${fmtUnits(parseNum(retailTotals.qty))}`}
         />
       </div>
-      <div style={{ marginBottom: 20 }}>
+      </>)}
+      {mobile && (
+        <MobileFold mobile title="B2B · B2C" color="#2699D6"
+          value={salesSegments.loading ? "" : `B2C ${money(parseNum(retailTotals.amountHt))}`}>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr)", gap: 8 }}>
+            <button onClick={() => setSalesSegmentModalOpen(true)} style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:"pointer"}}>
+              <KpiCard icon="B2B" label="CA Pro (AO)" value={salesSegments.loading ? "--" : money(parseNum(proTotals.amountHt))} color={T.orange}
+                sub={salesSegments.error ? salesSegments.error : `${Math.round(parseNum(proTotals.docs))} docs · ${proShareSage.toFixed(1)}% du CA Sage`} />
+            </button>
+            <KpiCard icon="B2C" label="CA Particuliers (Sage)" value={salesSegments.loading ? "--" : money(parseNum(retailTotals.amountHt))} color={T.green}
+              sub={salesSegments.error ? "Segmentation indisponible" : `${Math.round(parseNum(retailTotals.docs))} docs · ${fmtUnits(parseNum(retailTotals.qty))}`} />
+          </div>
+        </MobileFold>
+      )}
+      <MobileFold mobile={mobile} title="Promotions" color="#FBBA00" value={`${(promotions || []).length} promo(s)`}>
+      <div style={{ marginBottom: mobile ? 0 : 20 }}>
         <PromotionPerformanceKpiPanel
           promotions={promotions}
-          mobile={false}
+          mobile={mobile}
           title="Performances des promotions"
         />
       </div>
+      </MobileFold>
       {!salesCompactMode && !!customKpiCards.length && (
         <div style={{marginBottom:20,background:T.panel,border:`1px solid ${T.border}`,borderRadius:14,padding:12}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:10,flexWrap:"wrap"}}>
@@ -20128,9 +20694,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         </div>
       )}
-      <div style={{ background: T.panel, borderRadius: 16, border: `1px solid ${T.border}`, padding: 20 }}>
-        <h3 style={{ fontFamily: "'Montserrat','Open Sans',sans-serif", fontSize: 16, fontWeight: 600, color: T.ivory, margin: "0 0 14px" }}>
-          CA mensuel Sage HT · N vs N-1 (cliquer une barre pour changer la période)
+      <div style={{ background: T.panel, borderRadius: 16, border: `1px solid ${T.border}`, padding: mobile ? 14 : 20, marginTop: mobile ? 10 : 0 }}>
+        <h3 style={{ fontFamily: "'Montserrat','Open Sans',sans-serif", fontSize: mobile ? 14 : 16, fontWeight: 600, color: T.ivory, margin: "0 0 14px" }}>
+          {mobile ? "CA mensuel · N vs N-1 (touchez un mois)" : "CA mensuel Sage HT · N vs N-1 (cliquer une barre pour changer la période)"}
         </h3>
         <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:8}}>
           <div style={{display:"flex",alignItems:"center",gap:6}}>
@@ -20142,7 +20708,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
             <span style={{fontSize:10,color:T.ivoryMuted}}>N-1</span>
           </div>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "96px 1fr", gap: 10, alignItems: "start" }}>
+        <div style={{ display: "grid", gridTemplateColumns: mobile ? "52px minmax(0,1fr)" : "96px 1fr", gap: mobile ? 4 : 10, alignItems: "start" }}>
           <div style={{ position: "relative", height: caChartInnerHeight + caChartLabelBand, flexShrink: 0 }}>
             <div style={{ position: "absolute", top: -2, left: 0, fontSize: 9, color: T.ivoryMuted, letterSpacing: 0.8, textTransform: "uppercase" }}>
               Echelle
@@ -20200,11 +20766,15 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         </div>
       </div>
-      {!salesCompactMode && (
-      <div style={{ background: T.panel, borderRadius: 16, border: `1px solid ${T.border}`, padding: 20, marginTop: 14 }}>
+      {(mobile || !salesCompactMode) && (
+      <MobileFold mobile={mobile} title="N vs N-1 par mois" color="#00A8BE"
+        value={deltaN1Pct === null ? "" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`}>
+      <div style={{ background: T.panel, borderRadius: 16, border: mobile ? "none" : `1px solid ${T.border}`, padding: mobile ? 8 : 20, marginTop: mobile ? 0 : 14 }}>
+        {!mobile && (
         <h3 style={{ fontFamily: "'Montserrat','Open Sans',sans-serif", fontSize: 16, fontWeight: 600, color: T.ivory, margin: "0 0 12px" }}>
           Detail mensuel HT (CA + volume)
         </h3>
+        )}
         <div style={{ maxHeight: 240, overflow: "auto", border: `1px solid ${T.border}`, borderRadius: 10 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
             <thead>
@@ -20235,13 +20805,17 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </table>
         </div>
       </div>
+      </MobileFold>
       )}
-      {!salesCompactMode && (
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginTop:14}}>
-        <div style={{ background: T.panel, borderRadius: 16, border: `1px solid ${T.border}`, padding: 20 }}>
+      {(mobile || !salesCompactMode) && (
+      <div style={mobile ? {} : {display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginTop:14}}>
+        <MobileFold mobile={mobile} title="Top ventes (12 mois)" color="#6859A3" value={topSales[0] ? `${fmtUnits(topSales[0].sales || 0)}` : ""}>
+        <div style={{ background: T.panel, borderRadius: 16, border: mobile ? "none" : `1px solid ${T.border}`, padding: mobile ? 8 : 20 }}>
+          {!mobile && (
           <h3 style={{ fontFamily: "'Montserrat','Open Sans',sans-serif", fontSize: 16, fontWeight: 600, color: T.ivory, margin: "0 0 12px" }}>
             Top ventes (12 mois)
           </h3>
+          )}
           <div style={{maxHeight:260,overflow:"auto",border:`1px solid ${T.border}`,borderRadius:10}}>
             <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
               <thead>
@@ -20262,10 +20836,14 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
             </table>
           </div>
         </div>
-        <div style={{ background: T.panel, borderRadius: 16, border: `1px solid ${T.border}`, padding: 20 }}>
+        </MobileFold>
+        <MobileFold mobile={mobile} title="Stock dormant à relancer" color="#E30613" value={`${dormant.length} articles`}>
+        <div style={{ background: T.panel, borderRadius: 16, border: mobile ? "none" : `1px solid ${T.border}`, padding: mobile ? 8 : 20 }}>
+          {!mobile && (
           <h3 style={{ fontFamily: "'Montserrat','Open Sans',sans-serif", fontSize: 16, fontWeight: 600, color: T.ivory, margin: "0 0 12px" }}>
             Stock dormant a relancer
           </h3>
+          )}
           <div style={{maxHeight:260,overflow:"auto",border:`1px solid ${T.border}`,borderRadius:10}}>
             <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
               <thead>
@@ -20287,6 +20865,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
             </table>
           </div>
         </div>
+        </MobileFold>
       </div>
       )}
     </div>
@@ -37859,8 +38438,8 @@ function AssistantModule({
           const rows = activePromos.map(p => [
             mojibakeFix(p?.intitule || `Promo #${p?.id}`),
             `${toNum(p?.remise || 0)}%`,
-            fmtDate(p?.dateDebut),
-            fmtDate(p?.dateFin),
+            formatPromoDate(p?.dateDebut),
+            formatPromoDate(p?.dateFin),
             fmtN(p?.articles || 0),
           ]);
           return {
@@ -38373,9 +38952,14 @@ function WebLoginGate({
   onUsername = () => {},
   onPassword = () => {},
   onSubmit = () => {},
+  onPasskey = null,
 }) {
   const [showPassword, setShowPassword] = useState(false);
   const [progress, setProgress] = useState(0);
+  // Connexion par empreinte / visage : appareil équipé ; « host » = adresse compatible (nom de domaine).
+  // Le serveur propose les clés sans identifiant : le bouton s'affiche dès que l'adresse et le
+  // navigateur le permettent, même si l'empreinte n'a pas encore été activée sur cet appareil.
+  const passkey = useMemo(() => ({ supported: !!onPasskey && passkeySupported(), host: passkeyHostOk(), enrolled: enrolledUser() }), [onPasskey]);
   const loadingPhase = bootLoading ? "boot" : (loading ? "auth" : "idle");
   const busy = loadingPhase !== "idle";
 
@@ -38404,145 +38988,156 @@ function WebLoginGate({
     onSubmit();
   }, [onSubmit]);
 
+  const canSubmit = !busy && !!String(username || "").trim() && !!String(password || "");
+  const statusText = bootLoading ? "Chargement de l'interface…" : loading ? "Ouverture de votre session…" : "";
+  const isElectronShell = typeof navigator !== "undefined" && /Electron/i.test(navigator.userAgent || "");
+
   return (
-    <div style={{minHeight:"100vh",position:"relative",overflow:"hidden",background:"radial-gradient(circle at top left, rgba(104,89,163,.24) 0%, transparent 24%), radial-gradient(circle at 88% 82%, rgba(0,168,190,.18) 0%, transparent 22%), linear-gradient(135deg, #231F20 0%, #181516 52%, #0f0d0e 100%)"}}>
+    <div className="hi-login" style={{minHeight:"100vh",background:"#f1efea",color:HOUSE.black,fontFamily:"Jost,'Futura PT',system-ui,sans-serif"}}>
       <style>{`
-        @keyframes hiLoginFloat {
-          0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
-          50% { transform: translate3d(0, -18px, 0) scale(1.03); }
-        }
-        @keyframes hiLoginGridPulse {
-          0%, 100% { opacity: .28; }
-          50% { opacity: .5; }
-        }
-        @keyframes hiLoginCardIn {
-          from { opacity: 0; transform: translateY(28px) scale(.98); }
-          to { opacity: 1; transform: translateY(0) scale(1); }
-        }
-        @keyframes hiLoginGlow {
-          0%, 100% { box-shadow: 0 0 0 rgba(59,130,246,0); }
-          50% { box-shadow: 0 0 28px rgba(59,130,246,.22); }
-        }
-        @keyframes hiLoginShimmer {
-          from { transform: translateX(-100%); }
-          to { transform: translateX(220%); }
-        }
-        @media (max-width: 640px) {
-          .hi-login-form-wrap { padding: 16px !important; }
-          .hi-login-form { border-radius: 24px !important; padding: 22px 16px !important; }
+        .hi-login *{box-sizing:border-box}
+        .hi-login-grid{min-height:100vh;display:grid;grid-template-columns:minmax(320px,44%) 1fr}
+        .hi-login-side{background:${HOUSE.black};color:#fff;padding:44px clamp(28px,4vw,56px);display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}
+        .hi-login-side::after{content:"";position:absolute;right:-120px;bottom:-120px;width:360px;height:360px;border-radius:50%;background:radial-gradient(circle,rgba(251,186,0,.20),transparent 68%)}
+        .hi-login-side h1{font-family:Arvo,'Lubalin Graph',Georgia,serif;font-size:clamp(34px,4vw,52px);line-height:1.04;margin:0 0 14px;letter-spacing:-.5px}
+        .hi-login-side h1 em{font-style:normal;color:${HOUSE.yellow}}
+        .hi-login-side p{margin:0;max-width:380px;font-size:15px;line-height:1.6;color:rgba(255,255,255,.72)}
+        .hi-login-main{display:flex;align-items:center;justify-content:center;padding:40px clamp(16px,4vw,48px)}
+        .hi-login-card{width:min(100%,430px);animation:hiLoginIn .5s ease both}
+        .hi-login-eyebrow{font-size:11px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#77706a}
+        .hi-login-card h2{font-family:Arvo,'Lubalin Graph',Georgia,serif;font-size:34px;line-height:1.05;margin:8px 0 6px}
+        .hi-login-lead{font-size:14px;color:#5f5852;line-height:1.55;margin:0 0 22px}
+        .hi-login-pk{width:100%;height:58px;border-radius:18px;border:none;background:${HOUSE.black};color:#fff;font:700 15px Jost,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;gap:12px;cursor:pointer;transition:transform .12s ease,box-shadow .2s}
+        .hi-login-pk:hover{box-shadow:0 14px 28px -14px rgba(35,31,32,.6)}
+        .hi-login-pk:active{transform:scale(.985)}
+        .hi-login-pk i{font-size:22px;color:${HOUSE.yellow}}
+        .hi-login-hint{font-size:12.5px;color:#77706a;line-height:1.5;margin:10px 2px 0;text-align:center}
+        .hi-login-or{display:flex;align-items:center;gap:12px;margin:22px 0 18px;font-size:12px;color:#8a837c;font-weight:600}
+        .hi-login-or::before,.hi-login-or::after{content:"";flex:1;height:1px;background:#ddd7cd}
+        .hi-login-field{display:block;margin-bottom:14px}
+        .hi-login-field span{display:block;font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#5f5852;margin-bottom:7px}
+        .hi-login-box{display:flex;align-items:center;height:56px;padding:0 6px 0 16px;border-radius:16px;border:1.5px solid #e2ddd4;background:#fff;transition:border-color .15s,box-shadow .15s}
+        .hi-login-box:focus-within{border-color:${HOUSE.black};box-shadow:0 0 0 4px rgba(251,186,0,.35)}
+        .hi-login-box input{flex:1;min-width:0;border:none;outline:none;background:transparent;font:500 16px Jost,system-ui,sans-serif;color:${HOUSE.black};height:100%}
+        .hi-login-box i{color:#9a928a;width:22px;margin-right:8px;text-align:center}
+        .hi-login-eye{border:none;background:transparent;width:44px;height:44px;border-radius:12px;color:#77706a;cursor:pointer;font-size:16px}
+        .hi-login-eye:hover{background:#f4f1ec}
+        .hi-login-submit{width:100%;height:58px;margin-top:6px;border-radius:18px;border:none;background:${HOUSE.yellow};color:${HOUSE.black};font:800 15px Jost,system-ui,sans-serif;letter-spacing:.04em;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;transition:filter .15s,transform .12s}
+        .hi-login-submit:hover:not(:disabled){filter:brightness(.96)}
+        .hi-login-submit:active:not(:disabled){transform:scale(.985)}
+        .hi-login-submit:disabled{background:#ece6d9;color:#a39b90;cursor:default}
+        .hi-login-err{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:#fdecea;border:1px solid #f5c2bd;color:#b42318;font-size:13.5px;font-weight:600;margin-bottom:16px}
+        .hi-login-status{margin-top:16px}
+        .hi-login-status div:first-child{display:flex;justify-content:space-between;font-size:12.5px;font-weight:600;color:#5f5852;margin-bottom:8px}
+        .hi-login-bar{height:6px;border-radius:999px;background:#e5dfd5;overflow:hidden}
+        .hi-login-bar b{display:block;height:100%;border-radius:999px;background:${HOUSE.yellow};transition:width .2s ease}
+        .hi-login-note{margin-top:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#8a837c}
+        .hi-login-link{display:block;margin-top:12px;padding:12px 14px;border-radius:14px;border:1px dashed #cfc8bc;color:#5f5852;font-size:13px;text-decoration:none;line-height:1.45}
+        .hi-login-link b{color:${HOUSE.black}}
+        @keyframes hiLoginIn{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+        @media (max-width:860px){
+          .hi-login-grid{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+          .hi-login-side{padding:calc(22px + env(safe-area-inset-top)) 20px 22px;flex-direction:row;align-items:center}
+          .hi-login-side .hi-login-pitch{display:none}
+          .hi-login-main{align-items:flex-start;padding:26px 18px calc(28px + env(safe-area-inset-bottom))}
+          .hi-login-card h2{font-size:30px}
         }
       `}</style>
 
-      <div style={{position:"absolute",inset:0,backgroundImage:"linear-gradient(rgba(255,255,255,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.04) 1px, transparent 1px)",backgroundSize:"34px 34px",maskImage:"linear-gradient(180deg, rgba(0,0,0,.88), transparent)",animation:"hiLoginGridPulse 5.2s ease-in-out infinite"}} />
-      <div style={{position:"absolute",top:"8%",left:"7%",width:340,height:340,borderRadius:"50%",background:"radial-gradient(circle, rgba(104,89,163,.34) 0%, rgba(104,89,163,.08) 48%, transparent 72%)",filter:"blur(10px)",animation:"hiLoginFloat 8s ease-in-out infinite"}} />
-      <div style={{position:"absolute",right:"12%",bottom:"10%",width:300,height:300,borderRadius:"50%",background:"radial-gradient(circle, rgba(0,168,190,.18) 0%, rgba(0,168,190,.06) 48%, transparent 72%)",filter:"blur(12px)",animation:"hiLoginFloat 9.4s ease-in-out infinite reverse"}} />
+      <div className="hi-login-grid">
+        <aside className="hi-login-side">
+          <HouseWordmark light size={30} />
+          <div className="hi-login-pitch" style={{position:"relative",zIndex:1}}>
+            <h1>House <em>Insight</em></h1>
+            <p>Ventes, stock, catalogue et campagnes de House Store, au même endroit.</p>
+          </div>
+          <HouseIconBar size={10} />
+        </aside>
 
-      <div className="hi-login-layout" style={{position:"relative",zIndex:1,minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center"}}>
-        <div className="hi-login-form-wrap" style={{display:"flex",alignItems:"center",justifyContent:"center",padding:"28px clamp(16px, 4vw, 32px)"}}>
-          <form
-            className="hi-login-form"
-            onSubmit={submitFromForm}
-            style={{width:"min(100%, 460px)",padding:"28px clamp(18px, 3vw, 30px)",borderRadius:30,border:"1px solid rgba(255,255,255,.12)",background:"linear-gradient(180deg, rgba(255,255,255,.98), rgba(249,249,249,.95))",backdropFilter:"blur(18px)",boxShadow:"0 28px 70px rgba(2,6,23,.34)",animation:"hiLoginCardIn .72s ease both"}}
-          >
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:14}}>
-              <div>
-                <div style={{fontSize:11,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.16em",fontWeight:700}}>Portail d'acces</div>
-                <div style={{fontSize:34,fontWeight:900,color:HOUSE.black,fontFamily:"'Roboto Slab', Georgia, serif",lineHeight:1.02,marginTop:8}}>Se connecter</div>
-              </div>
-              <div style={{display:"grid",justifyItems:"end",gap:8}}>
-                <HouseWordmark size={24} />
-                <HouseIconBar size={9} colors={[HOUSE.red, HOUSE.blue, HOUSE.green]} />
-              </div>
-            </div>
-
-            <div style={{marginTop:10,fontSize:13,color:"#52606d",lineHeight:1.6}}>
-              Saisissez l'identifiant et le mot de passe de votre compte House Insight. Pas de compte ? Demandez-le à l'administrateur.
-            </div>
+        <main className="hi-login-main">
+          <form className="hi-login-card" onSubmit={submitFromForm}>
+            <div className="hi-login-eyebrow">Portail d'accès</div>
+            <h2>Bonjour.</h2>
+            <p className="hi-login-lead">Connectez-vous à votre compte House Insight.</p>
 
             {!!error && (
-              <div style={{marginTop:16,padding:"11px 12px",borderRadius:14,border:`1px solid ${HOUSE.red}44`,background:`${HOUSE.red}10`,fontSize:12,color:HOUSE.red,fontWeight:700}}>
-                {error}
+              <div className="hi-login-err" role="alert">
+                <i className="fa-solid fa-circle-exclamation" aria-hidden="true" style={{marginTop:2}} />
+                <span>{error}</span>
               </div>
             )}
 
-            <div style={{marginTop:18,display:"grid",gap:14}}>
-              <label style={{display:"grid",gap:7}}>
-                <span style={{fontSize:12,fontWeight:700,color:HOUSE.black,textTransform:"uppercase",letterSpacing:"0.14em"}}>Login</span>
-                <div style={{display:"flex",alignItems:"center",height:54,padding:"0 14px",borderRadius:16,border:"1px solid rgba(35,31,32,.12)",background:"#fff",boxShadow:"inset 0 1px 0 rgba(255,255,255,.7)"}}>
-                  <span style={{fontSize:16,color:"#7b8794",marginRight:10}}>@</span>
-                  <input
-                    value={username}
-                    onChange={(e)=>onUsername(e.target.value)}
-                    placeholder="Identifiant (ex. prenom.nom)"
-                    autoComplete="username"
-                    disabled={busy}
-                    style={{flex:1,border:"none",outline:"none",fontSize:15,color:HOUSE.black,background:"transparent"}}
-                  />
-                </div>
-              </label>
+            {passkey.supported && passkey.host && (
+              <>
+                <button type="button" className="hi-login-pk" onClick={() => onPasskey?.()} disabled={busy}>
+                  <i className="fa-solid fa-fingerprint" aria-hidden="true" />
+                  Empreinte ou visage
+                </button>
+                {!passkey.enrolled && (
+                  <p className="hi-login-hint">Première fois sur cet appareil ? Connectez-vous avec votre mot de passe, puis activez l'empreinte dans <b>Mon profil</b>.</p>
+                )}
+                <div className="hi-login-or">ou avec votre mot de passe</div>
+              </>
+            )}
 
-              <label style={{display:"grid",gap:7}}>
-                <span style={{fontSize:12,fontWeight:700,color:HOUSE.black,textTransform:"uppercase",letterSpacing:"0.14em"}}>Mot de passe</span>
-                <div style={{display:"flex",alignItems:"center",height:54,padding:"0 14px",borderRadius:16,border:"1px solid rgba(35,31,32,.12)",background:"#fff",boxShadow:"inset 0 1px 0 rgba(255,255,255,.7)"}}>
-                  <span style={{fontSize:15,color:"#7b8794",marginRight:10}}>•</span>
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(e)=>onPassword(e.target.value)}
-                    placeholder="Mot de passe"
-                    autoComplete="current-password"
-                    disabled={busy}
-                    style={{flex:1,border:"none",outline:"none",fontSize:15,color:HOUSE.black,background:"transparent"}}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(v => !v)}
-                    disabled={busy}
-                    style={{marginLeft:10,border:"none",background:"transparent",color:HOUSE.red,fontSize:12,fontWeight:700,cursor:busy ? "default" : "pointer"}}
-                  >
-                    {showPassword ? "Masquer" : "Afficher"}
-                  </button>
-                </div>
-              </label>
-            </div>
+            <label className="hi-login-field">
+              <span>Identifiant</span>
+              <div className="hi-login-box">
+                <i className="fa-solid fa-user" aria-hidden="true" />
+                <input
+                  value={username}
+                  onChange={(e) => onUsername(e.target.value)}
+                  placeholder="prenom.nom"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  disabled={busy}
+                />
+              </div>
+            </label>
 
-            <button
-              type="submit"
-              disabled={busy || !String(username || "").trim() || !String(password || "")}
-              style={{marginTop:18,width:"100%",height:56,borderRadius:18,border:`1px solid ${HOUSE.red}`,background:busy ? "linear-gradient(135deg, #8f1420, #c61d2d)" : `linear-gradient(135deg, ${HOUSE.red}, #c40316)`,color:"#fff",fontSize:15,fontWeight:800,letterSpacing:"0.06em",textTransform:"uppercase",cursor:busy ? "wait" : "pointer",boxShadow:`0 18px 34px ${HOUSE.red}33`,transition:"transform .18s ease, box-shadow .18s ease"}}
-            >
-              {bootLoading ? "Chargement de l'interface..." : loading ? "Validation en cours..." : "Entrer dans l'interface"}
+            <label className="hi-login-field">
+              <span>Mot de passe</span>
+              <div className="hi-login-box">
+                <i className="fa-solid fa-lock" aria-hidden="true" />
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => onPassword(e.target.value)}
+                  placeholder="Votre mot de passe"
+                  autoComplete="current-password"
+                  disabled={busy}
+                />
+                <button type="button" className="hi-login-eye" onClick={() => setShowPassword((v) => !v)} disabled={busy} aria-label={showPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}>
+                  <i className={`fa-solid ${showPassword ? "fa-eye-slash" : "fa-eye"}`} aria-hidden="true" style={{margin:0,color:"inherit"}} />
+                </button>
+              </div>
+            </label>
+
+            <button type="submit" className="hi-login-submit" disabled={!canSubmit}>
+              {busy ? <i className="fa-solid fa-circle-notch fa-spin" aria-hidden="true" /> : null}
+              {busy ? statusText : "Se connecter"}
             </button>
 
-            <div style={{marginTop:16,padding:"14px 14px 12px",borderRadius:18,border:"1px solid rgba(35,31,32,.10)",background:"rgba(249,249,249,.94)"}}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
-                <div style={{fontSize:12,fontWeight:800,color:HOUSE.black}}>
-                  {bootLoading ? "Connexion a l'API en cours" : loading ? "Ouverture de la session securisee" : "Pret pour la connexion"}
-                </div>
-                <div style={{fontSize:11,color:"#6b7280",fontWeight:700}}>
-                  {busy ? `${Math.round(progress)}%` : "0%"}
-                </div>
+            {busy && (
+              <div className="hi-login-status" aria-live="polite">
+                <div><span>{statusText}</span><span>{Math.round(progress)} %</span></div>
+                <div className="hi-login-bar"><b style={{width:`${progress}%`}} /></div>
               </div>
-              <div style={{marginTop:10,height:10,borderRadius:999,background:"rgba(35,31,32,.08)",overflow:"hidden",position:"relative"}}>
-                <div style={{width:`${busy ? progress : 0}%`,height:"100%",borderRadius:999,background:`linear-gradient(90deg, ${HOUSE.red} 0%, ${HOUSE.blue} 52%, ${HOUSE.green} 100%)`,transition:"width .18s ease",position:"relative",overflow:"hidden"}}>
-                  {busy && (
-                    <div style={{position:"absolute",inset:0,background:"linear-gradient(100deg, transparent 0%, rgba(255,255,255,.18) 35%, rgba(255,255,255,.82) 50%, rgba(255,255,255,.18) 65%, transparent 100%)",animation:"hiLoginShimmer 1.15s linear infinite"}} />
-                  )}
-                </div>
-              </div>
-              <div style={{marginTop:10,display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-                <div style={{fontSize:11,color:"#6b7280",lineHeight:1.5,flex:"1 1 220px"}}>
-                {bootLoading
-                  ? "Connexion a l'API en cours. L'interface se charge automatiquement des que la reponse est disponible."
-                  : loading
-                  ? "Authentification, ouverture de session et preparation de l'interface."
-                  : "Le chargement s'affichera ici des que la connexion est validee."}
-                </div>
-                <HouseIconBar size={10} />
-              </div>
+            )}
+
+            {passkey.supported && !passkey.host && !isElectronShell && (
+              <a className="hi-login-link" href={PASSKEY_URL}>
+                <i className="fa-solid fa-fingerprint" aria-hidden="true" style={{marginRight:8,color:HOUSE.black}} />
+                Pour vous connecter par <b>empreinte ou visage</b>, ouvrez House Insight à l'adresse <b>outils.house-store.com</b>.
+              </a>
+            )}
+
+            <div className="hi-login-note">
+              <span>Pas de compte ? Demandez-le à l'administrateur.</span>
             </div>
           </form>
-        </div>
+        </main>
       </div>
     </div>
   );
@@ -40403,6 +40998,7 @@ function ProfilesModule({
         )}
 
         {showAccountPanel && hasAccountSession && <MyAccountPanel profile={currentProfile} />}
+        {showAccountPanel && hasAccountSession && <PasskeyPanel username={currentProfile?.id || ""} />}
         {showAccountPanel && isAdmin && (
           <AccountsAdminPanel
             menuAccessOptions={menuAccessOptions}
@@ -42146,7 +42742,7 @@ const CORE_MODULES = [
   {id:"home",      icon:"home",    label:"Accueil",            color:T.blue},
   {id:"services",  icon:"tools",   label:"Services API",       color:T.ivoryDim},
   {id:"products",  icon:"catalog", label:"Catalogue",          color:T.bronze},
-  {id:"inventory", icon:"inventory", label:"Inventaire",       color:T.blue},
+  {id:"inventory", icon:"inventory", label:"Inventaire mobile",       color:T.blue},
   {id:"purchases", icon:"purchase",label:"Achats",             color:T.orange},
   {id:"sales",     icon:"sales",   label:"Ventes",             color:T.green},
   {id:"images",    icon:"images",  label:"Images",             color:T.blue},
@@ -42496,7 +43092,6 @@ export default function App() {
   const headerSearchInputRef = useRef(null);
   const headerSearchBoxRef = useRef(null);
   const [sidebarScannerOpen, setSidebarScannerOpen] = useState(false);
-  const [navExpanded, setNavExpanded] = useState(true);
   const [webDesktopSidebarCollapsed, setWebDesktopSidebarCollapsed] = useState(() => {
     try {
       return String(localStorage.getItem(WEB_DESKTOP_SIDEBAR_COLLAPSED_KEY) || "0") === "1";
@@ -42529,6 +43124,32 @@ export default function App() {
   const authGateActive = isWebMode || isRemoteServed;
   const isWebMobile = isWebMode && viewportWidth <= 860;
   const desktopModalPanelMode = !isWebMobile;
+  // Téléphone : les tableaux des fenêtres (pop-ups) passent en cartes. On recopie le titre de chaque
+  // colonne (thead) dans data-label des cellules ; le CSS .hi-stack l'affiche à gauche de la valeur.
+  useEffect(() => {
+    if (!isWebMobile || typeof MutationObserver === "undefined") return undefined;
+    let frame = 0;
+    const stackModalTables = () => {
+      frame = 0;
+      document.querySelectorAll('.hi-app-shell--web-mobile [style*="position: fixed"] table').forEach((table) => {
+        const heads = [...(table.tHead?.rows?.[0]?.cells || [])].map((th) => (th.textContent || "").trim());
+        if (!heads.length) return;
+        if (!table.classList.contains("hi-stack")) table.classList.add("hi-stack");
+        [...table.tBodies].forEach((body) => [...body.rows].forEach((tr) => {
+          let col = 0;
+          [...tr.cells].forEach((td) => {
+            const label = td.colSpan > 1 ? "" : (heads[col] || "");
+            if (td.getAttribute("data-label") !== label) td.setAttribute("data-label", label);
+            col += td.colSpan || 1;
+          });
+        }));
+      });
+    };
+    const observer = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(stackModalTables); });
+    observer.observe(document.body, { childList: true, subtree: true });
+    stackModalTables();
+    return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
+  }, [isWebMobile]);
   const isTouchLikeClient = useMemo(() => {
     if (typeof window === "undefined") return false;
     try {
@@ -42538,6 +43159,27 @@ export default function App() {
     return typeof window.ontouchstart !== "undefined";
   }, []);
   const showScanShortcut = isWebMode && (isWebMobile || isTouchLikeClient || viewportWidth <= 1100);
+  // Téléphone : la messagerie (/chat/widget.js) n'affiche plus sa bulle flottante, son bouton passe
+  // dans la barre du haut (proposition D « zéro bouton flottant »).
+  const [chatUnread, setChatUnread] = useState({ unread: 0, mentions: false });
+  const [chatVisible, setChatVisible] = useState(false);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("hi-chat-docked", isWebMobile);
+    const onUnread = (e) => setChatUnread(e.detail || { unread: 0, mentions: false });
+    const onReady = () => { if (window.HouseChat?.unread) setChatUnread(window.HouseChat.unread); };
+    const onVisibility = () => setChatVisible(!!window.HouseChat?.visible);
+    onReady();
+    onVisibility();
+    window.addEventListener("hi-chat-visibility", onVisibility);
+    window.addEventListener("hi-chat-unread", onUnread);
+    window.addEventListener("hi-chat-ready", onReady);
+    return () => {
+      window.removeEventListener("hi-chat-visibility", onVisibility);
+      window.removeEventListener("hi-chat-unread", onUnread);
+      window.removeEventListener("hi-chat-ready", onReady);
+    };
+  }, [isWebMobile]);
   const [accessControlState, setAccessControlState] = useState({
     loading: true,
     saving: false,
@@ -43343,6 +43985,23 @@ export default function App() {
       setLoginState({ loading: false, error: aborted ? "Délai dépassé: aucune réponse de l'API login (20s)." : (e?.message || "Connexion impossible.") });
     }
   }, [loginForm.username, loginForm.password, refreshAccessControl, refreshAuthSession]);
+  // Connexion par empreinte / visage : même suite qu'une connexion par mot de passe.
+  const submitPasskeyLogin = useCallback(async () => {
+    setLoginState({ loading: true, error: "" });
+    try {
+      const j = await loginWithPasskey();
+      if (!j) { setLoginState({ loading: false, error: "" }); return; } // fenêtre d'empreinte fermée
+      const username = String(j?.session?.username || "");
+      try { if (username) localStorage.setItem(WEB_LOGIN_USERNAME_KEY, username); } catch {}
+      try { sessionStorage.setItem(WEB_LOGIN_SESSION_KEY, "1"); } catch {}
+      setLoginValidatedForTab(true);
+      setLoginForm(prev => ({ ...prev, username: username || prev.username, password: "" }));
+      setLoginState({ loading: false, error: "" });
+      await Promise.allSettled([refreshAccessControl(), refreshAuthSession()]);
+    } catch (e) {
+      setLoginState({ loading: false, error: e?.message || "Connexion par empreinte impossible." });
+    }
+  }, [refreshAccessControl, refreshAuthSession]);
   const logoutWebSession = useCallback(async () => {
     try {
       await fetch(`${API_BASE}/system/auth/logout`, { method: "POST", credentials: "include" });
@@ -44711,7 +45370,7 @@ export default function App() {
       if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
       setTopbarDayCash({
         loading: false,
-        amount: Math.max(0, toNum(j?.totalAmount || 0)),
+        amount: toNum(j?.totalAmount || 0),
         regs: Math.max(0, toNum(j?.totalRegs || 0)),
         from: String(j?.from || iso),
         to: String(j?.to || iso),
@@ -44807,6 +45466,8 @@ export default function App() {
   const [houseTools, setHouseTools] = useState(HOUSE_TOOL_FALLBACK);
   const [activeHouseToolId, setActiveHouseToolId] = useState("");
   const [openedHouseToolIds, setOpenedHouseToolIds] = useState([]);
+  // Outils dont la page a fini son premier chargement (sinon : écran de chargement par-dessus).
+  const [loadedHouseToolIds, setLoadedHouseToolIds] = useState([]);
   // Barre des outils repliée sur l'outil affiché : elle se déplie au survol (ou au clavier)
   // et se replie dès qu'un outil est choisi, même si la souris est encore dessus.
   const [houseToolsMenuOpen, setHouseToolsMenuOpen] = useState(false);
@@ -44829,7 +45490,7 @@ export default function App() {
     return () => { cancelled = true; };
   }, [appAccessGranted]);
   const houseToolTabs = useMemo(
-    () => [...houseTools, ...HOUSE_TOOL_EXTRAS.filter((extra) => !houseTools.some((tool) => tool.id === extra.id))],
+    () => [...houseTools.filter((tool) => tool.id !== "hflow").map((tool) => (tool.id === "hsocial" ? HSOCIAL_TAB : tool)), ...HOUSE_TOOL_EXTRAS.filter((extra) => !houseTools.some((tool) => tool.id === extra.id))],
     [houseTools]
   );
   const activeHouseTool = houseToolTabs.find((tool) => tool.id === activeHouseToolId) || null;
@@ -44914,7 +45575,7 @@ export default function App() {
       modalDesktopMode={desktopModalPanelMode}
       onOpenProductByRef={openCatalogFromSidebarCode}
     />,
-    sales:<SalesModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} webDesktopMode={isWebMode && !isWebMobile} openDayCashSignal={salesDayCashModalSignal} />,
+    sales:<SalesModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} webDesktopMode={isWebMode && !isWebMobile} openDayCashSignal={salesDayCashModalSignal} dayCash={topbarDayCash} mobile={isWebMobile} />,
     images:<ImagesModule activePromoByRef={activePromoByRef} />,
     arrivals:<ArrivalsSelectionModule apiBase={API_BASE} />,
     reporting:<ReportingModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} onProductContextMenu={openProductContextMenu} onRefreshData={() => syncLiveData(true)} />,
@@ -44947,10 +45608,9 @@ export default function App() {
     profiles:(<ProfilesModule {...profilesModuleProps} onOpenServicesCenter={()=>setActive("services")} />),
   };
   const appFmtInt = useCallback((value) => Math.round(toNum(value || 0)).toLocaleString("fr-FR"), []);
-  const topbarDayCashAmountLabel = useMemo(
-    () => `${appFmtInt(topbarDayCash.amount || 0)} ${CURRENCY}`,
-    [appFmtInt, topbarDayCash.amount]
-  );
+  const topbarDayCashAmountLabel = topbarDayCash.to === localDateYmd() && topbarDayCash.generatedAt
+    ? money(topbarDayCash.amount)
+    : "—";
   const topbarDayCashRegsLabel = useMemo(
     () => `${appFmtInt(topbarDayCash.regs || 0)} règl.`,
     [appFmtInt, topbarDayCash.regs]
@@ -44966,7 +45626,9 @@ export default function App() {
       .filter(id => id === "profiles" || allowedMenuIds.has(id))
       .map((id) => (
         <div key={id} style={{ display: active === id ? "block" : "none", height: "100%" }}>
-          {CONTENT[id]}
+          <MobileFilterScope visible={active === id && !activeHouseToolId}>
+            {CONTENT[id]}
+          </MobileFilterScope>
         </div>
       ))
   ) : (
@@ -45055,9 +45717,6 @@ export default function App() {
   useEffect(() => {
     try { localStorage.removeItem(PROFILE_STORAGE_KEY); } catch {}
   }, []);
-  useEffect(() => {
-    if (active === "studio") setNavExpanded(false);
-  }, [active]);
   useEffect(() => {
     try {
       localStorage.setItem(WEB_DESKTOP_SIDEBAR_COLLAPSED_KEY, webDesktopSidebarCollapsed ? "1" : "0");
@@ -45261,12 +45920,13 @@ export default function App() {
         onUsername={(v)=>setLoginForm(prev => ({ ...prev, username: v }))}
         onPassword={(v)=>setLoginForm(prev => ({ ...prev, password: v }))}
         onSubmit={submitWebLogin}
+        onPasskey={submitPasskeyLogin}
       />
     );
   }
   if (standaloneModule && STANDALONE_MODULE_IDS.has(standaloneModule) && CONTENT[standaloneModule]) {
     return (
-      <div style={{ width: "100vw", minHeight: "100vh", background: standaloneModule === "inventory" ? "#dfe8f1" : "#f5f7fb", padding: standaloneModule === "inventory" ? 0 : 12, overflow: "auto" }}>
+      <div style={{ width: "100%", boxSizing: "border-box", minHeight: "100vh", background: standaloneModule === "inventory" ? "#dfe8f1" : "#f5f7fb", padding: standaloneModule === "inventory" ? 0 : 12, overflow: "auto" }}>
         {CONTENT[standaloneModule]}
       </div>
     );
@@ -45313,12 +45973,26 @@ export default function App() {
         .hi-gt-modules.is-open .hi-gt-module{max-width:220px;opacity:1}
         .hi-gt-modules:not(.is-open) .hi-gt-module.is-active::after{content:"▾";margin-left:2px;font-size:10px;opacity:.55}
         .hi-gt-modules:not(.is-open){gap:0}
-        .hi-tool-frames{flex:1;min-height:0;height:100%;display:flex;flex-direction:column;background:#fff}
+        .hi-tool-frames{flex:1;min-height:0;height:100%;display:flex;flex-direction:column;background:#fff;position:relative}
         .hi-tool-bar{flex-shrink:0;display:flex;align-items:center;gap:10px;padding:6px 12px;border-bottom:1px solid #e5e7eb;background:#f8fafc;font-size:12px;color:#475569}
         .hi-tool-bar strong{color:#0f172a}
         .hi-tool-bar button,.hi-tool-bar a{margin-left:auto;font:inherit;font-weight:700;color:#2563eb;background:none;border:0;cursor:pointer;text-decoration:none}
         .hi-tool-bar a + button{margin-left:12px}
         .hi-tool-frame{flex:1;min-height:0;width:100%;border:0;display:block}
+        .hi-tool-loading{position:absolute;inset:0;z-index:2;display:grid;place-items:center;background:#f8fafc}
+        .hi-tool-loading-card{width:min(400px,90%);background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(15,23,42,.08)}
+        .hi-tool-loading-card h3{margin:0 0 12px;font-size:16px;text-align:center;color:#0f172a}
+        .hi-tool-loading-bar{height:10px;border-radius:99px;background:#e2e8f0;overflow:hidden}
+        .hi-tool-loading-bar div{height:100%;border-radius:99px;background:linear-gradient(90deg,#00a859,#34d399);transition:width .5s ease}
+        .hi-tool-loading ul{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:9px}
+        .hi-tool-loading li{display:flex;align-items:center;gap:10px;font-size:13px;color:#64748b}
+        .hi-tool-loading li i{width:18px;height:18px;border-radius:50%;background:#e2e8f0;flex:none;display:grid;place-items:center;color:#fff;font-size:10px;font-style:normal;font-weight:800}
+        .hi-tool-loading li.run{color:#0f172a;font-weight:600}
+        .hi-tool-loading li.run i{background:transparent;border:3px solid #bbf7d0;border-top-color:#00a859;animation:hiToolSpin .8s linear infinite}
+        .hi-tool-loading li.done i{background:#00a859}
+        .hi-tool-loading p{margin:12px 0 0;font-size:12px;color:#94a3b8;text-align:center}
+        @keyframes hiToolSpin{to{transform:rotate(360deg)}}
+        @media (prefers-reduced-motion: reduce){.hi-tool-loading-bar div,.hi-tool-loading li.run i{transition:none;animation:none}}
         .hi-gt-module span{font-size:10px;opacity:.6}
         @media (max-width: 1280px){ .hi-gt-module{padding:0 8px} .hi-gt-module span{display:none} }
         .hi-gt-link{font-size:11px;color:rgba(255,255,255,.78);padding:0 6px;font-weight:600}
@@ -45445,6 +46119,46 @@ export default function App() {
           .hi-mobile-module:active{background:rgba(255,255,255,.18)}
           .hi-mobile-module.is-active{background:#fff;color:#231f20}
           .hi-mobile-module span{font-size:11px;opacity:.6}
+          /* Filet de sécurité téléphone pour les modules non retravaillés : jamais de défilement horizontal
+             de la page, les tableaux défilent dans leur cadre, les grilles larges passent en 1 ou 2 colonnes. */
+          .hi-app-shell--web-mobile .hi-web-content{overflow-x:clip}
+          .hi-app-shell--web-mobile .hi-web-content table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+          .hi-app-shell--web-mobile .hi-web-content [style*="display: grid"]>*{min-width:0}
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: 2"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: 3"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: minmax(0"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: minmax(2"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: minmax(3"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="minmax(3"][style*="auto-fit"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="minmax(4"][style*="auto-fit"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="minmax(3"][style*="auto-fill"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="minmax(4"][style*="auto-fill"]{grid-template-columns:minmax(0,1fr)!important}
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(3"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(4"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(5"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(6"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(2, minmax(1"],
+          .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(2, minmax(2"]{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+          .hi-app-shell--web-mobile .hi-web-content input:not([type=checkbox]):not([type=radio]):not([type=range]),
+          .hi-app-shell--web-mobile .hi-web-content select,
+          .hi-app-shell--web-mobile .hi-web-content textarea{font-size:16px!important;max-width:100%}
+          .hi-app-shell--web-mobile [style*="position: fixed"]>div{max-width:100vw}
+          /* Fenêtres (pop-ups centrées) sur téléphone : plein écran au-dessus de la barre du bas, un seul défilement. */
+          .hi-app-shell--web-mobile [style*="position: fixed"][style*="inset: 0"][style*="display: grid"]{padding:calc(50px + env(safe-area-inset-top)) 0 calc(70px + env(safe-area-inset-bottom))!important;place-items:stretch!important;align-items:stretch!important}
+          .hi-app-shell--web-mobile [style*="position: fixed"][style*="inset: 0"][style*="display: grid"]>div{width:100%!important;max-width:100%!important;min-width:0!important;max-height:calc(100dvh - 120px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;border-radius:16px!important;box-sizing:border-box}
+          .hi-app-shell--web-mobile [style*="position: fixed"][style*="inset: 0"][style*="display: grid"]>div>div:first-child{flex-wrap:wrap;gap:8px}
+          .hi-app-shell--web-mobile [style*="position: fixed"][style*="inset: 0"][style*="display: grid"]>div>div:first-child button{min-height:36px}
+          .hi-app-shell--web-mobile [style*="position: fixed"] div:has(>table.hi-stack){max-height:none!important;overflow:visible!important}
+          /* Tableaux des fenêtres : une carte par ligne, nom de colonne à gauche (étiquettes posées par stackModalTables). */
+          .hi-app-shell--web-mobile table.hi-stack{display:block!important;width:100%!important;overflow:visible!important}
+          .hi-app-shell--web-mobile table.hi-stack thead{display:none!important}
+          .hi-app-shell--web-mobile table.hi-stack tbody{display:block!important}
+          .hi-app-shell--web-mobile table.hi-stack tr{display:block!important;border:1px solid #e6e3dd!important;border-radius:12px;padding:8px 10px;margin:0 0 8px;background:#fff!important}
+          .hi-app-shell--web-mobile table.hi-stack td{display:flex!important;justify-content:space-between;align-items:flex-start;gap:12px;padding:3px 0!important;border:none!important;white-space:normal!important;text-align:right!important;font-size:13px!important;min-width:0}
+          .hi-app-shell--web-mobile table.hi-stack td::before{content:attr(data-label);flex:0 0 auto;max-width:45%;text-align:left;color:#6b6566;font-size:11px;font-weight:600;padding-top:1px}
+          .hi-app-shell--web-mobile table.hi-stack td:not([data-label])::before,.hi-app-shell--web-mobile table.hi-stack td[data-label=""]::before,.hi-app-shell--web-mobile table.hi-stack td[colspan]::before{content:none}
+          .hi-app-shell--web-mobile table.hi-stack td[colspan]{display:block!important;text-align:left!important}
+          .hi-app-shell--web-mobile table.hi-stack td>div{justify-content:flex-end;max-width:none!important}
         }
         @keyframes bounce{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-5px)}}
         @keyframes modalIn{from{opacity:0;transform:scale(.96) translateY(12px)}to{opacity:1;transform:scale(1) translateY(0)}}
@@ -45498,7 +46212,7 @@ export default function App() {
                   type="button"
                   className={`hi-gt-module${activeHouseToolId === tab.id ? " is-active" : ""}`}
                   aria-current={activeHouseToolId === tab.id ? "page" : undefined}
-                  title={embeddable ? `Afficher ${tab.label}` : `Ouvrir ${tab.label} dans un nouvel onglet`}
+                  title={[embeddable ? `Afficher ${tab.label}` : `Ouvrir ${tab.label} dans un nouvel onglet`, houseToolAccountHint(tab)].filter(Boolean).join(" · ")}
                   onClick={() => openHouseTool(tab)}
                 >
                   {tab.label}{!embeddable && <span aria-hidden="true"> ↗</span>}
@@ -45614,7 +46328,7 @@ export default function App() {
             onClick={openSalesDayCashModal}
             title={topbarDayCash.error
               ? `Encaissement du jour indisponible: ${topbarDayCash.error}`
-              : `Encaissement du jour (${formatDateFr(topbarDayCash.to || topbarDayCash.from || localDateYmd(new Date()), "—")}): ${topbarDayCashAmountLabel} · ${topbarDayCashRegsLabel}`}
+              : `Encaissement du jour (${formatDateFr(topbarDayCash.to || topbarDayCash.from || localDateYmd(new Date()), "—")}): ${topbarDayCashAmountLabel} · ${topbarDayCashRegsLabel} · Màj ${formatDateTimeFr(topbarDayCash.generatedAt)}`}
             style={{
               height: 28,
               padding: isWebMobile ? "0 8px" : "0 10px",
@@ -45633,10 +46347,11 @@ export default function App() {
           >
             <span style={{ width: 6, height: 6, borderRadius: "50%", background: topbarDayCash.error ? T.red : (topbarDayCash.loading ? HOUSE.yellow : T.green), boxShadow: `0 0 6px ${topbarDayCash.error ? T.red : (topbarDayCash.loading ? HOUSE.yellow : T.green)}` }} />
             <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {isWebMobile ? (topbarDayCash.loading ? "Enc..." : topbarDayCashAmountLabel) : `Enc. jour ${topbarDayCash.loading ? "..." : topbarDayCashAmountLabel}`}
+              {isWebMobile ? topbarDayCashAmountLabel : `Enc. jour ${topbarDayCashAmountLabel}`}
             </span>
           </button>
-          {showScanShortcut && (
+          {showScanShortcut && !isWebMobile && (
+            // Téléphone : le Scan est au centre de la barre du bas.
             <button
               onClick={() => setSidebarScannerOpen(true)}
               title="Scanner un code-barres"
@@ -45644,6 +46359,24 @@ export default function App() {
             >
               <UiIcon name="catalog" size={12} color="currentColor" />
               <span>Scan</span>
+            </button>
+          )}
+          {isWebMobile && (
+            <button
+              type="button"
+              onClick={(event) => window.HouseChat?.toggle?.(event.currentTarget)}
+              aria-expanded={chatVisible}
+              aria-controls="hi-chat-panel"
+              aria-label={chatUnread.unread ? `Messagerie, ${chatUnread.unread} non lu${chatUnread.unread > 1 ? "s" : ""}` : "Messagerie"}
+              title="Messagerie · Compte House Insight ou Windows House Store"
+              style={{position:"relative",width:32,height:28,borderRadius:999,border:"1px solid rgba(255,255,255,.28)",background:"transparent",color:"#e5e7eb",cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center",flex:"none"}}
+            >
+              <i className="fa-solid fa-comment-dots" aria-hidden="true" style={{fontSize:13}} />
+              {(chatUnread.unread > 0 || chatUnread.mentions) && (
+                <span aria-hidden="true" style={{position:"absolute",top:-5,right:-5,minWidth:17,height:17,padding:"0 4px",borderRadius:9,background:"#E30613",color:"#fff",fontSize:9.5,fontWeight:800,lineHeight:"17px",textAlign:"center",border:"1.5px solid #231f20"}}>
+                  {chatUnread.mentions ? "@" : (chatUnread.unread > 99 ? "99+" : chatUnread.unread)}
+                </span>
+              )}
             </button>
           )}
           <button
@@ -45688,7 +46421,8 @@ export default function App() {
             </select>
           </label>
         )}
-        {authSessionState?.authenticated && (
+        {authSessionState?.authenticated && !isWebMobile && (
+          // Téléphone : « Se déconnecter » est dans le menu « Plus ».
           <button
             onClick={logoutWebSession}
             title={`Déconnexion (${authSessionState.username || "session"})`}
@@ -45698,24 +46432,7 @@ export default function App() {
           </button>
         )}
       </header>
-      {isWebMobile && (
-        // Smartphone : la barre du haut est trop étroite pour les onglets, ils passent sur une bande dessous.
-        <nav className="hi-mobile-modules" aria-label="Modules House">
-          <button type="button" className={`hi-mobile-module${activeHouseTool ? "" : " is-active"}`} onClick={() => setActiveHouseToolId("")}>
-            House Insight
-          </button>
-          {houseToolTabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`hi-mobile-module${activeHouseToolId === tab.id ? " is-active" : ""}`}
-              onClick={() => openHouseTool(tab)}
-            >
-              {tab.label}{!houseToolEmbeddable(tab) && <span aria-hidden="true"> ↗</span>}
-            </button>
-          ))}
-        </nav>
-      )}
+      {/* Téléphone : les outils House (Campagnes, Magasin…) sont dans le menu « Plus » de MobileTabBar. */}
       {sessionSageDb.scoped && (
         <div
           role="alert"
@@ -45735,6 +46452,7 @@ export default function App() {
           </button>
         </div>
       )}
+      {isWebMode && <AppSetupCard />}
       <BarcodeScannerModal
         open={sidebarScannerOpen}
         title="Scanner code-barres (recherche rapide)"
@@ -45751,7 +46469,8 @@ export default function App() {
           onOpenSupplier={(name) => { setSageRecord(null); window.dispatchEvent(new CustomEvent("hub:open-supplier", { detail: { name } })); }}
         />
       )}
-      {showScanShortcut && (
+      {showScanShortcut && !isWebMobile && (
+        // Téléphone : pas de bouton flottant, le Scan est dans la barre du haut.
         <button
           onClick={() => setSidebarScannerOpen(true)}
           title="Scanner un code-barres"
@@ -45796,17 +46515,6 @@ export default function App() {
                   <UiIcon name={m.icon} size={18} color="currentColor" />
                 </button>
               ))}
-              <div className="hi-nav-divider"/>
-              <button
-                className="hi-nav-item"
-                onClick={()=>{ if (active !== "studio") setNavExpanded(v=>!v); }}
-                title={navExpanded ? "Réduire le panneau" : "Ouvrir le panneau"}
-                aria-label="Panneau latéral"
-                disabled={active === "studio"}
-                style={active === "studio" ? { opacity: 0.4, cursor: "not-allowed" } : undefined}
-              >
-                <UiIcon name="tools" size={18} color="currentColor" />
-              </button>
               <div className="hi-nav-spacer"/>
               <button
                 className={`hi-nav-item ${active==="profiles" ? "active" : ""}`}
@@ -45817,82 +46525,6 @@ export default function App() {
                 <UiIcon name="brand" size={18} color="currentColor" />
               </button>
             </nav>
-
-            {navExpanded && active !== "studio" && (
-              <aside className="hi-nav-drawer">
-                <div style={{display:"grid",gap:8}}>
-                  <div style={{fontSize:10,color:"var(--color-text-secondary)",fontWeight:700,textTransform:"uppercase",letterSpacing:1}}>Recherche article</div>
-                  <div style={{display:"flex",alignItems:"center",gap:8,padding:"6px 8px",border:`1px solid var(--color-border-tertiary)`,borderRadius:10,background:"var(--color-background-secondary)"}}>
-                    <UiIcon name="catalog" size={14} color="var(--color-text-secondary)" />
-                    <input
-                      value={sidebarProductSearch}
-                      onChange={e=>setSidebarProductSearch(e.target.value)}
-                      onKeyDown={e=>{
-                        if (e.key === "Enter") {
-                          submitSidebarSearchToCatalog(sidebarProductSearch);
-                        }
-                      }}
-                      placeholder="Nom, réf, fournisseur..."
-                      style={{flex:1,border:"none",background:"transparent",outline:"none",fontSize:12,color:"var(--color-text-primary)"}}
-                    />
-                    <button
-                      onClick={() => setSidebarScannerOpen(true)}
-                      title="Scanner un code-barres"
-                      style={{height:24,padding:"0 8px",borderRadius:7,border:`1px solid ${T.blue}44`,background:`${T.blue}14`,color:T.blue,fontSize:10,fontWeight:700,cursor:"pointer"}}
-                    >
-                      Scan
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{display:"grid",gap:8}}>
-                  <div style={{fontSize:10,color:"var(--color-text-secondary)",fontWeight:700,textTransform:"uppercase",letterSpacing:1}}>Alertes</div>
-                  {[
-                    {l:"Ruptures",n:PRODUCTS.filter(p=>p.stock===0).length,    c:T.red,    filter:"rupture"},
-                    {l:"À promouvoir",n:PRODUCTS.filter(p=>p.isNew||p.daysInStock>150).length,c:T.orange, filter:"new"},
-                    {l:"Non synchronisés",n:PRODUCTS.filter(p=>!p.sage||!p.presta).length,c:T.gold,   filter:"unsync"},
-                    {l:"Prix non synchro",n:countPriceMismatchEntries(PRODUCTS),c:T.blue, filter:"price_mismatch"},
-                  ].map(s=>(
-                    <button
-                      key={s.l}
-                      onClick={()=>openCatalogWithFilter(s.filter)}
-                      style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"6px 0",borderBottom:`1px solid ${T.border}44`,background:"transparent",border:"none",width:"100%",cursor:"pointer",textAlign:"left"}}
-                      title={`Ouvrir le catalogue filtré: ${s.l}`}
-                    >
-                      <span style={{fontSize:11,color:"var(--color-text-secondary)"}}>{s.l}</span>
-                      <span style={{background:s.c+"18",color:s.c,fontWeight:700,borderRadius:9,padding:"1px 8px",fontSize:10,fontFamily:"'DM Mono',monospace"}}>{s.n}</span>
-                    </button>
-                  ))}
-                </div>
-
-                <div style={{marginTop:"auto",display:"grid",gap:10}}>
-                  {APP_CHANGELOG[0] && (
-                    <div style={{width:"100%",padding:"8px 10px",borderRadius:10,border:`1px solid var(--color-border-tertiary)`,background:"#fff"}}>
-                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
-                        <div style={{fontSize:9,color:"var(--color-text-secondary)",textTransform:"uppercase",letterSpacing:1.1,fontWeight:700}}>Version</div>
-                        <div style={{fontSize:10,color:"var(--color-text-primary)",fontWeight:700,fontFamily:"'DM Mono',monospace"}}>{APP_VERSION}</div>
-                      </div>
-                      <div style={{fontSize:9,color:"var(--color-text-secondary)",textTransform:"uppercase",letterSpacing:1.1,fontWeight:700,marginTop:6}}>
-                        Changelog {APP_CHANGELOG[0].version} · {APP_CHANGELOG[0].date}
-                      </div>
-                      <ul style={{margin:"6px 0 0 16px",padding:0,color:"var(--color-text-secondary)",fontSize:9,display:"grid",gap:4}}>
-                        {(APP_CHANGELOG[0].items || []).slice(0, 5).map((it, idx) => (
-                          <li key={`cl-${idx}`}>{it}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  <button
-                    onClick={()=>setActive("profiles")}
-                    title={`Profil actif: ${profileDisplayName} (${profileTypeLabel})`}
-                    style={{width:"100%",padding:"8px 10px",borderRadius:10,border:`1px solid var(--color-border-tertiary)`,background:"#fff",color:"var(--color-text-primary)",cursor:"pointer",display:"grid",gap:1,textAlign:"left"}}
-                  >
-                    <span style={{fontSize:11,fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{profileDisplayName}</span>
-                    <span style={{fontSize:9,color:"var(--color-text-secondary)",fontWeight:700}}>Type: {profileTypeLabel}</span>
-                  </button>
-                </div>
-              </aside>
-            )}
           </>
         )}
 
@@ -45916,8 +46548,10 @@ export default function App() {
                   // Caméra : scanner de codes-barres de Magasin / Inventaire.
                   allow="camera; clipboard-read; clipboard-write; fullscreen"
                   style={{display: tool.id === activeHouseToolId ? "block" : "none"}}
+                  onLoad={() => setLoadedHouseToolIds((prev) => (prev.includes(tool.id) ? prev : [...prev, tool.id]))}
                 />
               ))}
+              {activeHouseTool && !loadedHouseToolIds.includes(activeHouseTool.id) && <HouseToolLoading key={activeHouseTool.id} label={activeHouseTool.label} />}
             </div>
           )}
           <div style={{display: activeHouseTool ? "none" : "contents"}}>
@@ -46090,7 +46724,27 @@ export default function App() {
           </div>
         )}
 
-        {isWebMode && (
+        {isWebMobile && (
+          // Téléphone : barre d'onglets unique + menu « Plus » (propositions A et B).
+          <MobileTabBar
+            modules={webTopModules}
+            active={active}
+            onNavigate={(id) => { setActiveHouseToolId(""); navTo(id); }}
+            onScan={() => setSidebarScannerOpen(true)}
+            renderIcon={(name, color) => <UiIcon name={name} size={18} color={color || "currentColor"} />}
+            tools={houseToolTabs}
+            activeToolId={activeHouseToolId}
+            onOpenTool={openHouseTool}
+            isToolExternal={(tool) => !houseToolEmbeddable(tool)}
+            accountHint={houseToolAccountHint}
+            onSearch={(q) => { setActiveHouseToolId(""); submitSidebarSearchToCatalog(q); }}
+            profileName={profileDisplayName}
+            onProfile={() => { setActiveHouseToolId(""); setActive("profiles"); }}
+            onTryV21={() => { try { localStorage.setItem("hm.uiVersion", "2.1"); } catch { /* stockage indisponible */ } window.location.reload(); }}
+            onLogout={authSessionState?.authenticated ? logoutWebSession : null}
+          />
+        )}
+        {isWebMode && !isWebMobile && (
           <nav className="hi-mobile-nav" aria-label="Navigation mobile">
             {webBottomModules.map((m) => (
               <button
@@ -46203,7 +46857,8 @@ export default function App() {
 
       {/* ── Remotion FAB — rendu HORS du hi-app-shell (overflow:hidden le bloquerait) ── */}
     </div>
-    {active === "products" && (<>
+    {/* Panier Remotion (glisser-déposer, inutile au doigt) : pas sur téléphone. */}
+    {active === "products" && !isWebMobile && (<>
         <div
           onDragOver={e=>{e.preventDefault();e.dataTransfer.dropEffect="copy";setRemotionFabDropOver(true);}}
           onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget))setRemotionFabDropOver(false);}}

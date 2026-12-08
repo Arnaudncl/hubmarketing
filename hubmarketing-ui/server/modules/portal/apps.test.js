@@ -7,8 +7,8 @@ const as = (role) => ({ username: 'x', role, permissions: new Set(DEFAULT_ROLES[
 const ids = (who) => appsFor(who).map((a) => a.id);
 
 test('portail : tuiles selon le rôle', () => {
-  assert.deepEqual(ids(as('admin')), ['campagnes', 'inventaire', 'inventaire-direction', 'house-insight', 'articles', 'hflow']);
-  assert.deepEqual(ids(as('gerant')), ['campagnes', 'inventaire', 'inventaire-direction', 'house-insight', 'articles', 'hflow']);
+  assert.deepEqual(ids(as('admin')), ['campagnes', 'inventaire', 'inventaire-direction', 'house-insight', 'articles', 'hflow', 'hsocial']);
+  assert.deepEqual(ids(as('gerant')), ['campagnes', 'inventaire', 'inventaire-direction', 'house-insight', 'articles', 'hflow', 'hsocial']);
   // Équipe de vente : pas d'application complète (prix d'achat), pas de direction.
   assert.deepEqual(ids(as('vendeur')), ['campagnes', 'inventaire', 'inventaire-direction', 'hflow']);
   assert.deepEqual(ids(as('lecture')), ['campagnes', 'house-insight']);

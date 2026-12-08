@@ -6,6 +6,7 @@ export const APPLICATIONS = [
   { key: 'insight', label: 'House Insight', description: 'Application complète et menus autorisés' },
   { key: 'articles', label: 'Création d’articles', description: 'Fiches fournisseurs, import PDF et préparation Sage 100' },
   { key: 'hflow', label: 'H-Flow', description: 'Quai, préparation et remise des commandes' },
+  { key: 'hsocial', label: 'H-Social', description: 'Planning des réseaux sociaux, Studio et publicités' },
 ];
 export const APPLICATION_KEYS = APPLICATIONS.map(a => a.key);
 export const HFlowRoles = ['vendeur', 'dock', 'admin'];
@@ -20,6 +21,8 @@ export function legacyApplications(who) {
     store: ['inventory.count','labels.print','sales.create'].some(has),
     inventory: ['inventory.count','inventory.request','inventory.validate'].some(has),
     insight: !storeRole, articles: has('products.edit'), hflow: has('hflow'),
+    // H-Social : publication et publicités payantes, pour ceux qui préparent le planning.
+    hsocial: has('planning.edit'),
   };
 }
 export function effectiveApplications(who) {

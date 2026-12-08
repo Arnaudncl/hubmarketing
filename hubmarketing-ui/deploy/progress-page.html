@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Déploiement House Insight</title>
+  <style>
+    /* Suivi d'un « npm run deploy:64 » : deploy-64.ps1 réécrit progress.js à chaque étape. */
+    :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f1f5f9; --sage:#00a859; --house:#ea580c; --red:#e11d48; --amber:#d97706; }
+    * { box-sizing:border-box; }
+    body { margin:0; font:15px/1.45 Inter,"Segoe UI",system-ui,sans-serif; color:var(--ink); background:var(--bg); }
+    main { max-width:760px; margin:0 auto; padding:28px 16px 40px; display:grid; gap:14px; }
+    header { display:flex; align-items:center; gap:14px; }
+    .logo { width:44px; height:44px; border-radius:12px; background:linear-gradient(45deg,var(--sage),var(--house)); color:#fff; display:grid; place-items:center; font-weight:800; font-size:21px; flex:none; }
+    h1 { margin:0; font-size:20px; }
+    header p { margin:0; color:var(--muted); font-size:13px; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:18px; }
+    .bar { height:14px; border-radius:99px; background:#e2e8f0; overflow:hidden; }
+    .fill { height:100%; width:0; border-radius:99px; background:linear-gradient(90deg,var(--sage),#34d399); transition:width .9s ease; position:relative; overflow:hidden; }
+    .fill.run::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent); animation:shine 1.6s infinite; }
+    .fill.failed { background:var(--red); }
+    @keyframes shine { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
+    .nums { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-top:10px; flex-wrap:wrap; }
+    .nums strong { font-size:26px; font-variant-numeric:tabular-nums; }
+    .nums span { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+    .now { margin:10px 0 0; font-weight:600; }
+    .banner { border-radius:12px; padding:12px 14px; font-weight:600; }
+    .banner.ok { background:#dcfce7; color:#166534; }
+    .banner.failed { background:#ffe4e6; color:#9f1239; }
+    .steps { list-style:none; margin:0; padding:6px 18px; }
+    .step { display:grid; grid-template-columns:28px 1fr auto; gap:10px; padding:12px 0; border-bottom:1px solid var(--line); align-items:start; }
+    .step:last-child { border-bottom:0; }
+    .ic { width:24px; height:24px; border-radius:50%; display:grid; place-items:center; font-size:13px; font-weight:800; color:#fff; background:#cbd5e1; }
+    .done .ic { background:var(--sage); }
+    .failed .ic { background:var(--red); }
+    .running .ic { background:transparent; border:3px solid #bbf7d0; border-top-color:var(--sage); animation:spin .8s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .step b { display:block; }
+    .pending b { color:var(--muted); font-weight:600; }
+    .step small { color:var(--muted); font-size:13px; display:block; }
+    .failed small { color:var(--red); }
+    .dur { color:var(--muted); font-size:13px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .slow { color:var(--amber); }
+    h2 { margin:0 0 8px; font-size:14px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+    pre { margin:0; background:#0f172a; color:#cbd5e1; border-radius:10px; padding:12px; font:12px/1.5 Consolas,monospace; white-space:pre-wrap; word-break:break-all; min-height:3em; }
+    @media (prefers-reduced-motion: reduce) { .fill, .fill.run::after, .running .ic { transition:none; animation:none; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="logo">H</div>
+      <div><h1>Déploiement <span id="ver"></span></h1><p id="sub">Lecture de l'avancement…</p></div>
+    </header>
+    <div id="banner" class="banner" hidden></div>
+    <section class="card" aria-live="polite">
+      <div class="bar"><div class="fill run" id="fill"></div></div>
+      <div class="nums"><strong id="pct">0 %</strong><span id="times"></span></div>
+      <p class="now" id="now"></p>
+    </section>
+    <ol class="card steps" id="steps"></ol>
+    <section class="card"><h2>Ce qui se passe</h2><pre id="log">…</pre></section>
+  </main>
+  <script>
+    const STEPS = {
+      build: ['Génération de l’installateur', 'Construction de l’interface, puis empaquetage de l’application de bureau.'],
+      web: ['Copie de l’interface', 'L’interface est copiée sur le serveur central.'],
+      copy: ['Copie de l’installateur', 'Envoi de l’installateur sur le partage du serveur.'],
+      wait: ['Attente de l’agent du serveur', 'L’agent du serveur regarde les demandes une fois par minute.'],
+      install: ['Installation sur le serveur', 'Installation de la nouvelle version et redémarrage de l’API.'],
+      verify: ['Vérification', 'Contrôle que le serveur sert bien la nouvelle interface.'],
+    };
+    const PHASES = { vite: 'Construction de l’interface (Vite)', electron: 'Empaquetage de l’application de bureau', nsis: 'Création de l’installateur Windows' };
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const fmt = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); const m = Math.floor(s / 60); return m ? `${m} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`; };
+    const hhmm = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    let data = null;
+    let polling = null;
+
+    window.onProgress = (d) => { data = d; render(); if (d.state !== 'running') clearInterval(polling); };
+    // file:// : pas de fetch possible, on recharge le script écrit par deploy-64.ps1.
+    function load() {
+      const s = document.createElement('script');
+      s.src = `progress.js?${Date.now()}`;
+      s.onload = s.onerror = () => s.remove();
+      document.head.appendChild(s);
+    }
+
+    function render() {
+      if (!data) return;
+      const now = data.state === 'running' ? Date.now() : Date.parse(data.finishedAt || new Date().toISOString());
+      const started = Date.parse(data.startedAt);
+      let total = 0, done = 0, remaining = 0, current = null;
+      for (const st of data.steps) {
+        const est = st.estimateSec * 1000;
+        total += est;
+        if (st.status === 'done') done += est;
+        if (st.status === 'pending') remaining += est;
+        if (st.status === 'running' || st.status === 'failed') {
+          current = st;
+          const el = now - Date.parse(st.startedAt);
+          done += Math.min(el, est * 0.95);
+          remaining += Math.max(est - el, 20000);
+        }
+      }
+      const pct = data.state === 'ok' ? 100 : Math.min(99, Math.floor((done / total) * 100));
+      $('ver').textContent = data.version;
+      $('sub').textContent = `Démarré à ${hhmm(started)} · vers le serveur central`;
+      $('fill').style.width = `${pct}%`;
+      $('fill').className = `fill ${data.state === 'running' ? 'run' : data.state}`;
+      $('pct').textContent = `${pct} %`;
+      document.title = data.state === 'ok' ? `✓ ${data.version} en ligne` : data.state === 'failed' ? `✕ Déploiement en échec` : `${pct} % · Déploiement ${data.version}`;
+      $('times').textContent = data.state === 'running'
+        ? `Écoulé ${fmt(now - started)} · reste ~${fmt(remaining)} · fin estimée vers ${hhmm(Date.now() + remaining)}${data.fromHistory ? '' : ' (estimation approximative)'}`
+        : `Durée totale ${fmt(now - started)}`;
+      const banner = $('banner');
+      banner.hidden = data.state === 'running';
+      banner.className = `banner ${data.state}`;
+      banner.textContent = data.state === 'ok'
+        ? `Version ${data.version} en ligne. Les postes l’ont au prochain lancement de House Insight (ou Ctrl+R).`
+        : `Déploiement en échec : ${data.error || 'erreur inconnue'}`;
+      if (current && data.state === 'running') {
+        const phase = current.id === 'build' && PHASES[current.message] ? PHASES[current.message] : (current.message || STEPS[current.id][1]);
+        $('now').textContent = `En cours : ${STEPS[current.id][0]} — ${phase}`;
+      } else $('now').textContent = data.state === 'ok' ? 'Terminé.' : '';
+      $('steps').innerHTML = data.steps.map((st) => {
+        const [label, desc] = STEPS[st.id];
+        const est = st.estimateSec * 1000;
+        let dur = '', detail = desc;
+        if (st.status === 'done') dur = fmt(Date.parse(st.endedAt) - Date.parse(st.startedAt));
+        if (st.status === 'pending') dur = `~${fmt(est)}`;
+        if (st.status === 'running' || st.status === 'failed') {
+          const el = now - Date.parse(st.startedAt);
+          dur = `${fmt(el)} / ~${fmt(est)}`;
+          if (st.status === 'running' && el > est * 1.2) dur = `<span class="slow">${dur} · plus long que d’habitude</span>`;
+          if (st.id === 'build' && PHASES[st.message]) detail = PHASES[st.message];
+          else if (st.message) detail = st.message;
+        }
+        const icon = st.status === 'done' ? '✓' : st.status === 'failed' ? '✕' : '';
+        return `<li class="step ${st.status}"><span class="ic">${icon}</span><span><b>${esc(label)}</b><small>${esc(detail)}</small></span><span class="dur">${dur}</span></li>`;
+      }).join('');
+      $('log').textContent = (data.log || []).join('\n') || '…';
+    }
+
+    load();
+    polling = setInterval(load, 2000);
+    setInterval(render, 1000);
+  </script>
+</body>
+</html>
