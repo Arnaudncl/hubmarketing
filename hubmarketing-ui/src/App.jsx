@@ -681,6 +681,21 @@ const BARCODE_FORMATS = [
   "ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar",
 ];
 
+// Code scanné qui n'est pas une référence : code-barres de la fiche Sage (Paramètres › Logistique),
+// code-barres fournisseur ou de coloris. Renvoie la référence Sage, ou "" si aucun article ne porte ce code.
+async function resolveSageBarcode(code) {
+  const clean = String(code || "").trim();
+  if (!clean) return "";
+  try {
+    const r = await fetch(`${API_BASE}/sage/resolve-code?code=${encodeURIComponent(clean)}`);
+    if (!r.ok) return "";
+    const j = await r.json();
+    return j?.ok ? String(j.ref || "").trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 function renderCode128BarcodeToDataUrl(value, { scale = 3, height = 96, quietZone = 12, padding = 20, textHeight = 18 } = {}) {
   const text = String(value || "").trim();
   if (!text) return null;
@@ -11132,8 +11147,12 @@ function ProductsModule({
   const onCatalogBarcodeDetected = useCallback((rawCode) => {
     const code = String(rawCode || "").trim();
     if (!code) return;
-    changeCatalogSearch(code);
     setCatalogScannerOpen(false);
+    changeCatalogSearch(code);
+    // Code-barres Sage (EAN de la fiche, fournisseur, coloris) : on cherche la référence correspondante.
+    resolveSageBarcode(code).then((ref) => {
+      if (ref && ref.toUpperCase() !== code.toUpperCase()) changeCatalogSearch(ref);
+    });
   }, [changeCatalogSearch]);
   const applyColumnFilters = useCallback(() => {
     setColFilters({ ...draftColFilters });
@@ -43661,9 +43680,21 @@ export default function App() {
       e.currentTarget.blur();
     }
   }, [sidebarSearchResults.length, submitHeaderSearch]);
-  const openCatalogFromSidebarCode = useCallback((rawCode) => {
-    const code = String(rawCode || "").trim();
+  const openCatalogFromSidebarCode = useCallback(async (rawCode) => {
+    let code = String(rawCode || "").trim();
     if (!code) return;
+    const isKnownRef = (value) => {
+      const v = String(value || "").toLowerCase();
+      return (PRODUCTS || []).some(p => (
+        [p?.displayRef, p?.ref, ...String(p?.variantRefs || "").split(/\s+/)].some(x => String(x || "").toLowerCase() === v)
+      ));
+    };
+    // Code-barres Sage (EAN de la fiche, fournisseur, coloris) : remplacé par la référence de l'article.
+    if (!isKnownRef(code)) {
+      setSidebarScannerOpen(false);
+      const ref = await resolveSageBarcode(code);
+      if (ref) code = ref;
+    }
     setSidebarProductSearch(code);
     const q = code.toLowerCase();
     // Référence exacte (ou déclinaison exacte) d'abord : "000022" ne doit pas ouvrir "1000022".

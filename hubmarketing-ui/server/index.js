@@ -9655,12 +9655,13 @@ app.get('/api/labels/products/search', async (req, res) => {
       (
         UPPER(LTRIM(RTRIM(CAST(p.AR_Ref AS NVARCHAR(120))))) LIKE @q
         OR UPPER(LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255))))) LIKE @q
+        OR ${SAGE_BARCODE_MATCH_SQL}
       )
     `;
     const like = `%${qNorm}%`;
     const rowsRaw = await runQuery(
       buildSageProductsQuery({ limit: Math.max(100, limit * 5), orderBy: 'AR_Ref ASC', whereSql }),
-      { q: like }
+      { q: like, code: String(qNorm || '').trim().toUpperCase().slice(0, 64) }
     );
     const rows = await enrichSageProductsWithFamilyLabels(rowsRaw || []);
     const outRows = buildLabelSearchPreviewRows(rows, limit);
@@ -9757,6 +9758,55 @@ app.get('/api/sage/products', async (req, res) => {
     res.json({ ok: true, count: rows.length, rows, fromOffline: result.fromOffline, offlineUpdatedAt: result.offlineUpdatedAt || null });
   } catch (error) {
     res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
+// Code scanné → référence article : référence, code-barres de la fiche (Paramètres › Logistique),
+// code-barres fournisseur ou code-barres d'un coloris (énuméré de gamme).
+const SAGE_BARCODE_MATCH_SQL = `(
+  UPPER(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64))))) = @code
+  OR EXISTS (SELECT 1 FROM F_ARTFOURNISS af2 WHERE af2.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(af2.AF_CodeBarre AS NVARCHAR(64))))) = @code)
+  OR EXISTS (SELECT 1 FROM F_ARTENUMREF en2 WHERE en2.AR_Ref = p.AR_Ref AND UPPER(LTRIM(RTRIM(CAST(en2.AE_CodeBarre AS NVARCHAR(64))))) = @code)
+)`;
+// Clé de contrôle GS1 (EAN-8/13, UPC-A, GTIN-14) calculée sur les chiffres sans la clé.
+function gs1CheckDigit(body) {
+  let sum = 0;
+  for (let i = body.length - 1, w = 3; i >= 0; i -= 1, w = w === 3 ? 1 : 3) sum += Number(body[i]) * w;
+  return String((10 - (sum % 10)) % 10);
+}
+// Variantes d'un code numérique scanné : un carton porte souvent un GTIN-14 (indicateur 1-8 + EAN-13
+// avec une autre clé) ou un ITF-14 préfixé de 0, alors que Sage ne connaît que l'EAN-13 de l'article.
+function barcodeLookupCandidates(code) {
+  const out = [code];
+  if (/^\d{14}$/.test(code)) {
+    const ean13Body = code.slice(1, 13);
+    out.push(ean13Body + gs1CheckDigit(ean13Body)); // GTIN-14 carton → EAN-13 unité
+    if (code[0] === '0') out.push(code.slice(1));
+  } else if (/^0\d{12}$/.test(code)) {
+    out.push(code.slice(1)); // EAN-13 commençant par 0 → UPC-A
+  } else if (/^\d{12}$/.test(code)) {
+    out.push(`0${code}`); // UPC-A → EAN-13
+  }
+  return [...new Set(out)];
+}
+app.get('/api/sage/resolve-code', async (req, res) => {
+  try {
+    const code = String(req.query.code || '').trim().toUpperCase().slice(0, 64);
+    if (!code) return res.status(400).json({ ok: false, message: 'Code manquant.' });
+    if (isSageConnectorEnabled()) return res.status(404).json({ ok: false, message: 'Résolution des codes-barres indisponible via le connecteur distant.' });
+    for (const candidate of barcodeLookupCandidates(code)) {
+      const rows = await runQuery(`
+        SELECT TOP 1 UPPER(LTRIM(RTRIM(CAST(p.AR_Ref AS NVARCHAR(64))))) AS ref,
+          LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name
+        FROM ${TABLE_PRODUCTS} p
+        WHERE UPPER(LTRIM(RTRIM(CAST(p.AR_Ref AS NVARCHAR(64))))) = @code OR ${SAGE_BARCODE_MATCH_SQL}
+        ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(CAST(p.AR_Ref AS NVARCHAR(64))))) = @code THEN 0 ELSE 1 END, ISNULL(p.AR_Sommeil, 0)`, { code: candidate });
+      const row = rows?.[0];
+      if (row) return res.json({ ok: true, code, matchedCode: candidate, ref: row.ref, name: row.name });
+    }
+    return res.status(404).json({ ok: false, message: `Aucun article Sage pour le code ${code}.` });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
   }
 });
 
