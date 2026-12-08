@@ -14249,6 +14249,194 @@ app.get('/api/sage/sales-rank', async (req, res) => {
   }
 });
 
+// Page d'aide destinée à Claude (extension Chrome) : décrit les API de lecture utilisables pour répondre
+// aux questions sur les données. À tenir à jour quand une API de données change.
+const CLAUDE_HELP_HTML = `<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aide pour Claude · House Insight</title>
+<style>body{font:15px/1.55 Arial,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#231f20}
+h1{font-size:26px}h2{margin-top:28px;border-bottom:2px solid #FBBA00;padding-bottom:4px}code,pre{background:#f4f1ed;border-radius:4px}
+code{padding:1px 4px}pre{padding:10px;overflow-x:auto}td,th{border-bottom:1px solid #ddd;padding:5px 8px;text-align:left;vertical-align:top}table{border-collapse:collapse;width:100%}</style>
+</head><body>
+<h1>Aide pour Claude : répondre aux questions sur les données House Store</h1>
+<p>Tu es sur House Insight, l'outil interne de House Store (magasin de meubles et literie, Nouvelle-Calédonie).
+Pour répondre à une question sur les ventes, les marges ou le stock, appelle les API ci-dessous <strong>depuis cette page</strong>
+avec <code>fetch('/api/…').then(r =&gt; r.json())</code> (même site, la session est déjà ouverte), puis présente le résultat en tableau.</p>
+
+<h2>Règles</h2>
+<ul>
+<li>Lecture seule : n'appelle que des requêtes <code>GET</code> listées ici. N'appelle jamais d'autre méthode ni d'autre API.</li>
+<li>Montants <strong>HT en francs CFP (XPF)</strong>, sans décimales. Dates au format <code>AAAA-MM-JJ</code>, heure de Nouméa.</li>
+<li>Données issues de Sage 100 (base reporting, mise à jour chaque minute). Une vente = une facture (document).</li>
+<li>Avant de conclure sur une marge, vérifie <code>costCoveragePct</code> : en dessous de 90 %, signale que la marge est incomplète.</li>
+<li>Indique toujours la période utilisée et l'API appelée sous le tableau. Si aucune API ne permet de répondre, dis-le plutôt que d'estimer.</li>
+<li>Ajoute <code>nocache=1</code> seulement si l'utilisateur veut des chiffres à la minute près.</li>
+</ul>
+
+<h2>1. Marge et CA par article ou par famille</h2>
+<p><code>GET /api/sage/margin</code> — la plus utile pour les questions de marge, de CA par famille ou de classement d'articles.</p>
+<table><tr><th>Paramètre</th><th>Valeurs</th></tr>
+<tr><td>from, to</td><td>Période (défaut : 90 derniers jours)</td></tr>
+<tr><td>groupBy</td><td><code>article</code> (défaut) ou <code>family</code></td></tr>
+<tr><td>family</td><td>Code famille Sage, ex. <code>LITMAT</code> (matelas), <code>SALOUT</code> (salons outdoor). Obtiens la liste avec <code>groupBy=family</code>.</td></tr>
+<tr><td>q</td><td>Recherche dans la référence ou la désignation, ex. <code>q=LEGIO</code></td></tr>
+<tr><td>sort</td><td><code>amount</code> (défaut), <code>margin</code>, <code>marginPct</code>, <code>qty</code></td></tr>
+<tr><td>limit</td><td>Nombre de lignes (défaut 200, max 5000)</td></tr></table>
+<p>Réponse : <code>totals</code> {qty, amountHt, costHt, marginHt, marginPct, costCoveragePct} et <code>rows[]</code> {ref, designation, familyCode, familyLabel, qty, docs, amountHt, costHt, marginHt, marginPct, costCoveragePct}.</p>
+<pre>/api/sage/margin?groupBy=family&amp;from=2026-09-01&amp;to=2026-11-30
+/api/sage/margin?family=SALOUT&amp;sort=marginPct&amp;limit=50</pre>
+
+<h2>2. Ventes par article sur une période (pros / particuliers)</h2>
+<p><code>GET /api/sage/sales-today-products</code> — malgré son nom, accepte n'importe quelle période.</p>
+<table><tr><th>Paramètre</th><th>Valeurs</th></tr>
+<tr><td>from, to</td><td>Période (défaut : aujourd'hui)</td></tr>
+<tr><td>clientType</td><td><code>all</code> (défaut), <code>pro</code>, <code>retail</code> (particuliers)</td></tr>
+<tr><td>limit</td><td>Défaut 200, max 1000</td></tr></table>
+<p>Réponse : <code>totals</code> et <code>rows[]</code> {ref, designation, qty, docs, amountHt, lastDocDate, qtyPro, amountHtPro, qtyRetail, amountHtRetail}.</p>
+
+<h2>3. Évolution par jour ou par semaine</h2>
+<p><code>GET /api/sage/sales-by-period?granularity=week&amp;periods=8</code> — <code>granularity</code> = <code>day</code> (max 31) ou <code>week</code> (max 52).
+Réponse : <code>periods[]</code> {label, from, to, totals {qty, docs, amountHt}, productCount, products[]}. La période en cours est la première et est incomplète.</p>
+
+<h2>4. Évolution mensuelle</h2>
+<p><code>GET /api/sage/sales-monthly?months=12</code> — <code>rows[]</code> {yearMonth, monthLabel, qty, amountHt}.</p>
+
+<h2>5. Tableau de bord d'une période (comparaisons N-1)</h2>
+<p><code>GET /api/sage/sales-live-dashboard?granularity=day|week|month&amp;refDate=AAAA-MM-JJ&amp;topLimit=20</code> —
+<code>kpi</code> {current, previous, previousYear, trend, trendYoy} avec amountHt, docs, qty, panierMoyen ; <code>categories[]</code> (CA par famille) ; <code>topProducts[]</code>.
+À utiliser pour « ce mois-ci par rapport au mois dernier / à l'an dernier » et le panier moyen.</p>
+
+<h2>6. Clients professionnels</h2>
+<p><code>GET /api/sage/sales-segments?from=…&amp;to=…</code> — <code>totals</code> {amountHt, pro, retail, proSharePct} et <code>proClients[]</code> {customerName, amountHt, qty, docs}.</p>
+
+<h2>7. Indicateurs du jour et de la semaine</h2>
+<p><code>GET /api/sage/sales-kpi</code> — today, weekCurrent, weekPrevious (amountHt, docs), weekDeltaPct.</p>
+
+<h2>8. Stock</h2>
+<p><code>GET /api/sage/stock</code> — une ligne par article et par dépôt (volumineux, filtre côté navigateur) :
+<code>AR_Ref</code>, <code>DE_No</code> (dépôt), <code>AS_QteSto</code> (quantité en stock), <code>AS_MontSto</code> (valeur du stock au coût), <code>AS_QteRes</code> (réservé), <code>AS_QteCom</code> (en commande).
+Pour la rotation ou le stock dormant, croise avec <code>/api/sage/margin</code> sur la même référence (ventes de la période).</p>
+
+<h2>Exemples de questions</h2>
+<ul>
+<li>« Marge par famille sur le dernier trimestre » → n°1 avec <code>groupBy=family</code>.</li>
+<li>« Articles outdoor les moins rentables » → n°1 avec <code>family=SALOUT&amp;sort=marginPct</code>, puis inverser l'ordre.</li>
+<li>« Part des pros en novembre » → n°6.</li>
+<li>« Matelas en stock qui ne se vendent pas » → n°8 + n°1 (<code>family=LITMAT</code>, 6 derniers mois).</li>
+</ul>
+</body></html>`;
+app.get(['/aide-claude', '/aide-claude/'], (_req, res) => res.type('html').send(CLAUDE_HELP_HTML));
+
+// CA, coût de revient et marge HT par article ou par famille, sur une période (lecture seule, base reporting).
+// Coût d'une ligne : prix de revient figé sur la ligne de vente (DL_PrixRU), sinon CMUP de la ligne (DL_CMUP),
+// sinon prix d'achat de la fiche article (AR_PrixAch). costCoveragePct = part du CA dont le coût est connu :
+// une marge calculée sur une faible couverture n'est pas fiable.
+// GET /api/sage/margin?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=article|family&family=CODE&q=texte&sort=amount|margin|marginPct|qty&limit=200
+app.get('/api/sage/margin', async (req, res) => {
+  try {
+    const today = new Date();
+    const defaultFrom = new Date(today); defaultFrom.setDate(defaultFrom.getDate() - 90);
+    const from = parseIsoDayValue(req.query.from || '') || toSqlDateOnly(defaultFrom);
+    const to = parseIsoDayValue(req.query.to || '') || toSqlDateOnly(today);
+    if (from > to) return res.status(400).json({ ok: false, source: 'sage', message: 'Période invalide : from > to.' });
+    const groupBy = String(req.query.groupBy || 'article').trim().toLowerCase() === 'family' ? 'family' : 'article';
+    const family = String(req.query.family || '').trim().toUpperCase().slice(0, 20);
+    const search = String(req.query.q || '').trim().slice(0, 80);
+    const sortKey = ['amount', 'margin', 'marginPct', 'qty'].includes(String(req.query.sort || '')) ? String(req.query.sort) : 'amount';
+    const limit = Math.max(1, Math.min(Number(req.query.limit) || 200, 5000));
+    const skipCache = req.query.nocache === '1';
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/margin', `${from}|${to}|${groupBy}|${family}|${search}`),
+      ttlMs: CACHE_TTL_MS,
+      skipCache,
+      fetcher: async () => {
+        const p = await getReportingPool();
+        const request = p.request();
+        request.input('fromDate', from);
+        request.input('toDate', to);
+        request.input('family', family);
+        request.input('search', `%${search}%`);
+        const refExpr = 'UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))))';
+        const famExpr = "ISNULL(NULLIF(LTRIM(RTRIM(CAST(a.FA_CodeFamille AS NVARCHAR(20)))), ''), 'AUTRE')";
+        const qtyExpr = 'ISNULL(TRY_CONVERT(float, l.DL_Qte), 0)';
+        const unitCostExpr = `COALESCE(
+          NULLIF(TRY_CONVERT(float, l.DL_PrixRU), 0),
+          NULLIF(TRY_CONVERT(float, l.DL_CMUP), 0),
+          NULLIF(TRY_CONVERT(float, a.AR_PrixAch), 0))`;
+        const result = await request.query(`
+          SELECT ${groupBy === 'family' ? `${famExpr} AS code` : `${refExpr} AS code`},
+                 ${groupBy === 'family' ? 'NULL' : "MAX(LTRIM(RTRIM(CAST(COALESCE(a.AR_Design, l.DL_Design) AS NVARCHAR(255)))))"} AS designation,
+                 MAX(${famExpr}) AS familyCode,
+                 SUM(${qtyExpr}) AS qty,
+                 SUM(ISNULL(TRY_CONVERT(float, l.DL_MontantHT), 0)) AS amountHt,
+                 SUM(ISNULL(${unitCostExpr}, 0) * ${qtyExpr}) AS costHt,
+                 SUM(CASE WHEN ${unitCostExpr} IS NULL THEN 0 ELSE ISNULL(TRY_CONVERT(float, l.DL_MontantHT), 0) END) AS amountWithCostHt,
+                 COUNT(DISTINCT l.DO_Piece) AS docs
+          FROM ${TABLE_SALES_LINES} l
+          LEFT JOIN ${TABLE_PRODUCTS} a ON a.AR_Ref = l.AR_Ref
+          WHERE ISNULL(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))), '') <> ''
+            AND TRY_CONVERT(date, l.${SAGE_SALES_DATE_SQL}) >= TRY_CONVERT(date, @fromDate, 23)
+            AND TRY_CONVERT(date, l.${SAGE_SALES_DATE_SQL}) < DATEADD(day, 1, TRY_CONVERT(date, @toDate, 23))
+            AND (${SAGE_SALES_FILTER.replace(/\bDO_Domaine\b/g, 'l.DO_Domaine').replace(/\bDO_Type\b/g, 'l.DO_Type')})
+            AND (@family = '' OR ${famExpr} = @family)
+            AND (@search = '%%' OR l.AR_Ref LIKE @search OR a.AR_Design LIKE @search OR l.DL_Design LIKE @search)
+          GROUP BY ${groupBy === 'family' ? famExpr : refExpr}
+        `);
+        const labelRows = await runReportingQuery(`SELECT ${quoteSqlIdentSimple(SAGE_FAMILY_CODE_COLUMN)} AS code, ${quoteSqlIdentSimple(SAGE_FAMILY_LABEL_COLUMN)} AS label FROM ${TABLE_FAMILIES}`);
+        const labels = new Map((labelRows || []).map((r) => [String(r?.code || '').trim().toUpperCase(), String(r?.label || '').trim()]));
+        const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+        return (result.recordset || []).map((r) => {
+          const amountHt = num(r.amountHt);
+          const costHt = num(r.costHt);
+          const marginHt = amountHt - costHt;
+          const familyCode = String(r.familyCode || 'AUTRE').trim().toUpperCase();
+          return {
+            ...(groupBy === 'family' ? { family: familyCode } : { ref: String(r.code || ''), designation: String(r.designation || '').trim() }),
+            familyCode,
+            familyLabel: labels.get(familyCode) || (familyCode === 'AUTRE' ? 'Autre / non classé' : familyCode),
+            qty: Math.round(num(r.qty) * 100) / 100,
+            docs: num(r.docs),
+            amountHt: Math.round(amountHt),
+            costHt: Math.round(costHt),
+            marginHt: Math.round(marginHt),
+            marginPct: amountHt > 0 ? Math.round((marginHt / amountHt) * 1000) / 10 : null,
+            costCoveragePct: amountHt > 0 ? Math.round((num(r.amountWithCostHt) / amountHt) * 1000) / 10 : null,
+          };
+        });
+      },
+    });
+    const rows = Array.isArray(payload) ? payload : [];
+    const sortField = { amount: 'amountHt', margin: 'marginHt', marginPct: 'marginPct', qty: 'qty' }[sortKey];
+    const sorted = [...rows].sort((x, y) => (y[sortField] ?? -Infinity) - (x[sortField] ?? -Infinity));
+    const totals = rows.reduce((t, r) => {
+      t.qty += r.qty; t.amountHt += r.amountHt; t.costHt += r.costHt; t.marginHt += r.marginHt;
+      t.amountWithCostHt += r.amountHt * ((r.costCoveragePct ?? 0) / 100);
+      return t;
+    }, { qty: 0, amountHt: 0, costHt: 0, marginHt: 0, amountWithCostHt: 0 });
+    return res.json({
+      ok: true,
+      source: 'sage',
+      from,
+      to,
+      groupBy,
+      filters: { family: family || null, q: search || null },
+      sort: sortKey,
+      count: rows.length,
+      totals: {
+        qty: Math.round(totals.qty * 100) / 100,
+        amountHt: totals.amountHt,
+        costHt: totals.costHt,
+        marginHt: totals.marginHt,
+        marginPct: totals.amountHt > 0 ? Math.round((totals.marginHt / totals.amountHt) * 1000) / 10 : null,
+        costCoveragePct: totals.amountHt > 0 ? Math.round((totals.amountWithCostHt / totals.amountHt) * 1000) / 10 : null,
+      },
+      rows: sorted.slice(0, limit),
+    });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error?.message || 'Marges indisponibles.' });
+  }
+});
+
 app.post('/api/sage/sales-by-refs', async (req, res) => {
   try {
     const refsRaw = Array.isArray(req.body?.refs) ? req.body.refs : [];
