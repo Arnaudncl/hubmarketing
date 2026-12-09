@@ -3,6 +3,8 @@
   position:fixed; left:0; top:0; bottom:0; width:min(460px, 100vw); z-index:1300; display:flex; flex-direction:column;
   background:#fff; color:var(--psd-ink); border-right:1px solid var(--psd-line); box-shadow:12px 0 40px rgba(15,23,42,.16);
   font:13px 'Open Sans',Arial,sans-serif; animation:psd-in .18s ease-out; outline:none; }
+/* Téléphone : la barre du bas (et son Scan) reste au-dessus du volet, qui s'arrête juste au-dessus. */
+.hi-has-tabbar .psd { bottom:var(--hi-tabbar-h, 0px); }
 @keyframes psd-in { from { transform:translateX(-24px); opacity:0; } to { transform:none; opacity:1; } }
 @media (prefers-reduced-motion: reduce) { .psd { animation:none; } }
 .psd-embed { color:var(--psd-ink); font:13px 'Open Sans',Arial,sans-serif; }

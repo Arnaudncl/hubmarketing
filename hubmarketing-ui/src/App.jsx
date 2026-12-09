@@ -43696,6 +43696,8 @@ export default function App() {
       if (ref) code = ref;
     }
     setSidebarProductSearch(code);
+    // Scan lancé depuis un outil House intégré : on revient à House Insight pour montrer l'article.
+    setActiveHouseToolId("");
     const q = code.toLowerCase();
     // Référence exacte (ou déclinaison exacte) d'abord : "000022" ne doit pas ouvrir "1000022".
     const exact = (PRODUCTS || []).find(p => (

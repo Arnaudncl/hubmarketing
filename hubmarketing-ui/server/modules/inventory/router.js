@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { canAccessApp, effectiveApplications } from '../campaigns/applications.js';
 import { createSalesRouter } from '../sales/router.js';
+import { canonicalScanCode } from '../barcode.js';
 import {
   DEFAULT_DEPOTS, SCOPE_TYPES, STATUS, THRESHOLDS, normRef, cleanText, sanitizeScope, scopeWhereSql, buildScopeArticlesSql,
   lineFromArticle, applyCount, computeReview, DEFAULT_PACK_FIELD, packFieldSql, parsePack, planPush, statusAfterPush, sellerView, summary,
@@ -19,6 +20,7 @@ import {
   additionSellerView, additionSummary,
 } from './additions.js';
 import { SAGE_PROMOS_SQL, groupSagePromos, localYmd } from '../campaigns/sage-promos.js';
+import { buildGodexJob, sanitizeLabelLines, sendRaw } from './godex.js';
 
 const CACHE_MS = 30 * 60 * 1000;
 const SQL_CHUNK = 500; // SQL Server : 2100 paramètres au plus par requête
@@ -55,6 +57,9 @@ export function createInventoryRouter({
   stockEntry = null,
   // Notifications push : notify(match(who), { title, body, url, tag }, { exclude }) ; ne bloque jamais l'action.
   notify = () => {},
+  // Godex G300 réseau (étiquettes code-barres 42,5 × 18) : { host, port } ; null = impression serveur indisponible.
+  labelPrinter = null,
+  sendToPrinter = sendRaw,
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
@@ -195,7 +200,7 @@ export function createInventoryRouter({
 
   // Article par référence ou code-barres exact (scan), coloris de gamme compris.
   const findArticle = async (code, db = '') => {
-    const exact = String(code || '').trim().toUpperCase().slice(0, 64);
+    const exact = await canonicalScanCode(String(code || '').trim().toUpperCase().slice(0, 64), runOn(db));
     if (!exact) return null;
     const rows = await runOn(db)(`
       SELECT TOP 1 ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
@@ -288,7 +293,7 @@ export function createInventoryRouter({
           ORDER BY p.cbMarq DESC`, bp) : [];
       } else {
         const words = q.split(/\s+/).filter(Boolean).slice(0, 5);
-        const params = { exact: q.toUpperCase() };
+        const params = { exact: await canonicalScanCode(q, runQuery) };
         const conds = words.map((w, i) => {
           params[`w${i}`] = `%${w.replace(/[%_[\]]/g, '')}%`;
           return `(${REF_SQL} LIKE @w${i} OR CAST(p.AR_Design AS NVARCHAR(255)) COLLATE French_CI_AI LIKE @w${i})`;
@@ -362,6 +367,41 @@ export function createInventoryRouter({
     } catch (e) { fail(res, e, 'Recherche impossible'); }
   });
 
+  // Étiquettes code-barres 42,5 × 18 imprimées par le serveur sur la Godex réseau (le téléphone n'imprime pas).
+  // Corps : { lines: [{ ref, qty }], roll: { labelHeightMm, gapMm, offsetXMm, offsetYMm } }. Nom et prix relus dans Sage.
+  router.get('/labels/printer', need('labels.print', 'Votre compte ne peut pas imprimer d’étiquettes.'), (_req, res) => {
+    res.json({ available: !!labelPrinter?.host, name: labelPrinter?.name || 'Godex G300', host: labelPrinter?.host || '' });
+  });
+  router.post('/labels/godex', need('labels.print', 'Votre compte ne peut pas imprimer d’étiquettes.'), async (req, res) => {
+    if (!labelPrinter?.host) return res.status(503).json({ error: 'Imprimante d’étiquettes non configurée sur le serveur (GODEX_PRINTER_HOST).' });
+    const { rows, total, tooMany } = sanitizeLabelLines(req.body?.lines);
+    if (!rows.length) return res.status(400).json({ error: 'Aucune étiquette à imprimer : indiquez au moins une quantité.' });
+    if (tooMany) return res.status(400).json({ error: 'Trop d’étiquettes en une fois (500 au plus).' });
+    try {
+      const found = new Map();
+      for (const part of chunks(rows.map((r) => r.ref))) {
+        const params = {};
+        const list = await runQuery(`
+          SELECT ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name, TRY_CONVERT(float, p.AR_PrixVen) AS price
+          FROM F_ARTICLE p WHERE ${REF_SQL} IN (${inList(params, 'r', part)})`, params);
+        for (const a of list || []) found.set(a.ref, a);
+      }
+      const missing = rows.filter((r) => !found.has(r.ref)).map((r) => r.ref);
+      if (missing.length) return res.status(404).json({ error: `Introuvable dans Sage : ${missing.join(', ')}` });
+      const promos = await activePromos();
+      const items = rows.map((r) => {
+        const a = found.get(r.ref);
+        const remise = promos.get(r.ref) || 0;
+        const price = num(a.price);
+        return { ref: r.ref, name: a.name, price: remise ? Math.round(price * (1 - remise / 100)) : price, copies: r.qty };
+      });
+      const roll = req.body?.roll && typeof req.body.roll === 'object' ? req.body.roll : {};
+      await sendToPrinter({ host: labelPrinter.host, port: labelPrinter.port || 9100, data: buildGodexJob(items, roll) });
+      log({ user: userOf(req), action: 'Étiquettes · impression Godex', campaignName: '', detail: `${total} étiquette(s) : ${rows.map((r) => `${r.ref}×${r.qty}`).join(', ')}`.slice(0, 500) });
+      res.json({ ok: true, printed: total, printer: labelPrinter.name || 'Godex G300' });
+    } catch (e) { fail(res, e, 'Impression impossible'); }
+  });
+
   // Dernières ventes et réceptions d'un article (fiche de contrôle de la direction).
   router.get('/articles/:ref/documents', needManager, async (req, res) => {
     try {
@@ -417,7 +457,8 @@ export function createInventoryRouter({
     return (rows || []).map((r) => ({ no: Number(r.no), label: r.label, stock: num(r.stock) }));
   };
   // Code-barres d'un coloris (énuméré de gamme) : article et coloris en un scan.
-  const findEnumBarcode = async (code, db) => {
+  const findEnumBarcode = async (rawCode, db) => {
+    const code = await canonicalScanCode(rawCode, runOn(db));
     const rows = await runOn(db)(`
       SELECT TOP 1 UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, AG_No1) AS gammeNo
       FROM ${enumRefTable}
@@ -522,7 +563,7 @@ export function createInventoryRouter({
       const depot = await depotByName(req.query.depot, db) || (await depots(db))[0];
       if (!depot) return res.status(400).json({ error: `Aucun dépôt magasin dans ${db}.` });
       const words = q.split(/\s+/).filter(Boolean).slice(0, 5);
-      const params = { exact: q.toUpperCase(), depotNo: depot.no };
+      const params = { exact: await canonicalScanCode(q, runOn(db)), depotNo: depot.no };
       const conds = words.map((w, i) => {
         params[`w${i}`] = `%${w.replace(/[%_[\]]/g, '')}%`;
         return `(${REF_SQL} LIKE @w${i} OR CAST(p.AR_Design AS NVARCHAR(255)) COLLATE French_CI_AI LIKE @w${i})`;

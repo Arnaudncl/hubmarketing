@@ -127,10 +127,32 @@ function renderChrome() {
 }
 
 // ── Caisse ──────────────────────────────────────────────────────────────────
+// Code scanné → équivalents GS1 : un carton porte souvent un GTIN-14 (indicateur + EAN-13 avec une
+// autre clé) ou un code préfixé de 0, alors que Sage ne connaît que l'EAN-13 / UPC-A de l'article.
+// Même logique que server/modules/barcode.js.
+function gs1CheckDigit(body) {
+  let sum = 0;
+  for (let i = body.length - 1, w = 3; i >= 0; i -= 1, w = w === 3 ? 1 : 3) sum += Number(body[i]) * w;
+  return String((10 - (sum % 10)) % 10);
+}
+function barcodeCandidates(raw) {
+  const code = String(raw || '').trim();
+  if (!code) return [];
+  const out = [code];
+  if (/^\d{14}$/.test(code)) {
+    out.push(code.slice(1, 13) + gs1CheckDigit(code.slice(1, 13)));
+    if (code[0] === '0') out.push(code.slice(1));
+    if (code.startsWith('00')) out.push(code.slice(2));
+  } else if (/^0\d{12}$/.test(code)) out.push(code.slice(1));
+  else if (/^\d{12}$/.test(code)) out.push(`0${code}`);
+  return out;
+}
+const barcodeMatches = (barcode, q) => !!barcode && barcodeCandidates(q).includes(String(barcode).trim().toLowerCase());
+
 function matchingArticles() {
   const q = state.query.trim().toLowerCase();
   return ARTICLES.filter((a) => (state.family === 'Tout' || a.family === state.family)
-    && (!q || a.name.toLowerCase().includes(q) || a.ref.toLowerCase().includes(q) || a.barcode === q));
+    && (!q || a.name.toLowerCase().includes(q) || a.ref.toLowerCase().includes(q) || barcodeMatches(a.barcode, q)));
 }
 
 function renderCatalogue() {
@@ -525,7 +547,7 @@ view.addEventListener('keydown', (e) => {
   e.preventDefault();
   const q = state.query.trim().toLowerCase();
   const rows = matchingArticles();
-  const exact = ARTICLES.find((a) => a.barcode === q || a.ref.toLowerCase() === q) || (rows.length === 1 ? rows[0] : null);
+  const exact = ARTICLES.find((a) => a.barcode === q || a.ref.toLowerCase() === q) || ARTICLES.find((a) => barcodeMatches(a.barcode, q)) || (rows.length === 1 ? rows[0] : null);
   if (!exact) { if (q) toast('Aucun article unique pour cette recherche.', 'err'); return; }
   addArticle(exact);
   state.query = '';

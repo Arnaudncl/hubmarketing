@@ -90,13 +90,13 @@ export default function MobileFilterBar({ chips = [], activeCount = 0, title = "
         {actions}
       </div>
       {showSheet && (
-        <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 3000, background: "rgba(20,18,19,.5)", display: "flex", alignItems: "flex-end" }}>
+        <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 3000, background: "rgba(20,18,19,.5)", display: "flex", alignItems: "flex-end", paddingBottom: "var(--hi-tabbar-h, 0px)" }}>
           <div
             role="dialog"
             aria-modal="true"
             aria-label={title}
             onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxHeight: "86vh", overflowY: "auto", background: "#fff", color: INK, borderRadius: "22px 22px 0 0", padding: "10px 16px calc(16px + env(safe-area-inset-bottom))", display: "grid", gap: 12, boxShadow: "0 -12px 40px rgba(0,0,0,.25)" }}
+            style={{ width: "100%", maxHeight: "calc(86vh - var(--hi-tabbar-h, 0px))", overflowY: "auto", background: "#fff", color: INK, borderRadius: "22px 22px 0 0", padding: "10px 16px calc(16px + env(safe-area-inset-bottom))", display: "grid", gap: 12, boxShadow: "0 -12px 40px rgba(0,0,0,.25)" }}
           >
             <div aria-hidden="true" style={{ width: 42, height: 4, borderRadius: 2, background: "#d6d4ce", margin: "0 auto 2px" }} />
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

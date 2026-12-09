@@ -4,7 +4,7 @@
 //      recherche, le profil, l'interface 2.1 ß et la déconnexion.
 // Couleurs de la charte House : noir #231f20, jaune #FBBA00 (texte noir dessus) ; les tuiles de
 // modules reprennent les couleurs des familles de produits.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { lockBodyScroll } from "./lockBodyScroll.js";
 
 const INK = "#231f20";
@@ -74,6 +74,22 @@ export default function MobileTabBar({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const navRef = useRef(null);
+
+  // Scan toujours accessible : la barre passe au-dessus des panneaux (fiche produit, filtres…),
+  // seul le scanner caméra la recouvre. Les panneaux gardent leur bas visible grâce à --hi-tabbar-h.
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => root.style.setProperty("--hi-tabbar-h", `${navRef.current?.offsetHeight || 0}px`);
+    sync();
+    root.classList.add("hi-has-tabbar");
+    window.addEventListener("resize", sync);
+    return () => {
+      window.removeEventListener("resize", sync);
+      root.classList.remove("hi-has-tabbar");
+      root.style.removeProperty("--hi-tabbar-h");
+    };
+  }, []);
   const byId = new Map(modules.map((m) => [m.id, m]));
   const tabs = TAB_IDS.map((id) => byId.get(id)).filter(Boolean);
   const others = modules.filter((m) => !TAB_IDS.includes(m.id));
@@ -100,8 +116,9 @@ export default function MobileTabBar({
   return (
     <>
       <nav
+        ref={navRef}
         aria-label="Navigation principale"
-        style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 1200, display: "flex", alignItems: "flex-end", background: "#fff", borderTop: "1px solid #e2e1dd", boxShadow: "0 -4px 18px rgba(35,31,32,.06)", padding: "4px 6px calc(6px + env(safe-area-inset-bottom))" }}
+        style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 3100, display: "flex", alignItems: "flex-end", background: "#fff", borderTop: "1px solid #e2e1dd", boxShadow: "0 -4px 18px rgba(35,31,32,.06)", padding: "4px 6px calc(6px + env(safe-area-inset-bottom))" }}
       >
         {tabs.slice(0, 2).map(tab)}
         <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
@@ -122,7 +139,7 @@ export default function MobileTabBar({
       </nav>
 
       {open && (
-        <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(20,18,19,.5)" }}>
+        <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 3090, background: "rgba(20,18,19,.5)" }}>
           <div
             role="dialog"
             aria-modal="true"
