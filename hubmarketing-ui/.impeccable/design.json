@@ -1,0 +1,431 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T23:22:05.873Z",
+  "title": "Design System: House Insight",
+  "extensions": {
+    "colorMeta": {
+      "house-black": {
+        "role": "primary",
+        "displayName": "Noir House",
+        "canonical": "#231F20",
+        "tonalRamp": [
+          "oklch(from #231F20 15% calc(c * 0.5) h)",
+          "oklch(from #231F20 25% calc(c * 1) h)",
+          "oklch(from #231F20 35% calc(c * 1) h)",
+          "oklch(from #231F20 45% calc(c * 1) h)",
+          "oklch(from #231F20 60% calc(c * 1) h)",
+          "oklch(from #231F20 75% calc(c * 1) h)",
+          "oklch(from #231F20 88% calc(c * 1) h)",
+          "oklch(from #231F20 95% calc(c * 0.5) h)"
+        ]
+      },
+      "house-yellow": {
+        "role": "primary",
+        "displayName": "Jaune House",
+        "canonical": "#FBBA00",
+        "tonalRamp": [
+          "oklch(from #FBBA00 15% calc(c * 0.5) h)",
+          "oklch(from #FBBA00 25% calc(c * 1) h)",
+          "oklch(from #FBBA00 35% calc(c * 1) h)",
+          "oklch(from #FBBA00 45% calc(c * 1) h)",
+          "oklch(from #FBBA00 60% calc(c * 1) h)",
+          "oklch(from #FBBA00 75% calc(c * 1) h)",
+          "oklch(from #FBBA00 88% calc(c * 1) h)",
+          "oklch(from #FBBA00 95% calc(c * 0.5) h)"
+        ]
+      },
+      "paper-white": {
+        "role": "neutral",
+        "displayName": "Blanc papier",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "oklch(from #FFFFFF 15% calc(c * 0.5) h)",
+          "oklch(from #FFFFFF 25% calc(c * 1) h)",
+          "oklch(from #FFFFFF 35% calc(c * 1) h)",
+          "oklch(from #FFFFFF 45% calc(c * 1) h)",
+          "oklch(from #FFFFFF 60% calc(c * 1) h)",
+          "oklch(from #FFFFFF 75% calc(c * 1) h)",
+          "oklch(from #FFFFFF 88% calc(c * 1) h)",
+          "oklch(from #FFFFFF 95% calc(c * 0.5) h)"
+        ]
+      },
+      "cream-floor": {
+        "role": "neutral",
+        "displayName": "Sol crème",
+        "canonical": "#F5F1ED",
+        "tonalRamp": [
+          "oklch(from #F5F1ED 15% calc(c * 0.5) h)",
+          "oklch(from #F5F1ED 25% calc(c * 1) h)",
+          "oklch(from #F5F1ED 35% calc(c * 1) h)",
+          "oklch(from #F5F1ED 45% calc(c * 1) h)",
+          "oklch(from #F5F1ED 60% calc(c * 1) h)",
+          "oklch(from #F5F1ED 75% calc(c * 1) h)",
+          "oklch(from #F5F1ED 88% calc(c * 1) h)",
+          "oklch(from #F5F1ED 95% calc(c * 0.5) h)"
+        ]
+      },
+      "cream-shade": {
+        "role": "neutral",
+        "displayName": "Sol crème (ombre)",
+        "canonical": "#ECE6E1",
+        "tonalRamp": [
+          "oklch(from #ECE6E1 15% calc(c * 0.5) h)",
+          "oklch(from #ECE6E1 25% calc(c * 1) h)",
+          "oklch(from #ECE6E1 35% calc(c * 1) h)",
+          "oklch(from #ECE6E1 45% calc(c * 1) h)",
+          "oklch(from #ECE6E1 60% calc(c * 1) h)",
+          "oklch(from #ECE6E1 75% calc(c * 1) h)",
+          "oklch(from #ECE6E1 88% calc(c * 1) h)",
+          "oklch(from #ECE6E1 95% calc(c * 0.5) h)"
+        ]
+      },
+      "linen": {
+        "role": "neutral",
+        "displayName": "Lin",
+        "canonical": "#F4F1EC",
+        "tonalRamp": [
+          "oklch(from #F4F1EC 15% calc(c * 0.5) h)",
+          "oklch(from #F4F1EC 25% calc(c * 1) h)",
+          "oklch(from #F4F1EC 35% calc(c * 1) h)",
+          "oklch(from #F4F1EC 45% calc(c * 1) h)",
+          "oklch(from #F4F1EC 60% calc(c * 1) h)",
+          "oklch(from #F4F1EC 75% calc(c * 1) h)",
+          "oklch(from #F4F1EC 88% calc(c * 1) h)",
+          "oklch(from #F4F1EC 95% calc(c * 0.5) h)"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Encre atténuée",
+        "canonical": "#5B6670",
+        "tonalRamp": [
+          "oklch(from #5B6670 15% calc(c * 0.5) h)",
+          "oklch(from #5B6670 25% calc(c * 1) h)",
+          "oklch(from #5B6670 35% calc(c * 1) h)",
+          "oklch(from #5B6670 45% calc(c * 1) h)",
+          "oklch(from #5B6670 60% calc(c * 1) h)",
+          "oklch(from #5B6670 75% calc(c * 1) h)",
+          "oklch(from #5B6670 88% calc(c * 1) h)",
+          "oklch(from #5B6670 95% calc(c * 0.5) h)"
+        ]
+      },
+      "rule-line": {
+        "role": "neutral",
+        "displayName": "Trait",
+        "canonical": "rgba(35,31,32,0.08)",
+        "tonalRamp": []
+      },
+      "status-error": {
+        "role": "status",
+        "displayName": "Erreur",
+        "canonical": "#C4050F",
+        "tonalRamp": [
+          "oklch(from #C4050F 15% calc(c * 0.5) h)",
+          "oklch(from #C4050F 25% calc(c * 1) h)",
+          "oklch(from #C4050F 35% calc(c * 1) h)",
+          "oklch(from #C4050F 45% calc(c * 1) h)",
+          "oklch(from #C4050F 60% calc(c * 1) h)",
+          "oklch(from #C4050F 75% calc(c * 1) h)",
+          "oklch(from #C4050F 88% calc(c * 1) h)",
+          "oklch(from #C4050F 95% calc(c * 0.5) h)"
+        ]
+      },
+      "status-warning": {
+        "role": "status",
+        "displayName": "Attention",
+        "canonical": "#A6520F",
+        "tonalRamp": [
+          "oklch(from #A6520F 15% calc(c * 0.5) h)",
+          "oklch(from #A6520F 25% calc(c * 1) h)",
+          "oklch(from #A6520F 35% calc(c * 1) h)",
+          "oklch(from #A6520F 45% calc(c * 1) h)",
+          "oklch(from #A6520F 60% calc(c * 1) h)",
+          "oklch(from #A6520F 75% calc(c * 1) h)",
+          "oklch(from #A6520F 88% calc(c * 1) h)",
+          "oklch(from #A6520F 95% calc(c * 0.5) h)"
+        ]
+      },
+      "status-ok": {
+        "role": "status",
+        "displayName": "OK",
+        "canonical": "#13784B",
+        "tonalRamp": [
+          "oklch(from #13784B 15% calc(c * 0.5) h)",
+          "oklch(from #13784B 25% calc(c * 1) h)",
+          "oklch(from #13784B 35% calc(c * 1) h)",
+          "oklch(from #13784B 45% calc(c * 1) h)",
+          "oklch(from #13784B 60% calc(c * 1) h)",
+          "oklch(from #13784B 75% calc(c * 1) h)",
+          "oklch(from #13784B 88% calc(c * 1) h)",
+          "oklch(from #13784B 95% calc(c * 0.5) h)"
+        ]
+      },
+      "family-red": {
+        "role": "family",
+        "displayName": "Rouge famille",
+        "canonical": "#E30613",
+        "tonalRamp": [
+          "oklch(from #E30613 15% calc(c * 0.5) h)",
+          "oklch(from #E30613 25% calc(c * 1) h)",
+          "oklch(from #E30613 35% calc(c * 1) h)",
+          "oklch(from #E30613 45% calc(c * 1) h)",
+          "oklch(from #E30613 60% calc(c * 1) h)",
+          "oklch(from #E30613 75% calc(c * 1) h)",
+          "oklch(from #E30613 88% calc(c * 1) h)",
+          "oklch(from #E30613 95% calc(c * 0.5) h)"
+        ]
+      },
+      "family-turquoise": {
+        "role": "family",
+        "displayName": "Turquoise",
+        "canonical": "#00A8BE",
+        "tonalRamp": [
+          "oklch(from #00A8BE 15% calc(c * 0.5) h)",
+          "oklch(from #00A8BE 25% calc(c * 1) h)",
+          "oklch(from #00A8BE 35% calc(c * 1) h)",
+          "oklch(from #00A8BE 45% calc(c * 1) h)",
+          "oklch(from #00A8BE 60% calc(c * 1) h)",
+          "oklch(from #00A8BE 75% calc(c * 1) h)",
+          "oklch(from #00A8BE 88% calc(c * 1) h)",
+          "oklch(from #00A8BE 95% calc(c * 0.5) h)"
+        ]
+      },
+      "family-blue": {
+        "role": "family",
+        "displayName": "Bleu",
+        "canonical": "#2699D6",
+        "tonalRamp": [
+          "oklch(from #2699D6 15% calc(c * 0.5) h)",
+          "oklch(from #2699D6 25% calc(c * 1) h)",
+          "oklch(from #2699D6 35% calc(c * 1) h)",
+          "oklch(from #2699D6 45% calc(c * 1) h)",
+          "oklch(from #2699D6 60% calc(c * 1) h)",
+          "oklch(from #2699D6 75% calc(c * 1) h)",
+          "oklch(from #2699D6 88% calc(c * 1) h)",
+          "oklch(from #2699D6 95% calc(c * 0.5) h)"
+        ]
+      },
+      "family-green": {
+        "role": "family",
+        "displayName": "Vert",
+        "canonical": "#95C11F",
+        "tonalRamp": [
+          "oklch(from #95C11F 15% calc(c * 0.5) h)",
+          "oklch(from #95C11F 25% calc(c * 1) h)",
+          "oklch(from #95C11F 35% calc(c * 1) h)",
+          "oklch(from #95C11F 45% calc(c * 1) h)",
+          "oklch(from #95C11F 60% calc(c * 1) h)",
+          "oklch(from #95C11F 75% calc(c * 1) h)",
+          "oklch(from #95C11F 88% calc(c * 1) h)",
+          "oklch(from #95C11F 95% calc(c * 0.5) h)"
+        ]
+      },
+      "family-pink": {
+        "role": "family",
+        "displayName": "Magenta",
+        "canonical": "#C7017F",
+        "tonalRamp": [
+          "oklch(from #C7017F 15% calc(c * 0.5) h)",
+          "oklch(from #C7017F 25% calc(c * 1) h)",
+          "oklch(from #C7017F 35% calc(c * 1) h)",
+          "oklch(from #C7017F 45% calc(c * 1) h)",
+          "oklch(from #C7017F 60% calc(c * 1) h)",
+          "oklch(from #C7017F 75% calc(c * 1) h)",
+          "oklch(from #C7017F 88% calc(c * 1) h)",
+          "oklch(from #C7017F 95% calc(c * 0.5) h)"
+        ]
+      },
+      "family-purple": {
+        "role": "family",
+        "displayName": "Violet",
+        "canonical": "#6859A3",
+        "tonalRamp": [
+          "oklch(from #6859A3 15% calc(c * 0.5) h)",
+          "oklch(from #6859A3 25% calc(c * 1) h)",
+          "oklch(from #6859A3 35% calc(c * 1) h)",
+          "oklch(from #6859A3 45% calc(c * 1) h)",
+          "oklch(from #6859A3 60% calc(c * 1) h)",
+          "oklch(from #6859A3 75% calc(c * 1) h)",
+          "oklch(from #6859A3 88% calc(c * 1) h)",
+          "oklch(from #6859A3 95% calc(c * 0.5) h)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Titre de vue (h1 du bandeau)."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Titre de section."
+      },
+      "kpi": {
+        "displayName": "Kpi",
+        "purpose": "Chiffre principal d'une carte."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Titre de carte, entrée de navigation."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Texte courant et cellules."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Intitulés KPI et en-têtes de colonnes, 11px minimum."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Réf., réf. fournisseur, n° de pièce."
+      }
+    },
+    "shadows": [
+      {
+        "name": "floating",
+        "value": "0 16px 42px rgba(0,0,0,.24)",
+        "purpose": "Menus, résultats de recherche, infobulles."
+      },
+      {
+        "name": "dialog",
+        "value": "0 25px 60px rgba(0,0,0,.35)",
+        "purpose": "Fenêtres modales."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-standard",
+        "value": "cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "Transitions d'interface, 150–250 ms."
+      },
+      {
+        "name": "tooltip-delay",
+        "value": "350ms",
+        "purpose": "Délai d'affichage des infobulles du rail."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile",
+        "value": "768px"
+      },
+      {
+        "name": "compact-header",
+        "value": "960px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Bouton principal",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Action principale neutre.",
+      "html": "<button class=\"ds-btn-primary\">Actualiser</button>",
+      "css": ".ds-btn-primary{font-family:Jost,system-ui,sans-serif;height:36px;padding:0 16px;border-radius:999px;border:0;background:#231F20;color:#fff;font-weight:700;font-size:13px;cursor:pointer}.ds-btn-primary:hover{background:#000}.ds-btn-primary:focus-visible{outline:2px solid #FBBA00;outline-offset:2px}.ds-btn-primary:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Bouton action",
+      "kind": "button",
+      "refersTo": "button-action",
+      "description": "Unique appel à agir de la vue.",
+      "html": "<button class=\"ds-btn-action\">Créer la campagne</button>",
+      "css": ".ds-btn-action{font-family:Jost,system-ui,sans-serif;height:36px;padding:0 16px;border-radius:999px;border:0;background:#FBBA00;color:#231F20;font-weight:700;font-size:13px;cursor:pointer}.ds-btn-action:hover{background:#e6aa00}.ds-btn-action:focus-visible{outline:2px solid #231F20;outline-offset:2px}.ds-btn-action:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Bouton secondaire",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Action secondaire, filtres de période au repos.",
+      "html": "<button class=\"ds-btn-secondary\">90j</button>",
+      "css": ".ds-btn-secondary{font-family:Jost,system-ui,sans-serif;height:36px;padding:0 12px;border-radius:999px;border:1px solid rgba(35,31,32,.14);background:#fff;color:#231F20;font-weight:700;font-size:13px;cursor:pointer}.ds-btn-secondary:hover{background:#F4F1EC}.ds-btn-secondary:focus-visible{outline:2px solid #FBBA00;outline-offset:2px}.ds-btn-secondary[aria-pressed=true]{background:#231F20;color:#fff;border-color:#231F20}"
+    },
+    {
+      "name": "Carte KPI",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Carte blanche plate avec intitulé et chiffre.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-label\">Ruptures</div><div class=\"ds-card-value\">2 910</div><div class=\"ds-card-note\">Toutes réf., sans filtre</div></div>",
+      "css": ".ds-card{font-family:Jost,system-ui,sans-serif;background:#fff;border:1px solid rgba(35,31,32,.08);border-radius:12px;padding:16px;color:#231F20;max-width:220px}.ds-card-label{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#5B6670}.ds-card-value{font-family:\"Roboto Slab\",Georgia,serif;font-weight:900;font-size:34px;line-height:1;margin-top:8px;font-variant-numeric:tabular-nums;color:#C4050F}.ds-card-note{font-size:11px;color:#5B6670;margin-top:8px}"
+    },
+    {
+      "name": "Bandeau de vue",
+      "kind": "nav",
+      "refersTo": "shell-header",
+      "description": "Bandeau noir avec h1, puce d'état et compteur.",
+      "html": "<header class=\"ds-header\"><h1>Catalogue</h1><span class=\"ds-chip\"><i></i>API en ligne</span><div class=\"ds-stat\"><span>Références</span><b>4 223</b></div></header>",
+      "css": ".ds-header{font-family:Jost,system-ui,sans-serif;display:flex;align-items:center;gap:16px;padding:12px 16px 12px 24px;border-radius:20px;background:#231F20;color:#fff}.ds-header h1{margin:0;font:900 24px/1.1 \"Roboto Slab\",Georgia,serif}.ds-chip{height:36px;padding:0 12px;border-radius:12px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600}.ds-chip i{width:8px;height:8px;border-radius:50%;background:#95C11F}.ds-stat{padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);display:grid}.ds-stat span{font-size:11px;font-weight:700}.ds-stat b{font:900 18px \"Roboto Slab\",Georgia,serif}"
+    },
+    {
+      "name": "Entrée du rail",
+      "kind": "nav",
+      "refersTo": "",
+      "description": "Entrée de navigation avec tuile à la couleur du module.",
+      "html": "<button class=\"ds-rail\" aria-label=\"Ventes\"><span class=\"ds-rail-ico\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 3v18h18\"/><path d=\"m7 14 4-4 3 3 5-6\"/></svg></span>Ventes</button><button class=\"ds-rail is-active\" aria-label=\"Accueil\" aria-current=\"page\"><span class=\"ds-rail-ico\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><path d=\"M3 11 12 4l9 7v9H3z\"/></svg></span>Accueil</button>",
+      "css": ".ds-rail{font-family:Jost,system-ui,sans-serif;display:flex;align-items:center;gap:12px;width:220px;padding:12px;border-radius:18px;border:1px solid rgba(35,31,32,.08);background:#fff;color:#231F20;font-weight:700;font-size:14px;cursor:pointer;margin-bottom:8px}.ds-rail-ico{width:38px;height:38px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;background:rgba(149,193,31,.12);color:#557010}.ds-rail:hover{border-color:#231F20}.ds-rail:focus-visible{outline:2px solid #FBBA00;outline-offset:2px}.ds-rail.is-active{background:#231F20;color:#fff;border-color:#231F20}.ds-rail.is-active .ds-rail-ico{background:rgba(255,255,255,.12);color:#FBBA00}"
+    },
+    {
+      "name": "Puce d'état",
+      "kind": "chip",
+      "refersTo": "",
+      "description": "Pastille plus mot : la couleur ne porte jamais seule l'état.",
+      "html": "<span class=\"ds-status ds-late\"><i></i>Retard</span> <span class=\"ds-status ds-ok\"><i></i>Prévu</span>",
+      "css": ".ds-status{font-family:Jost,system-ui,sans-serif;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font-size:11px;font-weight:700}.ds-status i{width:8px;height:8px;border-radius:50%}.ds-late{background:#fdecec;color:#C4050F}.ds-late i{background:#E30613}.ds-ok{background:#e8f6ee;color:#13784B}.ds-ok i{background:#21B573}"
+    }
+  ],
+  "narrative": {
+    "northStar": "La réserve du magasin",
+    "overview": "House Insight ressemble à l'arrière-boutique de House Store un jour où tout est bien rangé. Le sol est crème et chaud. Les surfaces de travail sont blanches, les étiquettes noires, et les chiffres se lisent du premier coup d'œil, comme une étiquette de prix sur un meuble. Le noir House porte la structure (bandeau, titres, boutons principaux). Le jaune House ne sert qu'à ce qui demande d'agir ou à ce qui est sélectionné.\n\nChaque module a sa couleur de famille, comme chaque rayon a son pictogramme dans le magasin. C'est un repère d'orientation, pas une décoration : la couleur marque l'icône du module et son entrée dans la navigation, jamais le texte courant ni les boutons. Le rouge, l'ambre et le vert ont un autre rôle : ils disent l'état d'un chiffre (rupture, attention, OK), toujours accompagnés d'un mot ou d'un signe.\n\nCe qu'on rejette :\n- le back-office générique bleu ardoise et cyan, qui est l'ancien design-system de type PrestaShop ;\n- le marine et l'or ;\n- l'indigo de framework ;\n- les dégradés décoratifs ;\n- les cartes posées dans d'autres cartes ;\n- les textes de développeur visibles à l'écran.",
+    "keyCharacteristics": [
+      "Sol crème, surfaces blanches plates, bordures fines (1 px), ombre seulement pour ce qui flotte.",
+      "Noir House pour la structure, jaune House pour l'action et la sélection.",
+      "Une couleur de famille par module, limitée à son icône et à sa navigation.",
+      "Titres et chiffres clés en slab (Roboto Slab), interface en Jost, références en DM Mono.",
+      "Français métier, aucun jargon technique."
+    ],
+    "rules": [
+      {
+        "name": "The Ink-On Rule",
+        "body": "Une couleur de la charte utilisée comme texte sur fond clair passe par `inkOn()`, qui en donne une version foncée (le vert #95C11F devient #557010). Sur fond sombre, elle passe par `inkOnDark()`. Une couleur claire brute n'est jamais utilisée pour du texte.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Accent Rule",
+        "body": "Un écran a un seul accent d'action : le jaune House. Le bleu, le cyan et l'indigo ne servent jamais pour un bouton ou une sélection.",
+        "section": "colors"
+      },
+      {
+        "name": "The Wayfinding Rule",
+        "body": "La couleur de famille d'un module apparaît sur son icône (pastille teintée à 8 %, pictogramme foncé via `inkOn()`) et dans sa navigation. Elle n'apparaît jamais sur un bouton, un paragraphe ou un chiffre.",
+        "section": "colors"
+      },
+      {
+        "name": "The Eleven Rule",
+        "body": "Aucun texte utile sous 11px. Le 10px est réservé aux pastilles de compteur.",
+        "section": "typography"
+      },
+      {
+        "name": "The No Nesting Rule",
+        "body": "Une carte ne contient jamais une autre carte. À l'intérieur d'une carte, on sépare avec un trait, un fond lin ou de l'espace.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do utiliser le Noir House (#231F20) pour la structure et les boutons principaux, et le Jaune House (#FBBA00) avec du texte noir pour l'unique action de la vue.",
+      "Do faire passer toute couleur de charte utilisée en texte par `inkOn()` ou `inkOnDark()`.",
+      "Do afficher « — » pendant un chargement, jamais 0.",
+      "Do indiquer le périmètre d'un chiffre (toutes références, ou filtres actifs).",
+      "Do garder un seul `h1` par vue, dans le bandeau.",
+      "Do utiliser la couleur de famille d'un module seulement sur son icône et sa navigation."
+    ],
+    "donts": [
+      "Don't utiliser l'indigo #4F46E5, le cyan #25B9D7 ou le bleu #1677FF comme accent.",
+      "Don't charger Inter, Montserrat ou Open Sans.",
+      "Don't écrire de texte utile sous 11px.",
+      "Don't poser une carte dans une carte.",
+      "Don't mettre de texte jaune ou vert clair sur fond blanc.",
+      "Don't laisser à l'écran une phrase destinée au développeur (« inspiré de ta maquette », « Shell House épuré »)."
+    ]
+  }
+}
