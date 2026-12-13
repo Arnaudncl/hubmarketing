@@ -6,6 +6,14 @@
   if (window.__hiAppbar) return;
   window.__hiAppbar = true;
 
+  // Messagerie : toute page qui a la barre d'outils a aussi la bulle (widget.js ne se charge qu'une fois).
+  if (!document.querySelector('script[src$="/chat/widget.js"]') && window.top === window) {
+    const chat = document.createElement('script');
+    chat.src = '/chat/widget.js';
+    chat.defer = true;
+    document.head.appendChild(chat);
+  }
+
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const homeHref = /^house(\.|$)/i.test(location.hostname) ? '/' : '/portail/';
   const path = location.pathname.replace(/\/+$/, '') || '/';

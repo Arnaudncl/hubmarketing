@@ -47,6 +47,8 @@ if (-not $NoServer) {
   $modules = Join-Path $serverDir 'modules'
   if (Test-Path $modules) { $code += @(Get-ChildItem -Path $modules -Recurse -File -Include '*.js', '*.mjs', '*.cjs') }
   $code = @($code | Where-Object { $_.FullName -notmatch '\\node_modules\\|\\\.offline-cache\\' })
+  # Les tests ne servent pas sur le serveur : ni envoyes, ni bloquants.
+  $code = @($code | Where-Object { $_.Name -notmatch '\.test\.[mc]?js$' })
 
   $canCompare = Test-Path (Join-Path $InstallShare 'server\index.js')
   if (-not $canCompare -and (Test-Path $InstallShare)) {

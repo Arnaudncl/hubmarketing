@@ -1,0 +1,154 @@
+/* Palier TABLETTE de House Insight + animations.
+   - Portrait (701–860 px) : l'app garde la navigation téléphone (barre du bas), mais on rend la place
+     gagnée : 2 colonnes au lieu d'une, fenêtres centrées au lieu de plein écran, vrais tableaux.
+   - Paysage (861–1280 px) : interface bureau allégée (barre du haut compacte, en-tête plus bas,
+     colonne repliée par défaut, voir App.jsx).
+   Préfixe « html body » : ces règles doivent passer devant celles du <style> injecté par App.jsx. */
+
+/* ---------- Tablette portrait ---------- */
+@media (min-width: 701px) and (max-width: 860px) {
+  html body .hi-app-shell--web-mobile .hi-global-topbar { height: 52px; padding: 0 16px; }
+  html body .hi-mobile-modules { top: 52px; padding: 10px 16px; }
+  html body .hi-app-shell--web-mobile .hi-mobile-nav-item { font-size: 10px; }
+
+  /* Carrousel de l'accueil : deux cartes visibles. */
+  html body .hi-home-carousel > * { flex-basis: calc(50% - 8px) !important; }
+  /* Blocs de l'accueil (Santé du stock, Top CA…) côte à côte. */
+  html body .hd-home div:has(> section + section) {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 12px !important;
+    align-items: start;
+  }
+
+  /* Le filet de sécurité téléphone met tout sur 1 colonne : 2 colonnes suffisent à cette largeur. */
+  html body .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: 2"],
+  html body .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: 3"],
+  html body .hi-app-shell--web-mobile .hi-web-content [style*="minmax(3"][style*="auto-fit"],
+  html body .hi-app-shell--web-mobile .hi-web-content [style*="minmax(3"][style*="auto-fill"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  html body .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(4"],
+  html body .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(5"],
+  html body .hi-app-shell--web-mobile .hi-web-content [style*="grid-template-columns: repeat(6"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+
+  /* Fenêtres : centrées avec une largeur de lecture, plus en plein écran. */
+  html body .hi-app-shell--web-mobile [style*="position: fixed"][style*="inset: 0"][style*="display: grid"] {
+    padding: 72px 24px calc(84px + env(safe-area-inset-bottom)) !important;
+    place-items: center !important;
+    align-items: center !important;
+  }
+  html body .hi-app-shell--web-mobile [style*="position: fixed"][style*="inset: 0"][style*="display: grid"] > div {
+    width: min(720px, 100%) !important;
+    max-width: 720px !important;
+    border-radius: 20px !important;
+  }
+
+  /* Tableaux des fenêtres : de vrais tableaux (défilement horizontal dans le cadre si besoin). */
+  html body .hi-app-shell--web-mobile [style*="position: fixed"] div:has(> table.hi-stack) { overflow-x: auto !important; }
+  html body .hi-app-shell--web-mobile table.hi-stack { display: table !important; }
+  html body .hi-app-shell--web-mobile table.hi-stack thead { display: table-header-group !important; }
+  html body .hi-app-shell--web-mobile table.hi-stack tbody { display: table-row-group !important; }
+  html body .hi-app-shell--web-mobile table.hi-stack tr { display: table-row !important; border: 0 !important; padding: 0; margin: 0; }
+  html body .hi-app-shell--web-mobile table.hi-stack td {
+    display: table-cell !important;
+    padding: 8px 10px !important;
+    border-bottom: 1px solid #eeeae4 !important;
+    text-align: left !important;
+  }
+  html body .hi-app-shell--web-mobile table.hi-stack td::before { content: none !important; }
+}
+
+/* ---------- Tablette paysage / petit portable ---------- */
+@media (min-width: 861px) and (max-width: 1280px) {
+  html body .hi-gt-badge,
+  html body .hi-gt-sub,
+  html body .hi-gt-search-kbd { display: none !important; }
+  html body .hi-app-shell--web-desktop .hi-global-topbar { height: 60px; padding: 0 14px; gap: 8px; }
+  html body .hi-gt-search { flex: 1 1 260px; min-width: 160px; }
+  /* Bouton flottant « ß 2.1 » (main.jsx) : il couvre le logo à cette largeur, comme sur téléphone. */
+  html body button[title^="Essayer la nouvelle interface"] { display: none !important; }
+
+  html body .hi-body-web { padding: 12px; gap: 12px; }
+  html body .hi-web-shell { gap: 12px; grid-template-columns: 230px minmax(0, 1fr); }
+  html body .hi-web-shell.hi-web-shell--collapsed { grid-template-columns: 76px minmax(0, 1fr); }
+  html body .hi-web-sidebar { padding: 14px; border-radius: 24px; }
+  html body .hi-web-brand-copy { display: none; }
+  html body .hi-web-brand-title { font-size: 26px; }
+
+  html body .hi-web-header { padding: 16px 20px; border-radius: 24px; }
+  html body .hi-web-header-title { font-size: 30px; }
+  html body .hi-web-header-text { font-size: 12px; line-height: 1.5; }
+  html body .hi-web-header-actions { min-width: 240px; gap: 8px; }
+  html body .hi-web-stat-card { padding: 10px 12px; border-radius: 16px; }
+  html body .hi-web-stat-value { font-size: 20px; }
+  html body .hi-web-panel { border-radius: 24px; }
+  html body .hi-home-row { grid-template-columns: 1fr 240px; }
+}
+
+/* ---------- Écran tactile (toutes tailles de tablette) ---------- */
+@media (pointer: coarse) and (min-width: 701px) {
+  /* Cibles au doigt : 44 px mini. */
+  html body .hi-web-tab,
+  html body .hi-mobile-module,
+  html body .hi-web-collapse-btn { min-height: 44px; }
+  html body .hi-web-collapse-btn { min-width: 44px; }
+  html body .hi-web-side-module { min-height: 52px; }
+  /* Pas d'infobulle au survol qui reste collée après un appui. */
+  html body .hi-web-side-tooltip { display: none; }
+}
+
+/* ---------- Animations ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  /* Repli / dépli de la colonne. */
+  .hi-web-shell { transition: grid-template-columns .32s cubic-bezier(.2, .8, .2, 1); }
+  .hi-web-sidebar { transition: padding .32s cubic-bezier(.2, .8, .2, 1); }
+
+  /* Changement de module : le contenu monte en fondu. */
+  .hi-web-content > *,
+  .hi-web-workspace > * { animation: hiTabletIn .36s cubic-bezier(.2, .8, .2, 1) both; }
+  .hi-web-workspace > *:nth-child(2) { animation-delay: .05s; }
+
+  /* Cartes de l'accueil : apparition en cascade. */
+  .hi-home-carousel > * { animation: hiTabletIn .42s cubic-bezier(.2, .8, .2, 1) both; }
+  .hi-home-carousel > *:nth-child(2) { animation-delay: .06s; }
+  .hi-home-carousel > *:nth-child(3) { animation-delay: .12s; }
+  .hd-home section { animation: hiTabletIn .42s cubic-bezier(.2, .8, .2, 1) both; animation-delay: .1s; }
+
+  /* Navigation : retour visuel immédiat. */
+  .hi-web-tab,
+  .hi-mobile-module,
+  .hi-mobile-nav-item,
+  .hi-web-side-module,
+  .hi-nav-item { transition: transform .16s ease, background-color .2s ease, color .2s ease, box-shadow .2s ease, border-color .2s ease; }
+  .hi-mobile-nav-item.active i,
+  .hi-mobile-nav-item.active svg { animation: hiTabletPop .32s cubic-bezier(.3, 1.6, .5, 1); }
+
+  /* Appui au doigt : léger enfoncement. */
+  @media (pointer: coarse) {
+    .hi-web-tab:active,
+    .hi-mobile-module:active,
+    .hi-mobile-nav-item:active,
+    .hi-web-side-module:active,
+    .hi-web-stat-card:active { transform: scale(.96); }
+  }
+
+  /* Fenêtres : ouverture en douceur. */
+  [style*="position: fixed"][style*="inset: 0"][style*="display: grid"] > div { animation: hiTabletModal .28s cubic-bezier(.2, .8, .2, 1) both; }
+}
+
+@keyframes hiTabletIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes hiTabletPop {
+  0% { transform: scale(.8); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+@keyframes hiTabletModal {
+  from { opacity: 0; transform: translateY(14px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}

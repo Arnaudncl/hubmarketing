@@ -16,7 +16,14 @@ export const LABEL_FORMATS = {
     // A4 portrait : 2 × 7 étiquettes jointives (une seule coupe entre deux étiquettes).
     sheet: { page: 'A4 portrait', margin: '7mm 25mm', cols: 2, rows: 7, colGapMm: 0, rowGapMm: 0 },
   },
+  // Petite étiquette code-barres (rouleau Godex G300, 203 dpi) : nom, code-barres + réf., prix, logo.
+  barcode: {
+    id: 'barcode', label: 'Étiquette code-barres 42,5 × 18 mm', short: 'code-barres 42,5×18', widthMm: 42.5, heightMm: 18,
+    sheet: { page: 'A4 portrait', margin: '10mm 20mm', cols: 4, rows: 14, colGapMm: 0, rowGapMm: 0 },
+  },
 };
+// Rouleau code-barres : page plus haute que l'étiquette (pas du rouleau) et décalages, réglables.
+export const BARCODE_ROLL_DEFAULTS = { pageHeightMm: 23, offsetXMm: 0, offsetYMm: 0 };
 export const PRINT_MODES = {
   sheet: 'Planche A4 à découper',
   roll: 'Imprimante d’étiquettes (1 par page)',
@@ -95,7 +102,45 @@ function gondoleLabel(row, { barcode }) {
   </article>`;
 }
 
+// Nom : une ligne tant que la police reste lisible, sinon deux lignes (largeur utile ~39 mm).
+function miniTitleSize(text) {
+  const len = Math.max(1, String(text || '').length);
+  const oneLine = 38 / (len * 0.7);
+  if (oneLine >= 3) return Math.min(5, oneLine);
+  return Math.max(2.1, Math.min(2.6, (38 * 2) / (len * 0.7)));
+}
+const miniPrice = (n) => (Number.isFinite(n) && n > 0 ? Math.round(n).toLocaleString('fr-FR').replace(/[  ]/g, ' ') : '—');
+
+function barcodeMiniLabel(row, { barcode }) {
+  const price = isPromo(row) ? row.discountedTtc : row.priceTtc;
+  const name = String(row.name || '').toUpperCase() || 'ARTICLE';
+  const p = miniPrice(price);
+  const priceMm = Math.min(4.6, 15 / (p.length * 0.56));
+  return `<article class="lbl bc">
+    <div class="name" style="font-size:${miniTitleSize(name).toFixed(2)}mm">${esc(name)}</div>
+    <div class="bot">
+      <div class="code"><div class="barcode">${barcode(row.ref, { mini: true })}</div><b>${esc(row.ref)}</b></div>
+      <div class="r">
+        <div class="price" style="font-size:${priceMm}mm"><span>${esc(p)}</span><sup>F</sup></div>
+        <div class="brand"><b>House.</b><i>Bien chez nous, bien chez vous !</i></div>
+      </div>
+    </div>
+  </article>`;
+}
+
 const LABEL_CSS = `
+  .lbl.bc{width:42.5mm;height:18mm;padding:.6mm 1.5mm 0;border:.2mm dashed #bbb;position:relative}
+  .bc .name{height:5.6mm;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.02;letter-spacing:-.01em;overflow:hidden;word-break:break-word}
+  .bc .bot{display:grid;grid-template-columns:21mm 1fr;column-gap:1.3mm;margin-top:.4mm;align-items:start}
+  .bc .code{display:flex;flex-direction:column;align-items:center;min-width:0}
+  .bc .barcode svg{display:block;width:21mm;height:6.8mm;shape-rendering:crispEdges}
+  .bc .code b{font-size:2.8mm;line-height:1;margin-top:.4mm;letter-spacing:.1mm}
+  .bc .r{display:flex;flex-direction:column;min-width:0}
+  .bc .price{border:.35mm solid #000;border-radius:1.6mm;height:6mm;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1;padding:0 .6mm;overflow:hidden}
+  .bc .price sup{font-size:1.8mm;margin-left:.3mm;align-self:flex-start;margin-top:.7mm}
+  .bc .brand{text-align:center;line-height:1;margin-top:.4mm}
+  .bc .brand b{font:900 2.7mm Georgia,'Times New Roman',serif;letter-spacing:-.03em;display:block}
+  .bc .brand i{display:block;font-style:normal;font-size:1.15mm;color:#c1121f;margin-top:.15mm;white-space:nowrap}
   .lbl{box-sizing:border-box;background:#fff;color:#111;font-family:Arial,Helvetica,sans-serif;overflow:hidden;border:.3mm solid #000}
   .lbl.big{width:70mm;height:200mm;display:flex;flex-direction:column}
   .big .logo{padding:6mm 6mm 3mm;text-align:center;height:21mm;box-sizing:border-box}
@@ -137,18 +182,25 @@ const LABEL_CSS = `
 
 // Document HTML complet de la fenêtre d'impression.
 // barcode(ref) -> balisage SVG (vide si le générateur n'est pas disponible).
-export function buildPrintDocument({ formatId, mode, rows, campaign, logoUrl = '', barcode = () => '' }) {
+// roll : { pageHeightMm, offsetXMm, offsetYMm } (format code-barres en rouleau uniquement).
+export function buildPrintDocument({ formatId, mode, rows, campaign, logoUrl = '', barcode = () => '', roll = {} }) {
   const format = LABEL_FORMATS[formatId] || LABEL_FORMATS.big;
   const sheet = mode !== 'roll';
   const perPage = sheet ? format.sheet.cols * format.sheet.rows : 1;
-  const render = format.id === 'gondole' ? gondoleLabel : bigLabel;
+  const render = format.id === 'gondole' ? gondoleLabel : format.id === 'barcode' ? barcodeMiniLabel : bigLabel;
   const pages = chunk(rows, perPage);
+  const num = (v, d, min, max) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d; };
+  const r = format.id === 'barcode' ? {
+    h: num(roll.pageHeightMm, BARCODE_ROLL_DEFAULTS.pageHeightMm, format.heightMm, 60),
+    x: num(roll.offsetXMm, 0, -10, 10),
+    y: num(roll.offsetYMm, 0, -10, 10),
+  } : { h: format.heightMm, x: 0, y: 0 };
   const pageCss = sheet
     ? `@page{size:${format.sheet.page};margin:${format.sheet.margin}}
        .page{display:grid;grid-template-columns:repeat(${format.sheet.cols},${format.widthMm}mm);grid-auto-rows:${format.heightMm}mm;column-gap:${format.sheet.colGapMm}mm;row-gap:${format.sheet.rowGapMm}mm;justify-content:center;align-content:start}`
-    : `@page{size:${format.widthMm}mm ${format.heightMm}mm;margin:0}
-       .page{width:${format.widthMm}mm;height:${format.heightMm}mm}
-       .page .lbl{border:0}`;
+    : `@page{size:${format.widthMm}mm ${r.h}mm;margin:0}
+       .page{width:${format.widthMm}mm;height:${r.h}mm;overflow:hidden}
+       .page .lbl{border:0 !important;transform:translate(${r.x}mm,${r.y}mm)}`;
   const title = `${format.label} · ${campaign?.name || ''}`;
   return `<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><title>${esc(title)}</title>
@@ -170,5 +222,12 @@ export function buildPrintDocument({ formatId, mode, rows, campaign, logoUrl = '
   <div id="bar"><div class="grow"><b>${esc(format.label)}</b> · ${esc(campaign?.name || '')}<br><small>${rows.length} étiquette(s) · ${pages.length} page(s) · ${esc(PRINT_MODES[sheet ? 'sheet' : 'roll'])}${sheet ? ' · imprimer à 100 % (taille réelle)' : ''}</small></div>
   <button id="printBtn" type="button">Imprimer</button></div>
   ${pages.map((p) => `<section class="page">${p.map((row) => render(row, { barcode, logoUrl, campaign })).join('')}</section>`).join('\n')}
+  ${format.id === 'barcode' ? `<script>
+    // Réduit le nom et le prix jusqu'à ce qu'ils tiennent dans leur cadre.
+    document.querySelectorAll('.lbl.bc .name, .lbl.bc .price').forEach(function (el) {
+      var fs = parseFloat(el.style.fontSize) || 4;
+      while (fs > 1.6 && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) { fs -= 0.1; el.style.fontSize = fs.toFixed(2) + 'mm'; }
+    });
+  <\/script>` : ''}
 </body></html>`;
 }

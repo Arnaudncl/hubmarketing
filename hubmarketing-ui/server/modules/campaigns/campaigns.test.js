@@ -555,6 +555,77 @@ test('API messagerie : envoi, non-lus, pièce jointe et message privé protégé
   }
 });
 
+test('API messagerie : ouverte à tous les comptes, suppression de messages et administration', async () => {
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-admin-'));
+  const access = createAccessStore({ dataDir: dir });
+  access.save({ roles: DEFAULT_ROLES, users: [
+    { username: 'user.a', role: 'gerant', auth: 'local', displayName: 'A' },
+    { username: 'user.b', role: 'gerant', auth: 'local', displayName: 'B' },
+    // Compte sans l'application Campagnes (ex. dock / magasin seul) : la messagerie lui est quand même ouverte.
+    { username: 'user.d', role: 'vendeur', auth: 'local', displayName: 'D', applicationOverrides: { campaigns: false } },
+    { username: 'boss', role: 'admin', auth: 'local', displayName: 'Boss' },
+  ] }, 'test');
+  const pwd = `Chat-${Math.random().toString(36).slice(2)}-Pwd`;
+  for (const u of ['user.a', 'user.b', 'user.d', 'boss']) access.setPassword(u, pwd, 'test');
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({
+    dataDir: dir, isServerLocal: () => false, resolveSession: () => null,
+    runReportingQuery: async () => [], isReportingEnabled: () => false,
+    salesLinesTable: 'x', salesDateColumn: 'x', salesFilterSql: '1=1', createPromotionsBatch: async () => ({ status: 200, json: {} }),
+  }));
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  const call = (p, { method = 'GET', body, cookie } = {}) => fetch(base + p, {
+    method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: body ? JSON.stringify(body) : undefined,
+  });
+  const login = async (username) => (await call('/auth/login', { method: 'POST', body: { username, password: pwd } })).headers.get('set-cookie').split(';')[0];
+  const post = async (cookie, text) => (await (await call('/chat/messages', { method: 'POST', cookie, body: { conv: 'general', text } })).json()).message;
+  try {
+    const [a, b, d, boss] = [await login('user.a'), await login('user.b'), await login('user.d'), await login('boss')];
+    // Le compte sans Campagnes n'ouvre pas les campagnes, mais a la messagerie et voit tous les comptes.
+    assert.equal((await call('/', { cookie: d })).status, 403);
+    const dBoot = await call('/chat/bootstrap', { cookie: d });
+    assert.equal(dBoot.status, 200);
+    const dJson = await dBoot.json();
+    assert.equal(dJson.me.isAdmin, false);
+    assert.deepEqual(dJson.members.map((m) => m.username).sort(), ['boss', 'user.a', 'user.b', 'user.d']);
+    assert.ok(dJson.conversations.every((c) => c.kind !== 'campaign'));
+    assert.equal((await call(`/chat/messages?conv=campaign-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`, { cookie: d })).status, 404);
+    // Suppression : l'auteur oui, un autre non, l'administrateur oui.
+    const m1 = await post(a, 'premier');
+    const m2 = await post(a, 'second');
+    const m3 = await post(d, 'troisième');
+    assert.equal((await call(`/chat/messages/${m1.id}?conv=general`, { method: 'DELETE', cookie: b })).status, 403);
+    assert.equal((await call(`/chat/messages/${m1.id}?conv=general`, { method: 'DELETE', cookie: a })).status, 200);
+    assert.equal((await call(`/chat/messages/${m1.id}?conv=general`, { method: 'DELETE', cookie: a })).status, 404);
+    assert.equal((await call(`/chat/messages/${m3.id}?conv=general`, { method: 'DELETE', cookie: boss })).status, 200);
+    const left = (await (await call('/chat/messages?conv=general', { cookie: b })).json()).messages;
+    assert.deepEqual(left.map((m) => m.id), [m2.id]);
+    // Suppression conservée après redémarrage (fichier réécrit).
+    const onDisk = fs.readFileSync(path.join(dir, 'chat', 'conversations', 'general.jsonl'), 'utf8').trim().split('\n');
+    assert.equal(onDisk.length, 1);
+    // Administration : réservée aux administrateurs ; vue d'ensemble, vidage, purge.
+    await call('/chat/messages', { method: 'POST', cookie: a, body: { conv: 'dm-user.a--user.b', text: 'privé' } });
+    assert.equal((await call('/chat/admin/overview', { cookie: a })).status, 403);
+    const ov = await (await call('/chat/admin/overview', { cookie: boss })).json();
+    assert.deepEqual(ov.conversations.map((c) => [c.id, c.count]).sort(), [['dm-user.a--user.b', 1], ['general', 1]]);
+    assert.equal(ov.conversations.find((c) => c.kind === 'dm').title, 'A ↔ B');
+    assert.equal(ov.totals.messages, 2);
+    // L'administrateur ne lit pas les messages privés des autres, mais peut vider la conversation.
+    assert.equal((await call('/chat/messages?conv=dm-user.a--user.b', { cookie: boss })).status, 404);
+    assert.equal((await call('/chat/admin/clear', { method: 'POST', cookie: a, body: { conv: 'general' } })).status, 403);
+    assert.deepEqual(await (await call('/chat/admin/clear', { method: 'POST', cookie: boss, body: { conv: 'dm-user.a--user.b' } })).json(), { ok: true, removed: 1 });
+    assert.equal((await (await call('/chat/messages?conv=dm-user.a--user.b', { cookie: a })).json()).messages.length, 0);
+    assert.equal((await call('/chat/admin/purge', { method: 'POST', cookie: boss, body: { days: 0 } })).status, 400);
+    assert.deepEqual(await (await call('/chat/admin/purge', { method: 'POST', cookie: boss, body: { days: 30 } })).json(), { ok: true, removed: 0 });
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Studio Canva : lignes produits (prix enregistré ou prix Sage actuel) et accès administrateur', async () => {
   const { campaignRows } = await import('./export.js');
   const rows = await campaignRows({ items: [

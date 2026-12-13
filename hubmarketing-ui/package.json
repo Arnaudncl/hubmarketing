@@ -1,7 +1,7 @@
 {
   "name": "hubmarketing-ui",
   "private": true,
-  "version": "1.0.213",
+  "version": "1.0.230",
   "main": "desktop/main.cjs",
   "type": "module",
   "scripts": {
@@ -20,7 +20,8 @@
     "desktop:pack:linux": "npm run build && electron-builder --linux AppImage",
     "deploy:64": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64.ps1",
     "deploy:64:ui": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64-ui.ps1",
-    "deploy:64:fast": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64-fast.ps1"
+    "deploy:64:fast": "powershell -NoProfile -ExecutionPolicy Bypass -File deploy/deploy-64-fast.ps1",
+    "vendor:barcode": "node ./scripts/build-barcode-polyfill.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
@@ -28,6 +29,7 @@
     "@imgly/background-removal": "^1.4.5",
     "@simplewebauthn/browser": "^13.3.0",
     "@simplewebauthn/server": "^13.3.3",
+    "barcode-detector": "^3.2.5",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "exceljs": "^4.4.0",
@@ -45,7 +47,8 @@
     "react-dom": "^19.2.0",
     "selfsigned": "^3.0.1",
     "web-push": "^3.6.7",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.18.5",
+    "zxing-wasm": "^3.1.8"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

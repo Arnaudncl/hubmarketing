@@ -1,3 +1,38 @@
+/* Tablette en portrait (700–1023 px) : pleine largeur et listes sur 2 colonnes, mais on garde la barre
+   du bas (pouces) au lieu du menu latéral du PC. */
+@media (min-width: 700px) and (max-width: 1023px) {
+  html, body { background: #f1f5f9; }
+  .shell { max-width: none; margin: 0; box-shadow: none; background: #f1f5f9; }
+  .topbar { padding: 12px 20px; }
+  .content { padding: 18px 20px calc(96px + env(safe-area-inset-bottom)); }
+  .bottomnav { max-width: none; left: 0; right: 0; transform: none; justify-content: center; gap: 8px; }
+  .bottomnav button, .bottomnav a { flex: 0 1 120px; font-size: 12px; }
+  .stock-results, #addResults, #invResults, #saleHistory {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start;
+  }
+  .stock-results > :not(.item), #addResults > :not(.item):not(.doc-card),
+  #invResults > :not(.item):not(.doc-card), #saleHistory > :not(.item):not(.doc-card) { grid-column: 1 / -1; }
+  .fab-search { right: 24px; }
+  .quick-search { max-width: 640px; }
+  #toasts { max-width: 560px; }
+  .modal { max-width: 560px; }
+  .modal.wide { max-width: 920px; }
+}
+
+/* Animations : cartes d'articles en cascade à l'affichage d'une liste, fenêtres en douceur. */
+@media (prefers-reduced-motion: no-preference) {
+  .stock-results > .item, #addResults > .item, #invResults > *, #saleHistory > * { animation: hiInvIn .34s cubic-bezier(.2, .8, .2, 1) both; }
+  .stock-results > .item:nth-child(2), #addResults > .item:nth-child(2) { animation-delay: .03s; }
+  .stock-results > .item:nth-child(3), #addResults > .item:nth-child(3) { animation-delay: .06s; }
+  .stock-results > .item:nth-child(4), #addResults > .item:nth-child(4) { animation-delay: .09s; }
+  .stock-results > .item:nth-child(n+5), #addResults > .item:nth-child(n+5) { animation-delay: .12s; }
+  .modal { animation: hiInvModal .26s cubic-bezier(.2, .8, .2, 1) both; }
+  .bottomnav button.on i, .bottomnav button.on svg { animation: hiInvPop .3s cubic-bezier(.3, 1.6, .5, 1); }
+}
+@keyframes hiInvIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes hiInvModal { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes hiInvPop { 0% { transform: scale(.8); } 60% { transform: scale(1.15); } 100% { transform: scale(1); } }
+
 /* Magasin sur PC (House Insight installé, navigateur d'un poste) : pleine largeur, menu à gauche,
    listes d'articles en colonnes. Chargé en dernier ; rien ne change sous 1024 px (smartphones). */
 @media (min-width: 1024px) {

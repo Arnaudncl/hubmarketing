@@ -141,11 +141,24 @@ export function confirmBox({ title, html, okLabel = 'Confirmer', okClass = 'prim
 }
 
 // ── Scanner caméra ───────────────────────────────────────────────────────────
-// Chrome / Edge Android : BarcodeDetector natif. Exige une page en HTTPS (adresse https://…:4443).
+// Chrome / Edge Android : BarcodeDetector natif. iPhone / Safari / Firefox : polyfill ZXing (WebAssembly)
+// servi par notre serveur (/inventaire/vendor/barcode-detector/, généré par `npm run vendor:barcode`).
+// La caméra exige une page en HTTPS (adresse https://…:4443).
 const BARCODE_FORMATS = ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'qr_code', 'itf'];
+let barcodePolyfill = null;
+export function ensureBarcodeDetector() {
+  if ('BarcodeDetector' in window) return Promise.resolve(true);
+  barcodePolyfill ||= import('/inventaire/vendor/barcode-detector/polyfill.js')
+    .then(() => 'BarcodeDetector' in window)
+    .catch(() => { barcodePolyfill = null; return false; });
+  return barcodePolyfill;
+}
+// Préchargé dès l'ouverture de la page : le scanner s'ouvre sans attente au premier clic.
+if (!('BarcodeDetector' in window) && navigator.mediaDevices?.getUserMedia) ensureBarcodeDetector();
 export const cameraScanSupported = () => 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
 
-export function openScanner({ title = 'Scanner un article', onCode, continuous = false }) {
+export async function openScanner({ title = 'Scanner un article', onCode, continuous = false }) {
+  await ensureBarcodeDetector();
   if (!cameraScanSupported()) {
     toast(window.isSecureContext
       ? 'Scanner caméra indisponible sur ce navigateur : utilisez Chrome, une douchette ou la saisie.'
@@ -193,7 +206,36 @@ export function openScanner({ title = 'Scanner un article', onCode, continuous =
 
 // ── Étiquettes ───────────────────────────────────────────────────────────────
 const barcodeCache = new Map();
-function barcodeSvg(ref) {
+// Étiquette code-barres 42,5 × 18 (Godex G300, 203 dpi) : chaque barre élémentaire fait un nombre
+// entier de points imprimante, sur 21 mm au plus, pour une lecture fiable à la douchette.
+const GODEX_DOT_MM = 25.4 / 203;
+const MINI_BARCODE_MAX_MM = 21;
+function miniBarcodeSvg(ref) {
+  const key = `mini:${ref}`;
+  if (barcodeCache.has(key)) return barcodeCache.get(key);
+  let out = '';
+  if (typeof window.JsBarcode === 'function') {
+    try {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      window.JsBarcode(svg, ref, { format: 'CODE128', displayValue: false, margin: 0, height: 40, width: 1 });
+      const modules = parseFloat(svg.getAttribute('width')) || 0;
+      if (modules) {
+        const dots = Math.min(3, Math.floor(MINI_BARCODE_MAX_MM / modules / GODEX_DOT_MM));
+        const moduleMm = dots >= 1 ? dots * GODEX_DOT_MM : MINI_BARCODE_MAX_MM / modules;
+        svg.setAttribute('viewBox', `0 0 ${modules} 40`);
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('style', `width:${(modules * moduleMm).toFixed(3)}mm`);
+        svg.removeAttribute('width');
+        svg.removeAttribute('height');
+        out = svg.outerHTML;
+      }
+    } catch { out = ''; }
+  }
+  barcodeCache.set(key, out);
+  return out;
+}
+function barcodeSvg(ref, opts = {}) {
+  if (opts.mini) return miniBarcodeSvg(ref);
   if (barcodeCache.has(ref)) return barcodeCache.get(ref);
   let out = '';
   if (typeof window.JsBarcode === 'function') {
@@ -214,11 +256,11 @@ function barcodeSvg(ref) {
 }
 
 // rows : [{ ref, name, family, priceTtc, remisePct, discountedTtc, qty }]
-export function printLabels({ rows, formatId, mode, title = 'Étiquettes magasin' }) {
+export function printLabels({ rows, formatId, mode, roll, title = 'Étiquettes magasin' }) {
   const copies = expandCopies(rows, (r) => r.qty);
   if (!copies.length) { toast('Aucune étiquette à imprimer : indiquez au moins une quantité.', 'err'); return; }
   const html = buildPrintDocument({
-    formatId, mode, rows: copies, campaign: { name: title }, logoUrl: `${window.location.origin}/campagnes/logo-house.png`, barcode: barcodeSvg,
+    formatId, mode, roll, rows: copies, campaign: { name: title }, logoUrl: `${window.location.origin}/campagnes/logo-house.png`, barcode: barcodeSvg,
   });
   const w = window.open('', '_blank');
   if (w) {

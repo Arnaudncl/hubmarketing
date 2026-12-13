@@ -1,61 +1,108 @@
 import { useState } from 'react';
+import { ADM, AdmBtn, AdmCheck, AdmTabs, admInput } from './AdminUI.jsx';
 
-export default function AccessRolesEditor({ roles, users, applications, permissions, onChange, colors }) {
+export default function AccessRolesEditor({ roles, users, applications, permissions, onChange }) {
   const [selected, setSelected] = useState('vendeur');
-  const [error, setError] = useState('');
+  const [tab, setTab] = useState('apps');
+  const [renaming, setRenaming] = useState(false);
   const id = roles[selected] ? selected : Object.keys(roles)[0];
   const role = roles[id];
   const admin = id === 'admin';
   const used = users.filter(u => u.role === id).length;
-  const input = {minHeight:36,border:'1px solid '+colors.border,borderRadius:8,padding:'6px 10px',background:'#fff',color:colors.ink,minWidth:0};
-  const patch = fields => onChange({...roles,[id]:{...role,...fields}});
+  const locked = ['admin', 'lecture', 'vendeur'].includes(id);
+  const patch = fields => onChange({ ...roles, [id]: { ...role, ...fields } });
   function add(copy) {
-    let n=1; while(roles['role_'+n]) n++;
-    const next='role_'+n;
-    const source=copy ? role : {permissions:[],applications:Object.fromEntries(applications.map(a=>[a.key,false])),hflowRole:'vendeur'};
-    onChange({...roles,[next]:{...source,permissions:[...(source.permissions||[])],applications:{...source.applications},label:copy ? source.label+' (copie)' : 'Nouveau rôle'}});
-    setSelected(next);setError('');
+    let n = 1; while (roles['role_' + n]) n++;
+    const next = 'role_' + n;
+    const source = copy ? role : { permissions: [], applications: Object.fromEntries(applications.map(a => [a.key, false])), hflowRole: 'vendeur' };
+    onChange({ ...roles, [next]: { ...source, permissions: [...(source.permissions || [])], applications: { ...source.applications }, label: copy ? source.label + ' (copie)' : 'Nouveau rôle' } });
+    setSelected(next); setRenaming(true);
   }
   function remove() {
-    if(used || ['admin','lecture','vendeur'].includes(id)) return;
-    if(!window.confirm('Supprimer le rôle « '+role.label+' » ?'))return;
-    const next={...roles};delete next[id];onChange(next);setSelected('vendeur');
+    if (used || locked) return;
+    if (!window.confirm('Supprimer le rôle « ' + role.label + ' » ?')) return;
+    const next = { ...roles }; delete next[id]; onChange(next); setSelected('vendeur');
   }
   function app(key, checked) {
-    const p=new Set(role.permissions||[]);
-    if(checked && key==='campaigns')p.add('view');
-    if(checked && key==='inventory' && !['inventory.count','inventory.request','inventory.validate'].some(x=>p.has(x)))p.add('inventory.count');
-    patch({applications:{...role.applications,[key]:checked},permissions:[...p]});
+    const p = new Set(role.permissions || []);
+    if (checked && key === 'campaigns') p.add('view');
+    if (checked && key === 'inventory' && !['inventory.count', 'inventory.request', 'inventory.validate'].some(x => p.has(x))) p.add('inventory.count');
+    patch({ applications: { ...role.applications, [key]: checked }, permissions: [...p] });
   }
-  if(!role) return null;
-  return <details style={{border:'1px solid '+colors.border,borderRadius:10,padding:12,marginBottom:14}} open>
-    <summary style={{fontWeight:700,cursor:'pointer'}}>Rôles et accès aux applications</summary>
-    <p style={{fontSize:12,color:colors.ivoryMuted}}>Créez un rôle, choisissez ses applications et ses actions, puis attribuez-le aux comptes. Les changements sont appliqués avec « Enregistrer ».</p>
-    <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:10}}>
-      <select aria-label="Rôle à modifier" value={id} onChange={e=>{setSelected(e.target.value);setError('');}} style={input}>{Object.entries(roles).map(([k,r])=><option key={k} value={k}>{r.label} · {users.filter(u=>u.role===k).length} compte(s)</option>)}</select>
-      <button type="button" style={input} onClick={()=>add(false)}>+ Rôle</button>
-      <button type="button" style={input} onClick={()=>add(true)}>Dupliquer</button>
-      <button type="button" style={{...input,color:colors.red,opacity:used || ['admin','lecture','vendeur'].includes(id) ? 0.45 : 1}} disabled={!!used || ['admin','lecture','vendeur'].includes(id)} title={used ? 'Réattribuez les comptes avant de supprimer ce rôle.' : 'Les rôles de base sont conservés.'} onClick={remove}>Supprimer le rôle</button>
-    </div>
-    <label style={{display:'grid',gap:4,fontSize:12,maxWidth:420}}>Nom du rôle<input aria-label="Nom du rôle" maxLength={60} value={role.label||''} onChange={e=>patch({label:e.target.value})} style={input}/></label>
-    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:8,margin:'12px 0'}}>
-      {applications.map(a=><label key={a.key} style={{display:'flex',gap:8,alignItems:'flex-start',padding:10,border:'1px solid '+colors.border,borderRadius:8,background:role.applications?.[a.key] ? '#eef8f1' : '#fff'}}>
-        <input type="checkbox" checked={admin || !!role.applications?.[a.key]} disabled={admin} onChange={e=>app(a.key,e.target.checked)}/>
-        <span><b style={{fontSize:12}}>{a.label}</b><span style={{display:'block',fontSize:11,color:colors.ivoryMuted,marginTop:3}}>{a.description}</span></span>
-      </label>)}
-    </div>
-    {!!role.applications?.hflow && <label style={{display:'grid',gap:4,fontSize:12,maxWidth:420}}>Profil dans H-Flow<select aria-label="Profil H-Flow du rôle" style={input} value={role.hflowRole||'vendeur'} disabled={admin} onChange={e=>patch({hflowRole:e.target.value})}><option value="vendeur">Vendeur</option><option value="dock">Quai / préparation</option><option value="admin">Administrateur H-Flow</option></select></label>}
-    <details style={{marginTop:12}}><summary style={{fontSize:12,fontWeight:700,cursor:'pointer'}}>Actions autorisées dans les applications</summary>
-      <p style={{fontSize:11,color:colors.ivoryMuted}}>L’accès à une application ouvre ses écrans. Ces droits déterminent les opérations possibles. L’administration donne tous les accès.</p>
-      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:8}}>
-        {permissions.filter(p=>p.key!=='hflow').map(p=><label key={p.key} style={{display:'flex',gap:7,fontSize:12}}><input type="checkbox" disabled={admin} checked={admin || (role.permissions||[]).includes(p.key)} onChange={e=>{
-          const next=new Set(role.permissions||[]);if(e.target.checked)next.add(p.key);else next.delete(p.key);
-          if(p.key==='admin' && e.target.checked && !window.confirm('Ce droit donne accès à toutes les applications et à la gestion des comptes. Continuer ?'))return;
-          patch({permissions:[...next]});
-        }}/>{p.label}</label>)}
+  if (!role) return null;
+  const card = { background: '#fff', border: `1px solid ${ADM.line}`, borderRadius: 12, padding: 18, minWidth: 0 };
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(185px,1fr) minmax(0,2.65fr)', gap: 14, alignItems: 'start' }}>
+      <div style={card}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+          <span style={{ fontSize: 15.5, fontWeight: 700, color: ADM.ink }}>Rôles</span>
+          <AdmBtn onClick={() => add(false)}>+ Rôle</AdmBtn>
+        </div>
+        <div style={{ display: 'grid', gap: 4 }}>
+          {Object.entries(roles).map(([k, r]) => {
+            const on = k === id;
+            return (
+              <button key={k} type="button" onClick={() => { setSelected(k); setRenaming(false); }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '11px 12px', borderRadius: 8, border: 'none', background: on ? ADM.accentSoft : 'transparent', color: on ? ADM.accent : ADM.ink, fontFamily: ADM.font, fontSize: 13.5, fontWeight: on ? 700 : 400, textAlign: 'left', cursor: 'pointer' }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.label || k}</span>
+                {on && <span aria-hidden="true">›</span>}
+              </button>
+            );
+          })}
+        </div>
       </div>
-    </details>
-    {admin && <p style={{fontSize:11,color:colors.green}}>Le rôle Administrateur conserve tous les accès.</p>}
-    {!!error && <p role="alert">{error}</p>}
-  </details>;
+      <div style={card}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            {renaming ? (
+              <input autoFocus aria-label="Nom du rôle" maxLength={60} value={role.label || ''} onChange={e => patch({ label: e.target.value })} onBlur={() => setRenaming(false)} onKeyDown={e => { if (e.key === 'Enter') setRenaming(false); }} style={{ ...admInput, fontSize: 18, fontWeight: 700, maxWidth: 360 }} />
+            ) : (
+              <button type="button" onClick={() => !admin && setRenaming(true)} title={admin ? '' : 'Renommer'} style={{ border: 'none', background: 'transparent', padding: 0, fontFamily: ADM.font, fontSize: 19, fontWeight: 700, color: ADM.ink, cursor: admin ? 'default' : 'text', textAlign: 'left' }}>{role.label || id}</button>
+            )}
+            <div style={{ fontSize: 13, color: ADM.muted, marginTop: 8 }}>{used} compte{used > 1 ? 's' : ''} associé{used > 1 ? 's' : ''}</div>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <AdmBtn onClick={() => add(true)}>Dupliquer le rôle</AdmBtn>
+            {!locked && <AdmBtn kind="danger" disabled={!!used} title={used ? 'Réattribuez les comptes avant de supprimer ce rôle.' : ''} onClick={remove}>Supprimer</AdmBtn>}
+          </div>
+        </div>
+        <div style={{ margin: '16px 0 14px' }}>
+          <AdmTabs tabs={[['apps', 'Applications'], ['actions', 'Actions autorisées']]} value={tab} onChange={setTab} />
+        </div>
+        {tab === 'apps' ? (
+          <>
+            <div style={{ fontSize: 13, color: ADM.muted, marginBottom: 14 }}>Choisissez les applications visibles pour ce rôle.</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: '8px 14px' }}>
+              {applications.map(a => (
+                <AdmCheck key={a.key} checked={admin || !!role.applications?.[a.key]} disabled={admin} onChange={v => app(a.key, v)} label={a.label} />
+              ))}
+            </div>
+            {!!role.applications?.hflow && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginTop: 20 }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: ADM.ink }}>Profil H-Flow</span>
+                <select aria-label="Profil H-Flow du rôle" value={role.hflowRole || 'vendeur'} disabled={admin} onChange={e => patch({ hflowRole: e.target.value })} style={{ ...admInput, width: 180 }}>
+                  <option value="vendeur">Vendeur</option>
+                  <option value="dock">Quai / préparation</option>
+                  <option value="admin">Administrateur H-Flow</option>
+                </select>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div style={{ fontSize: 13, color: ADM.muted, marginBottom: 14 }}>L’accès à une application ouvre ses écrans. Ces droits déterminent les opérations possibles.</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '9px' }}>
+              {permissions.filter(p => p.key !== 'hflow').map(p => (
+                <AdmCheck key={p.key} disabled={admin} checked={admin || (role.permissions || []).includes(p.key)} label={p.label} onChange={checked => {
+                  if (p.key === 'admin' && checked && !window.confirm('Ce droit donne accès à toutes les applications et à la gestion des comptes. Continuer ?')) return;
+                  const next = new Set(role.permissions || []); if (checked) next.add(p.key); else next.delete(p.key);
+                  patch({ permissions: [...next] });
+                }} />
+              ))}
+            </div>
+          </>
+        )}
+        {admin && <div style={{ fontSize: 12.5, color: ADM.green, marginTop: 16 }}>Le rôle Administrateur conserve tous les accès.</div>}
+      </div>
+    </div>
+  );
 }

@@ -4,6 +4,8 @@
 //   chat/conversations/<id>.jsonl  un message JSON par ligne (ajout seul)
 //   chat/reads.json                { utilisateur: { conversation: date ISO de dernière lecture } }
 //   chat/files/<uuid>              pièces jointes + chat/files/<uuid>.json (nom, type, conversation)
+// Suppression : l'auteur retire ses messages, un administrateur n'importe lequel ; le fichier de la conversation
+// est réécrit sans le message et ses pièces jointes sont effacées. Partie admin : /admin/* (administrateurs).
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -106,6 +108,43 @@ export function createChatStore({ dataDir }) {
       fs.appendFileSync(convFile(id), `${JSON.stringify(message)}\n`, 'utf8');
       return message;
     },
+    find(id, messageId) {
+      return load(id).find((m) => m.id === messageId) || null;
+    },
+    // Retire les messages choisis (keep = false) ; réécriture atomique, pièces jointes effacées. -> messages retirés
+    removeWhere(id, drop) {
+      const all = load(id);
+      const removed = all.filter(drop);
+      if (!removed.length) return [];
+      const kept = all.filter((m) => !drop(m));
+      cache.set(id, kept);
+      if (kept.length) {
+        const tmp = `${convFile(id)}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmp, kept.map((m) => `${JSON.stringify(m)}\n`).join(''), 'utf8');
+        fs.renameSync(tmp, convFile(id));
+      } else {
+        try { fs.unlinkSync(convFile(id)); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+      }
+      for (const m of removed) {
+        for (const f of m.attachments || []) {
+          if (!/^[0-9a-f-]{36}$/.test(String(f?.id))) continue;
+          for (const file of [path.join(filesDir, f.id), path.join(filesDir, `${f.id}.json`)]) {
+            try { fs.unlinkSync(file); } catch { /* déjà absent */ }
+          }
+        }
+      }
+      return removed;
+    },
+    stats(id) {
+      const all = load(id);
+      return {
+        count: all.length,
+        files: all.reduce((n, m) => n + (m.attachments?.length || 0), 0),
+        first: all[0]?.at || '',
+        last: all[all.length - 1]?.at || '',
+        authors: [...new Set(all.map((m) => m.fromName || m.from))].slice(0, 12),
+      };
+    },
     markRead(id, username, at = new Date().toISOString()) {
       reads[username] = { ...(reads[username] || {}), [id]: at };
       saveReads();
@@ -133,7 +172,7 @@ export function createChatStore({ dataDir }) {
 
 // ── API ─────────────────────────────────────────────────────────────────────
 // À monter APRÈS le contrôle d'identité du routeur Campagnes (req.campaignUser).
-export function createChatRouter({ store, listMembers, listCampaigns, log = () => {} }) {
+export function createChatRouter({ store, listMembers, listCampaigns, isAdmin = () => false, log = () => {}, logChat = () => {} }) {
   const router = express.Router();
   const clients = new Set(); // { username, res } : un par onglet connecté
   const me = (req) => {
@@ -141,11 +180,23 @@ export function createChatRouter({ store, listMembers, listCampaigns, log = () =
     // En accès local (poste serveur), le nom affiché n'est pas résolu : on le reprend des comptes.
     const displayName = req.campaignUser.displayName
       || listMembers().find((m) => m.username === username)?.displayName || username;
-    return { username, displayName };
+    return { username, displayName, isAdmin: !!isAdmin(req) };
   };
+  const adminOnly = (req, res, next) => (isAdmin(req) ? next() : res.status(403).json({ error: 'Réservé aux administrateurs.' }));
   const online = () => new Set([...clients].map((c) => c.username));
   const send = (c, event, data) => { try { c.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* client parti */ } };
-  const broadcast = (event, data, filter = () => true) => { for (const c of clients) if (filter(c.username)) send(c, event, data); };
+  const broadcast = (event, data, filter = () => true) => { for (const c of clients) if (filter(c.username, c)) send(c, event, data); };
+  // Destinataires du temps réel : participants d'un message privé ; pour une campagne, ceux qui y ont accès.
+  const audienceOf = (conv) => {
+    if (conv.kind === 'dm') return (u) => conv.users.includes(u);
+    if (conv.kind === 'campaign') return (_u, c) => !c?.req || listCampaigns(c.req).some((x) => x.id === conv.campaignId);
+    return () => true;
+  };
+  const convLabel = (id) => {
+    const conv = parseConvId(id);
+    if (conv?.kind === 'campaign') return `campagne « ${listCampaigns().find((c) => c.id === conv.campaignId)?.name || conv.campaignId} »`;
+    return conv?.kind === 'dm' ? `message privé ${conv.users.join(' / ')}` : 'Général';
+  };
   const members = (current) => {
     const list = listMembers();
     if (!list.some((m) => m.username === current.username)) list.push(current);
@@ -156,7 +207,7 @@ export function createChatRouter({ store, listMembers, listCampaigns, log = () =
     const conv = parseConvId(id);
     const ok = canAccessConv(conv, user.username)
       && (conv.kind !== 'dm' || conv.users.every((u) => members(user).some((m) => m.username === u)))
-      && (conv.kind !== 'campaign' || listCampaigns().some((c) => c.id === conv.campaignId));
+      && (conv.kind !== 'campaign' || listCampaigns(req).some((c) => c.id === conv.campaignId));
     if (!ok) { res.status(404).json({ error: 'Conversation introuvable.' }); return null; }
     return conv;
   };
@@ -174,7 +225,7 @@ export function createChatRouter({ store, listMembers, listCampaigns, log = () =
     };
     const withMessages = new Set(store.conversationIds());
     const recent = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
-    const campaigns = listCampaigns()
+    const campaigns = listCampaigns(req)
       .filter((c) => c.endDate >= recent || withMessages.has(`campaign-${c.id}`))
       .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)))
       .map((c) => summary(`campaign-${c.id}`, { kind: 'campaign', title: c.name, campaignId: c.id, startDate: c.startDate, endDate: c.endDate }));
@@ -209,11 +260,74 @@ export function createChatRouter({ store, listMembers, listCampaigns, log = () =
       mentions: extractMentions(text, members(user)).filter((u) => u !== user.username),
     });
     store.markRead(id, user.username, message.at);
-    const campaign = conv.kind === 'campaign' ? listCampaigns().find((c) => c.id === conv.campaignId) : null;
-    const audience = conv.kind === 'dm' ? (u) => conv.users.includes(u) : () => true;
+    const campaign = conv.kind === 'campaign' ? listCampaigns(req).find((c) => c.id === conv.campaignId) : null;
+    const audience = audienceOf(conv);
     broadcast('message', { message, convTitle: conv.kind === 'general' ? 'Général' : campaign?.name || '' }, audience);
     if (campaign) log(req, 'Message', campaign, text.slice(0, 80) || 'Pièce jointe');
     res.status(201).json({ message });
+  });
+
+  // Suppression d'un message : son auteur, ou un administrateur.
+  router.delete('/messages/:id', (req, res) => {
+    const user = me(req);
+    const id = String(req.query.conv || req.body?.conv || '');
+    const conv = convFromReq(req, res, id);
+    if (!conv) return;
+    const msg = store.find(id, String(req.params.id));
+    if (!msg) return res.status(404).json({ error: 'Message introuvable.' });
+    if (msg.from !== user.username && !user.isAdmin) return res.status(403).json({ error: 'Vous ne pouvez supprimer que vos propres messages.' });
+    store.removeWhere(id, (m) => m.id === msg.id);
+    broadcast('delete', { conv: id, ids: [msg.id] }, audienceOf(conv));
+    if (msg.from !== user.username) logChat(req, 'Messagerie : message supprimé', `${convLabel(id)} · de ${msg.fromName || msg.from} · ${String(msg.text || 'pièce jointe').slice(0, 80)}`);
+    res.json({ ok: true });
+  });
+
+  // ── Administration ─────────────────────────────────────────────────────────
+  // Vue d'ensemble : toutes les conversations (messages privés compris, sans leur contenu).
+  router.get('/admin/overview', adminOnly, (req, res) => {
+    const names = new Map(listMembers().map((m) => [m.username, m.displayName || m.username]));
+    const campaigns = new Map(listCampaigns().map((c) => [c.id, c.name]));
+    const on = online();
+    const conversations = store.conversationIds().map((id) => {
+      const conv = parseConvId(id);
+      if (!conv) return null;
+      const title = conv.kind === 'general' ? 'Général'
+        : conv.kind === 'dm' ? conv.users.map((u) => names.get(u) || u).join(' ↔ ')
+          : campaigns.get(conv.campaignId) || 'Campagne supprimée';
+      return { id, kind: conv.kind, title, ...store.stats(id) };
+    }).filter((c) => c && c.count).sort((a, b) => String(b.last).localeCompare(String(a.last)));
+    res.json({
+      conversations,
+      members: listMembers().map((m) => ({ ...m, online: on.has(m.username) })),
+      totals: { messages: conversations.reduce((n, c) => n + c.count, 0), files: conversations.reduce((n, c) => n + c.files, 0) },
+    });
+  });
+  // Vider une conversation (tous ses messages et pièces jointes).
+  router.post('/admin/clear', adminOnly, (req, res) => {
+    const id = String(req.body?.conv || '');
+    const conv = parseConvId(id);
+    if (!conv) return res.status(404).json({ error: 'Conversation introuvable.' });
+    const removed = store.removeWhere(id, () => true);
+    if (removed.length) broadcast('delete', { conv: id, ids: removed.map((m) => m.id) }, audienceOf(conv));
+    logChat(req, 'Messagerie : conversation vidée', `${convLabel(id)} · ${removed.length} message(s)`);
+    res.json({ ok: true, removed: removed.length });
+  });
+  // Supprimer les messages de plus de N jours, dans toutes les conversations.
+  router.post('/admin/purge', adminOnly, (req, res) => {
+    const days = Math.floor(Number(req.body?.days));
+    if (!Number.isFinite(days) || days < 1 || days > 3650) return res.status(400).json({ error: 'Nombre de jours invalide (1 à 3650).' });
+    const before = new Date(Date.now() - days * 86_400_000).toISOString();
+    let total = 0;
+    for (const id of store.conversationIds()) {
+      const conv = parseConvId(id);
+      if (!conv) continue;
+      const removed = store.removeWhere(id, (m) => m.at < before);
+      if (!removed.length) continue;
+      total += removed.length;
+      broadcast('delete', { conv: id, ids: removed.map((m) => m.id) }, audienceOf(conv));
+    }
+    logChat(req, 'Messagerie : purge', `messages de plus de ${days} jour(s) · ${total} supprimé(s)`);
+    res.json({ ok: true, removed: total });
   });
 
   router.post('/read', (req, res) => {
@@ -237,7 +351,10 @@ export function createChatRouter({ store, listMembers, listCampaigns, log = () =
 
   router.get('/files/:id', (req, res) => {
     const meta = store.fileMeta(req.params.id);
-    if (!meta || !canAccessConv(parseConvId(meta.conv), me(req).username)) return res.status(404).json({ error: 'Fichier introuvable.' });
+    const fconv = meta && parseConvId(meta.conv);
+    const allowed = fconv && canAccessConv(fconv, me(req).username)
+      && (fconv.kind !== 'campaign' || listCampaigns(req).some((c) => c.id === fconv.campaignId));
+    if (!allowed) return res.status(404).json({ error: 'Fichier introuvable.' });
     const inline = /^(image\/|video\/|application\/pdf$)/.test(meta.type) && req.query.download !== '1';
     res.setHeader('Content-Type', meta.type);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -255,7 +372,7 @@ export function createChatRouter({ store, listMembers, listCampaigns, log = () =
       'X-Accel-Buffering': 'no',
     });
     res.write('retry: 3000\n\n');
-    const client = { username: user.username, res };
+    const client = { username: user.username, res, req };
     const wasOnline = online().has(user.username);
     clients.add(client);
     if (!wasOnline) broadcast('presence', { username: user.username, online: true });

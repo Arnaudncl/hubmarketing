@@ -190,3 +190,64 @@ table.tbl { border-collapse: separate; border-spacing: 0; width: 100%; font-size
 .sale-actions { display:grid; gap:10px; }
 .sale-fields .field { width:100%; }
 .sale-fields:disabled { opacity:.65; }
+
+/* ── DOCK : transferts entre dépôts (dock.js) ── */
+.dock-title { margin: 0; font-size: 18px; display: flex; align-items: center; gap: 8px; }
+.dock-group { margin: 18px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); display: flex; gap: 6px; align-items: center; }
+.dock-quick { display: flex; flex-wrap: wrap; gap: 8px; }
+.dock-quick .btn { flex: 1 1 150px; min-height: 48px; }
+.dock-card { display: block; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; box-shadow: var(--shadow); }
+.dock-card + .dock-card { margin-top: 8px; }
+.dock-card:active { transform: scale(.99); }
+.dock-route { font-weight: 700; margin: 4px 0 2px; display: flex; gap: 8px; align-items: center; }
+.dock-arrow { color: #FBBA00; font-weight: 900; }
+.dock-route.big { font-size: 20px; }
+.dock-steps { list-style: none; display: flex; gap: 4px; padding: 0; margin: 4px 0 0; counter-reset: step; }
+.dock-steps li { flex: 1; text-align: center; font-size: 11px; font-weight: 600; color: var(--muted); padding-top: 8px; border-top: 4px solid var(--line); }
+.dock-steps li.done { border-color: #231f20; color: #231f20; }
+.dock-steps li.on { border-color: #FBBA00; color: #231f20; }
+.dock-scanbar { display: flex; gap: 8px; position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 0; }
+.dock-scanbar .field { flex: 1; min-width: 0; min-height: 48px; font-size: 16px; }
+.dock-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.dock-kpis > div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 4px; text-align: center; }
+.dock-kpis b { display: block; font-size: 17px; }
+.dock-kpis span { font-size: 11px; color: var(--muted); }
+.dock-kpis .warn { background: var(--amber-50); border-color: #fcd34d; }
+.dock-line { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.dock .stack > .dock-line + .dock-line { margin-top: 6px; }
+.dock-line.ok { border-left-color: var(--sage); }
+.dock-line.ok .dock-state { color: var(--sage-600); }
+.dock-line.missing { border-left-color: var(--amber); background: var(--amber-50); }
+.dock-line.missing .dock-state { color: #92400e; }
+.dock-line.extra { border-left-color: var(--red); background: var(--red-50); }
+.dock-line.extra .dock-state { color: #be123c; }
+.dock-line.pending .dock-state { color: var(--muted); }
+.dock-line b { word-break: break-word; }
+.dock-qty { display: flex; flex-direction: column; align-items: center; min-width: 52px; }
+.dock-qty b { font-size: 18px; }
+.dock-num { min-width: 52px; min-height: 40px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 18px; font-weight: 800; }
+.dock-pm { display: flex; flex-direction: column; gap: 4px; }
+.dock-pm button { width: 40px; height: 34px; border: 0; border-radius: 9px; background: #231f20; color: #fff; font-size: 18px; font-weight: 800; }
+.dock-pm button:last-child { background: #FBBA00; color: #231f20; }
+.dock-pm button:disabled { opacity: .35; }
+.dock-warn { color: #be123c; font-weight: 700; }
+.dock-done { display: flex; gap: 12px; align-items: center; background: #231f20; color: #fff; border-radius: var(--radius); padding: 16px; }
+.dock-done i { color: #FBBA00; font-size: 30px; }
+.dock-done b { display: block; font-size: 22px; letter-spacing: .03em; }
+.dock-done span { color: #e5e5e5; font-size: 13px; }
+.dock-actions .btn { min-height: 50px; }
+@media (max-width: 420px) { .dock-line { flex-wrap: wrap; } .dock-line > .grow { flex-basis: 100%; } }
+/* DOCK : filtres de la liste */
+.dock-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.dock-filter { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line, #e2e8f0); background: #fff; color: #231f20; font-weight: 600; font-size: 13px; cursor: pointer; }
+.dock-filter.on { background: #231f20; border-color: #231f20; color: #fff; }
+.dock-filter .dock-count { min-width: 20px; padding: 1px 7px; border-radius: 999px; background: #FBBA00; color: #231f20; font-size: 12px; text-align: center; }
+.dock-filter:not(.on) .dock-count { background: #f1f5f9; }
+.dock-filter.on .dock-count { background: #FBBA00; }
+
+/* Messagerie (/chat/widget.js) : sur téléphone, la bulle se place au-dessus du bouton loupe (#fabSearch),
+   lui-même au-dessus de la barre du bas ; le panneau s'ouvre au-dessus de la bulle. */
+@media (max-width: 1023px) {
+  body:has(.bottomnav) #hi-chat-btn { right: 16px; bottom: calc(140px + env(safe-area-inset-bottom)); }
+  body:has(.bottomnav) #hi-chat-panel { bottom: calc(204px + env(safe-area-inset-bottom)); height: min(560px, calc(100dvh - 280px)); }
+}

@@ -4,7 +4,7 @@
 // - CAMPAIGNS_ADMINS (server.env) : comptes toujours administrateurs (évite de se retrouver bloqué).
 // - Le serveur lui-même (loopback / IP de service) est administrateur.
 import fs from 'node:fs';
-import { applicationFlags, effectiveApplications, legacyApplications, HFlowRoles } from './applications.js';
+import { applicationFlags, effectiveApplications, legacyApplications, HFlowRoles, canAccessApp } from './applications.js';
 import path from 'node:path';
 import process from 'node:process';
 import crypto from 'node:crypto';
@@ -24,6 +24,22 @@ export function verifyPassword(password, stored) {
   const actual = crypto.scryptSync(String(password), Buffer.from(saltB64, 'base64'), expected.length);
   return crypto.timingSafeEqual(actual, expected);
 }
+// Code PIN : 4 ou 6 chiffres, saisi au pavé numérique avec l'identifiant (connexion House Insight, portail)
+// ou seul au pavé du quai H-Flow, ce qui impose qu'il soit unique entre tous les comptes.
+export const PIN_PATTERN = /^(\d{4}|\d{6})$/;
+// Hachage d'un compte H-Flow ("<sel hex>:<hachage hex>", scrypt 64 octets, sel passé en texte)
+// converti au format House Insight : le même mot de passe ou code reste valable après la reprise.
+export function convertHFlowHash(stored) {
+  const [salt, hash] = String(stored || '').split(':');
+  if (!/^[0-9a-f]+$/i.test(salt || '') || !/^[0-9a-f]{128}$/i.test(hash || '')) return '';
+  return `scrypt$${Buffer.from(salt, 'utf8').toString('base64')}$${Buffer.from(hash, 'hex').toString('base64')}`;
+}
+// Identifiant House Insight tiré d'un nom de compte H-Flow ("Jean Dupont" -> "jean.dupont").
+export const usernameFromHFlow = (name) => String(name || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .toLowerCase().trim().replace(/\s+/g, '.').replace(/[^a-z0-9._-]/g, '').slice(0, 60);
+// Rôle créé à la reprise des comptes H-Flow : H-Flow seulement, profil quai par défaut.
+export const HFLOW_ONLY_ROLE = 'hflow';
+
 // Jeton de session signé (HMAC) : "<base64url(payload)>.<signature>"
 export function signSession(payload, secret) {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -140,6 +156,9 @@ export function sanitizeAccess(raw) {
     const auth = u?.auth === 'local' ? 'local' : 'windows';
     const user = { username, displayName: str(u?.displayName, 80), role, active: u?.active !== false, auth, applicationOverrides: applicationFlags(u?.applicationOverrides) };
     if (auth === 'local' && typeof u?.passwordHash === 'string' && u.passwordHash.startsWith('scrypt$')) user.passwordHash = u.passwordHash;
+    if (auth === 'local' && typeof u?.pinHash === 'string' && u.pinHash.startsWith('scrypt$')) user.pinHash = u.pinHash;
+    // Profil H-Flow propre au compte (absent = celui du rôle).
+    if (HFlowRoles.includes(u?.hflowRole)) user.hflowRole = u.hflowRole;
     // Menus de l'interface principale visibles pour ce compte (absent = menus par défaut du rôle, côté interface).
     if (Array.isArray(u?.menus)) user.menus = [...new Set(u.menus.map((m) => str(m, 40).toLowerCase()).filter((m) => /^[a-z0-9_-]+$/.test(m)))].slice(0, 60);
     users.push(user);
@@ -157,7 +176,7 @@ export function resolveAccess(access, username, { serverLocal = false, envAdmins
   const role = user && access.roles[user.role];
   if (!role) return null;
   return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, permissions: new Set(role.permissions),
-    applications: { ...role.applications, ...user.applicationOverrides }, hflowRole: role.hflowRole || 'vendeur' };
+    applications: { ...role.applications, ...user.applicationOverrides }, hflowRole: role.permissions.includes('admin') ? 'admin' : (user.hflowRole || role.hflowRole || 'vendeur') };
 }
 
 // Contrôle d'une modification des produits/remises selon les droits.
@@ -165,7 +184,7 @@ export function resolveAccess(access, username, { serverLocal = false, envAdmins
 export function publicAccess(access) {
   return {
     ...access,
-    users: (access.users || []).map(({ passwordHash, ...u }) => ({ ...u, hasPassword: !!passwordHash })),
+    users: (access.users || []).map(({ passwordHash, pinHash, ...u }) => ({ ...u, hasPassword: !!passwordHash, hasPin: !!pinHash })),
   };
 }
 
@@ -211,7 +230,7 @@ export function createAccessStore({ dataDir }) {
         }])),
         users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => {
           const prev = existing.get(normalizeUser(u?.username));
-          return { ...u, passwordHash: prev?.passwordHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus,
+          return { ...u, passwordHash: prev?.passwordHash, pinHash: prev?.pinHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus,
             applicationOverrides: u?.applicationOverrides && typeof u.applicationOverrides === 'object' ? u.applicationOverrides : prev?.applicationOverrides };
         }),
       };
@@ -229,6 +248,78 @@ export function createAccessStore({ dataDir }) {
       user.passwordHash = hashPassword(password);
       writeJson(accessFile, { ...current, updatedAt: new Date().toISOString(), updatedBy: by });
       return { ok: true };
+    },
+    // Code PIN d'un compte (vide = retiré). Unique entre tous les comptes : le pavé du quai H-Flow
+    // identifie la personne par son seul code.
+    setPin(username, pin, by) {
+      const current = this.get();
+      const name = normalizeUser(username);
+      const user = current.users.find((u) => u.username === name);
+      if (!user) return { error: 'Utilisateur introuvable : enregistrez d’abord le compte.' };
+      const value = String(pin ?? '').trim();
+      if (!value) {
+        delete user.pinHash;
+      } else {
+        if (!PIN_PATTERN.test(value)) return { error: 'Le code doit contenir exactement 4 ou 6 chiffres.' };
+        if (current.users.some((u) => u.username !== name && u.pinHash && verifyPassword(value, u.pinHash))) {
+          return { error: 'Ce code est déjà utilisé par un autre compte : choisissez-en un autre.' };
+        }
+        user.auth = 'local';
+        user.pinHash = hashPassword(value);
+      }
+      writeJson(accessFile, { ...current, updatedAt: new Date().toISOString(), updatedBy: by });
+      return { ok: true, hasPin: !!user.pinHash };
+    },
+    // Compte actif dont le code PIN correspond (pavé du quai H-Flow), ou null.
+    findByPin(pin) {
+      const value = String(pin ?? '').trim();
+      if (!PIN_PATTERN.test(value)) return null;
+      return this.get().users.find((u) => u.active && u.pinHash && verifyPassword(value, u.pinHash)) || null;
+    },
+    // Reprise des comptes H-Flow (contenu de users.json de H-Flow) : aperçu (apply=false) ou import.
+    // - compte House Insight déjà existant (même identifiant) : rattaché, rien n'est écrasé ; il reçoit
+    //   le code H-Flow s'il n'en a pas, et son profil H-Flow si son rôle n'en donne pas l'accès.
+    // - sinon : nouveau compte au rôle « H-Flow » (application H-Flow seule), profil H-Flow du compte,
+    //   mot de passe et code personnel repris tels quels (hachages convertis).
+    importHFlow(hflowUsers, { apply = false, by = '' } = {}) {
+      const current = this.get();
+      if (!current.roles[HFLOW_ONLY_ROLE]) {
+        current.roles[HFLOW_ONLY_ROLE] = {
+          label: 'H-Flow seulement', permissions: [], hflowRole: 'dock',
+          applications: Object.fromEntries(Object.keys(effectiveApplications({ isAdmin: true })).map((k) => [k, k === 'hflow'])),
+        };
+      }
+      const report = [];
+      for (const raw of Array.isArray(hflowUsers) ? hflowUsers : []) {
+        const role = HFlowRoles.includes(raw?.role) ? raw.role : 'admin';
+        const username = usernameFromHFlow(raw?.username);
+        if (!username) { report.push({ hflowUsername: String(raw?.username || ''), action: 'ignored', reason: 'Nom de compte vide.' }); continue; }
+        const password = role === 'dock' ? '' : convertHFlowHash(raw?.passwordHash);
+        const pin = convertHFlowHash(role === 'dock' ? raw?.passwordHash : raw?.codeHash);
+        const existing = current.users.find((u) => u.username === username);
+        const entry = { hflowUsername: String(raw.username), username, hflowRole: role, hasPassword: !!password, hasPin: !!pin };
+        if (existing) {
+          entry.action = 'linked';
+          const who = resolveAccess(current, username);
+          entry.alreadyHasHFlow = !!who && canAccessApp(who, 'hflow');
+          if (apply) {
+            if (pin && !existing.pinHash && existing.auth === 'local') existing.pinHash = pin;
+            if (!entry.alreadyHasHFlow) existing.applicationOverrides = { ...(existing.applicationOverrides || {}), hflow: true };
+            if (!existing.hflowRole && !(who && who.permissions.has('admin'))) existing.hflowRole = role;
+          }
+        } else {
+          entry.action = 'created';
+          if (apply) {
+            const user = { username, displayName: String(raw.username).trim().slice(0, 80), role: HFLOW_ONLY_ROLE, active: true, auth: 'local', applicationOverrides: {}, hflowRole: role };
+            if (password) user.passwordHash = password;
+            if (pin) user.pinHash = pin;
+            current.users.push(user);
+          }
+        }
+        report.push(entry);
+      }
+      if (apply) writeJson(accessFile, { ...current, updatedAt: new Date().toISOString(), updatedBy: by });
+      return { report };
     },
     log(entry) {
       try {

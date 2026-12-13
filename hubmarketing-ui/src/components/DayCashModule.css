@@ -1,0 +1,162 @@
+/* Page « Encaissement du jour » (DayCashModule.jsx). Charte House : #231f20 / #FBBA00. */
+.dcp { --ink: #231f20; --muted: #6b6566; --line: #e7e2dc; --card: #fff; --yellow: #FBBA00; --up: #047857; --down: #be123c;
+  display: grid; gap: 14px; padding: 4px 2px 24px; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 0; }
+.dcp * { box-sizing: border-box; }
+
+.dcp-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding: 20px 22px; border-radius: 24px; background: linear-gradient(135deg, #231f20 0%, #2e2527 60%, #231f20 100%); color: #fff; position: relative; overflow: hidden; }
+.dcp-head::after { content: ""; position: absolute; right: -80px; top: -90px; width: 240px; height: 240px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(251, 186, 0, .22), transparent 62%); pointer-events: none; }
+.dcp-head-copy { position: relative; z-index: 1; min-width: 0; }
+.dcp-kicker { font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--yellow); }
+.dcp-head h1 { margin: 6px 0 4px; font: 900 32px/1 'Roboto Slab', Georgia, serif; letter-spacing: -.02em; }
+.dcp-head p { margin: 0; font-size: 13px; color: rgba(255, 255, 255, .72); }
+
+.dcp-daynav { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dcp-daynav button, .dcp-daynav input { height: 40px; min-width: 40px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, .18);
+  background: rgba(255, 255, 255, .08); color: #fff; font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.dcp-daynav button { font-size: 20px; line-height: 1; display: inline-grid; place-items: center; }
+.dcp-daynav input { padding: 0 10px; color-scheme: dark; font-size: 13px; }
+.dcp-daynav button:hover:not(:disabled) { background: rgba(255, 255, 255, .16); }
+.dcp-daynav button:disabled { opacity: .35; cursor: default; }
+.dcp-daynav .dcp-today { font-size: 12px; padding: 0 12px; background: var(--yellow); color: var(--ink); border-color: var(--yellow); }
+
+.dcp-error { padding: 12px 14px; border-radius: 14px; background: #fff1f2; color: var(--down); font-size: 13px; font-weight: 600; border: 1px solid #fecdd3; }
+
+.dcp-kpis { display: grid; grid-template-columns: 1.6fr repeat(3, minmax(0, 1fr)); gap: 12px; }
+.dcp-kpi { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 14px 16px; display: grid; gap: 4px; align-content: start; min-width: 0; }
+.dcp-kpi > span { font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.dcp-kpi b { font-size: 22px; font-weight: 900; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dcp-kpi em { font-style: normal; font-size: 12px; color: var(--muted); }
+.dcp-kpi--hero { background: #fffbeb; border-color: #fde68a; }
+.dcp-kpi--hero b { font-size: 36px; }
+.dcp-kpi em.is-up { color: var(--up); font-weight: 700; }
+.dcp-kpi em.is-down { color: var(--down); font-weight: 700; }
+
+.dcp-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 14px; align-items: start; }
+.dcp-card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 16px 18px; min-width: 0; }
+.dcp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.dcp-card-head h2 { margin: 0; font-size: 15px; font-weight: 800; }
+.dcp-card-head h2 small { font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 6px; }
+.dcp-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: #f5f2ee; color: var(--ink); border: 1px solid var(--line); }
+button.dcp-chip { cursor: pointer; font-family: inherit; }
+.dcp-chip.is-on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.dcp-empty { margin: 8px 0; color: var(--muted); font-size: 13px; }
+.dcp-muted { color: #b3aca6; }
+
+/* Graphique horaire */
+.dcp-chart { position: relative; }
+.dcp-chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; cursor: crosshair; }
+.dcp-chart .dcp-grid { stroke: #eee9e3; stroke-width: 1; }
+.dcp-chart .dcp-axis { stroke: #cfc8c0; stroke-width: 1; }
+.dcp-chart .dcp-tick { font-size: 11px; fill: var(--muted); }
+.dcp-chart .dcp-cross { stroke: #a8a29e; stroke-width: 1; stroke-dasharray: 3 3; }
+.dcp-tip { position: absolute; top: 4px; transform: translateX(-50%); display: grid; gap: 3px; padding: 8px 10px; border-radius: 12px;
+  background: var(--ink); color: #fff; font-size: 12px; pointer-events: none; white-space: nowrap; box-shadow: 0 10px 24px rgba(35, 31, 32, .25); }
+.dcp-tip b { font-size: 12px; }
+.dcp-tip span, .dcp-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.dcp-tip i, .dcp-legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+.dcp-tip i.is-dash, .dcp-legend i.is-dash { height: 0; background: none !important; border-top: 2px dashed; }
+.dcp-legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--muted); }
+
+/* Modes de règlement */
+.dcp-modes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.dcp-modes button { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; text-align: left;
+  padding: 10px 12px; border-radius: 14px; border: 1px solid transparent; background: #faf8f6; cursor: pointer; font: inherit; color: inherit; }
+.dcp-modes button:hover { border-color: var(--line); background: #fff; }
+.dcp-modes button.is-on { border-color: #2563eb; background: #eff4ff; }
+.dcp-mode-name { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dcp-mode-val { font-size: 13px; font-weight: 800; }
+.dcp-mode-bar { grid-column: 1 / -1; height: 8px; border-radius: 99px; background: #ece7e1; overflow: hidden; }
+.dcp-mode-bar i { display: block; height: 100%; border-radius: 99px; background: #2563eb; }
+.dcp-mode-meta { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
+
+/* Liste des règlements */
+.dcp-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dcp-tools input { height: 36px; width: 260px; max-width: 100%; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: #faf8f6; font: inherit; font-size: 13px; outline: none; }
+.dcp-tools input:focus { border-color: #2563eb; background: #fff; box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); }
+.dcp-table-wrap { overflow: auto; max-height: 560px; border-radius: 14px; border: 1px solid var(--line); }
+.dcp-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.dcp-table th { position: sticky; top: 0; z-index: 1; background: #f7f4f0; text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--muted); padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.dcp-table td { padding: 9px 12px; border-bottom: 1px solid #f1ede8; white-space: nowrap; }
+.dcp-table tr:last-child td { border-bottom: 0; }
+.dcp-table tbody tr:hover td { background: #fcfaf7; }
+.dcp-table .num { text-align: right; font-weight: 800; }
+.dcp-table .num.is-neg { color: var(--down); }
+.dcp-table .mono { font-family: 'DM Mono', ui-monospace, Consolas, monospace; font-size: 12px; }
+.dcp-mode-pill { display: inline-block; padding: 2px 9px; border-radius: 999px; background: #f1ede8; font-size: 11px; font-weight: 700; }
+.dcp-more { margin-top: 10px; width: 100%; height: 42px; border-radius: 12px; border: 1px dashed var(--line); background: #faf8f6; font: inherit; font-weight: 700; color: var(--ink); cursor: pointer; }
+
+.dcp-skel { height: 160px; border-radius: 14px; background: linear-gradient(90deg, #f1ede8, #faf8f6, #f1ede8); background-size: 200% 100%; animation: dcpSk 1.2s linear infinite; }
+.dcp-skel--chart { height: 240px; }
+
+/* Tablette paysage / petit PC */
+@media (max-width: 1180px) {
+  .dcp-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dcp-kpi--hero { grid-column: 1 / -1; }
+}
+@media (max-width: 1024px) {
+  .dcp-grid { grid-template-columns: minmax(0, 1fr); }
+  .dcp-modes { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+}
+/* Tablette portrait */
+@media (max-width: 860px) {
+  .dcp { padding: 10px 10px 24px; gap: 12px; }
+  .dcp-head { padding: 16px; border-radius: 20px; }
+  .dcp-head h1 { font-size: 26px; }
+  .dcp-kpi--hero b { font-size: 30px; }
+}
+/* Téléphone : le tableau devient une liste de cartes. */
+@media (max-width: 600px) {
+  .dcp-head { align-items: stretch; }
+  .dcp-daynav { width: 100%; }
+  .dcp-daynav input { flex: 1; min-width: 0; }
+  .dcp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dcp-kpi b { font-size: 18px; }
+  .dcp-card { padding: 14px; border-radius: 18px; }
+  .dcp-tools, .dcp-tools input { width: 100%; }
+  .dcp-tools input { font-size: 16px; }
+  .dcp-table-wrap { max-height: none; border: 0; overflow: visible; }
+  .dcp-table thead { display: none; }
+  .dcp-table, .dcp-table tbody { display: block; }
+  .dcp-table tr { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: center; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 14px; }
+  .dcp-table td { padding: 0; border: 0; }
+  .dcp-table td[data-label="Heure"] { grid-row: 1; grid-column: 1; }
+  .dcp-table td[data-label="Ticket"] { grid-row: 1; grid-column: 2; }
+  .dcp-table td[data-label="Montant"] { grid-row: 1 / span 2; grid-column: 3; font-size: 15px; }
+  .dcp-table td[data-label="Mode"] { grid-row: 2; grid-column: 1 / span 2; }
+  .dcp-table td[data-label="Règlement"], .dcp-table td[data-label="Caisse"] { display: none; }
+}
+/* Doigt : cibles plus grandes. */
+@media (pointer: coarse) {
+  .dcp-daynav button, .dcp-daynav input { height: 44px; min-width: 44px; }
+  .dcp-modes button { min-height: 56px; }
+}
+
+/* Animations */
+@media (prefers-reduced-motion: no-preference) {
+  .dcp-head, .dcp-kpi, .dcp-card { animation: dcpIn .42s cubic-bezier(.2, .8, .2, 1) both; }
+  .dcp-kpi:nth-child(2) { animation-delay: .05s; } .dcp-kpi:nth-child(3) { animation-delay: .1s; } .dcp-kpi:nth-child(4) { animation-delay: .15s; }
+  .dcp-grid .dcp-card:nth-child(2) { animation-delay: .1s; }
+  .dcp-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: dcpDraw .9s cubic-bezier(.4, 0, .2, 1) .1s forwards; }
+  .dcp-area, .dcp-line--prev { animation: dcpFade .6s ease .3s both; }
+  .dcp-dot { animation: dcpFade .3s ease .9s both; }
+  .dcp-dot.is-live { animation: dcpFade .3s ease .9s both, dcpPulse 2s ease-in-out 1.2s infinite; transform-box: fill-box; transform-origin: center; }
+  .dcp-modes li { animation: dcpIn .36s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 50ms + .1s); }
+  .dcp-mode-bar i { transform-origin: left; animation: dcpGrow .7s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 60ms + .2s); }
+  .dcp-table tbody tr { animation: dcpIn .3s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 25ms); }
+  .dcp-refresh.is-loading svg { animation: dcpSpin .8s linear infinite; }
+  .dcp-daynav button, .dcp-modes button, .dcp-chip { transition: transform .15s ease, background-color .2s ease, border-color .2s ease; }
+  .dcp-daynav button:active:not(:disabled), .dcp-modes button:active, button.dcp-chip:active { transform: scale(.96); }
+  .dcp-tip { animation: dcpFade .15s ease both; }
+}
+@media (prefers-reduced-motion: reduce) { .dcp-skel { animation: none; } }
+@keyframes dcpIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes dcpFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dcpDraw { to { stroke-dashoffset: 0; } }
+@keyframes dcpGrow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes dcpPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.35); } }
+@keyframes dcpSpin { to { transform: rotate(360deg); } }
+@keyframes dcpSk { to { background-position: -200% 0; } }

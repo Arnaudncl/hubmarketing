@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="fr">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
@@ -12,9 +12,116 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="House Insight" />
     <title>House Insight</title>
+    <!-- Écran de chargement : styles globaux (préfixe hib-), partagés avec HouseBootScreen dans App.jsx. -->
+    <style>
+      .hib-screen{box-sizing:border-box;min-height:100vh;background:#231F20;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:32px 24px;font-family:Jost,'Futura PT',system-ui,sans-serif}
+      .hib-mark{font:900 26px/1 'Roboto Slab',Arvo,Georgia,serif;letter-spacing:-.5px}
+      .hib-mark span{color:#E30613}
+      .hib-scene{width:min(240px,70vw);height:auto;display:block}
+      .hib-scene :is(line,polyline,circle,rect,path){fill:none;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+      .hib-scene g,.hib-scene circle,.hib-scene rect{transform-box:view-box}
+      .hib-man :is(line,polyline,circle){stroke:#fff}
+      .hib-obj :is(line,polyline,rect,path){stroke:#FBBA00}
+      .hib-floor{stroke:rgba(255,255,255,.22)!important}
+      .hib-screw{fill:#E30613!important;stroke:none!important}
+      .hib-bar{position:relative;width:min(280px,76vw);height:4px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden}
+      .hib-bar b{position:absolute;top:0;left:0;height:100%;border-radius:999px;background:#FBBA00;transition:width .3s ease}
+      .hib-bar.is-indeterminate b{width:35%;animation:hibSlide 1.2s ease-in-out infinite}
+      .hib-caption{max-width:300px;font-size:15px;font-weight:500;line-height:1.45;color:rgba(255,255,255,.88);text-align:center}
+      .hib-status{font-size:12.5px;color:rgba(255,255,255,.62);text-align:center}
+      @keyframes hibSlide{from{left:-35%}to{left:100%}}
+      /* Scène 1 : l'étagère et la vis en trop */
+      .hib-turn{transform-origin:96px 84px;animation:hibTurn .45s ease-in-out infinite alternate}
+      .hib-screw{animation:hibScrew 2.4s ease-out infinite}
+      @keyframes hibTurn{from{transform:rotate(-14deg)}to{transform:rotate(14deg)}}
+      @keyframes hibScrew{0%,20%{transform:translate(0,0);opacity:0}24%{opacity:1}40%{transform:translate(-22px,-38px)}58%{transform:translate(-44px,0)}70%{transform:translate(-52px,-12px)}82%,92%{transform:translate(-60px,0);opacity:1}100%{transform:translate(-60px,0);opacity:0}}
+      /* Scène 2 : le carton trop grand */
+      .hib-road{stroke-dasharray:10 12;animation:hibRoad .6s linear infinite}
+      .hib-walk{animation:hibBob .3s ease-in-out infinite alternate}
+      .hib-leg-a{transform-origin:106px 100px;animation:hibLeg .3s ease-in-out infinite alternate}
+      .hib-leg-b{transform-origin:106px 100px;animation:hibLeg .3s ease-in-out infinite alternate-reverse}
+      .hib-wobble{transform-origin:158px 112px;animation:hibWobble .6s ease-in-out infinite alternate}
+      @keyframes hibRoad{to{stroke-dashoffset:-44}}
+      @keyframes hibBob{to{transform:translateY(-2px)}}
+      @keyframes hibLeg{from{transform:rotate(-22deg)}to{transform:rotate(22deg)}}
+      @keyframes hibWobble{from{transform:rotate(-4deg)}to{transform:rotate(4deg)}}
+      /* Scène 3 : le fauteuil à l'envers */
+      .hib-flip{transform-origin:156px 91px;animation:hibFlip 2.6s ease-in-out infinite}
+      .hib-jump{animation:hibJump 2.6s ease-in-out infinite}
+      .hib-arm-l{transform-origin:76px 82px;animation:hibArmL 2.6s ease-in-out infinite}
+      .hib-arm-r{transform-origin:76px 82px;animation:hibArmR 2.6s ease-in-out infinite}
+      @keyframes hibFlip{0%,30%{transform:rotate(180deg)}42%{transform:translateY(-16px) rotate(90deg)}54%,100%{transform:rotate(0)}}
+      @keyframes hibJump{0%,58%{transform:none}66%{transform:translateY(-10px)}74%,100%{transform:none}}
+      @keyframes hibArmL{0%,30%{transform:rotate(60deg)}56%{transform:rotate(0)}64%,92%{transform:rotate(90deg)}100%{transform:rotate(60deg)}}
+      @keyframes hibArmR{0%,56%{transform:rotate(0)}64%,92%{transform:rotate(-90deg)}100%{transform:rotate(0)}}
+      @media (prefers-reduced-motion:reduce){
+        .hib-scene *{animation:none!important}
+        .hib-screw{opacity:1;transform:translate(-60px,0)}
+        .hib-bar.is-indeterminate b{animation:none;width:100%;opacity:.5}
+      }
+    </style>
+    <script>
+      // Scènes de chargement (une au hasard par chargement, gardée jusqu'à l'arrivée de l'app).
+      window.HI_BOOT_SCENES = [
+        {
+          caption: "On serre les dernières vis… il en reste toujours une en trop.",
+          svg: '<svg class="hib-scene" viewBox="0 0 240 140" aria-hidden="true">'
+            + '<line class="hib-floor" x1="16" y1="128" x2="224" y2="128"/>'
+            + '<g class="hib-obj"><rect x="140" y="46" width="64" height="82" rx="3"/><line x1="140" y1="74" x2="204" y2="74"/><line x1="140" y1="100" x2="204" y2="100"/></g>'
+            + '<g class="hib-man"><circle cx="96" cy="64" r="10"/><line x1="96" y1="74" x2="96" y2="104"/>'
+            + '<polyline points="96,104 114,110 114,128"/><polyline points="96,104 84,128 70,128"/>'
+            + '<line x1="96" y1="84" x2="80" y2="98"/>'
+            + '<g class="hib-turn"><line x1="96" y1="84" x2="124" y2="90"/></g></g>'
+            + '<g class="hib-obj"><g class="hib-turn"><polyline points="124,90 134,90 134,82"/></g></g>'
+            + '<circle class="hib-screw" cx="132" cy="122" r="4"/>'
+            + '</svg>'
+        },
+        {
+          caption: "Livraison en cours. Le carton est un peu plus grand que prévu.",
+          svg: '<svg class="hib-scene" viewBox="0 0 240 140" aria-hidden="true">'
+            + '<line class="hib-floor hib-road" x1="16" y1="128" x2="224" y2="128"/>'
+            + '<g class="hib-walk">'
+            + '<g class="hib-man"><circle cx="106" cy="60" r="10"/><line x1="106" y1="70" x2="106" y2="100"/>'
+            + '<g class="hib-leg-a"><line x1="106" y1="100" x2="106" y2="126"/></g><g class="hib-leg-b"><line x1="106" y1="100" x2="106" y2="126"/></g>'
+            + '<line x1="106" y1="78" x2="128" y2="74"/><line x1="106" y1="84" x2="128" y2="98"/></g>'
+            + '<g class="hib-obj hib-wobble"><rect x="126" y="44" width="66" height="66" rx="3"/><line x1="159" y1="44" x2="159" y2="60"/><path d="M134 98 l10 0 M134 92 l6 0"/></g>'
+            + '</g></svg>'
+        },
+        {
+          caption: "Le fauteuil était monté à l'envers. Pas de panique.",
+          svg: '<svg class="hib-scene" viewBox="0 0 240 140" aria-hidden="true">'
+            + '<line class="hib-floor" x1="16" y1="128" x2="224" y2="128"/>'
+            + '<g class="hib-obj hib-flip"><rect x="126" y="58" width="16" height="50" rx="4"/><rect x="126" y="92" width="62" height="16" rx="4"/><rect x="174" y="78" width="14" height="30" rx="4"/>'
+            + '<line x1="134" y1="108" x2="134" y2="124"/><line x1="180" y1="108" x2="180" y2="124"/></g>'
+            + '<g class="hib-man hib-jump"><circle cx="76" cy="62" r="10"/><line x1="76" y1="72" x2="76" y2="104"/>'
+            + '<polyline points="76,104 66,128"/><polyline points="76,104 86,128"/>'
+            + '<g class="hib-arm-l"><line x1="76" y1="82" x2="62" y2="98"/></g><g class="hib-arm-r"><line x1="76" y1="82" x2="90" y2="98"/></g></g>'
+            + '</svg>'
+        }
+      ];
+      window.HI_BOOT_SCENE = Math.floor(Math.random() * window.HI_BOOT_SCENES.length);
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Écran de chargement statique : visible dès le premier affichage, remplacé par React au montage
+         (même rendu que HouseBootScreen dans App.jsx, pour éviter une page blanche puis un saut). -->
+    <div id="root"><div class="hib-screen" role="status" aria-live="polite" aria-busy="true">
+      <style>body{margin:0;background:#231F20}</style>
+      <div class="hib-mark">House<span>.</span></div>
+      <div id="hib-static-scene"></div>
+      <div class="hib-bar is-indeterminate" aria-hidden="true"><b></b></div>
+      <div class="hib-caption" id="hib-static-caption">Chargement…</div>
+    </div></div>
+    <script>
+      (function () {
+        var s = window.HI_BOOT_SCENES && window.HI_BOOT_SCENES[window.HI_BOOT_SCENE];
+        if (!s) return;
+        var box = document.getElementById('hib-static-scene');
+        var cap = document.getElementById('hib-static-caption');
+        if (box) box.innerHTML = s.svg;
+        if (cap) cap.textContent = s.caption;
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
     <!-- Bulle de messagerie interne, servie par l'API à la racine (/chat/widget.js). Chargée par script :
          Vite réécrirait un src en "./chat/…", introuvable depuis /app/. -->

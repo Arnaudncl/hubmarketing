@@ -20,6 +20,7 @@ import { resolveCampaignOverlaps, withoutRefs } from './overlap.js';
 import {
   PERMISSIONS, PASSWORD_MIN_LENGTH, createAccessStore, resolveAccess, checkItemsChange, publicAccess,
   normalizeUser, verifyPassword, signSession, verifySession, isStoreRole, storeVisible, stripMargins, PREPARATION_PERMISSIONS,
+  PIN_PATTERN,
 } from './access.js';
 import QRCode from 'qrcode';
 import { buildDashboard } from './dashboard.js';
@@ -98,10 +99,17 @@ export function createCampaignsRouter({
 
   // ── Connexion par compte House Insight (avant le contrôle des droits) ───────
   // Partagée avec la connexion de l'interface principale (router.authenticate).
-  const authenticate = (rawUsername, rawPassword) => {
+  // Alerte des administrateurs (notification push) : branchée par index.js une fois le service push créé.
+  router.onSecurityAlert = null;
+  const alertAdmins = (title, body) => {
+    try { router.onSecurityAlert?.({ title, body }); } catch { /* une alerte perdue ne bloque pas la connexion */ }
+  };
+  // Identifiant + mot de passe, ou identifiant + code PIN (kind = 'pin').
+  const authenticate = (rawUsername, rawSecret, kind = 'password') => {
     const username = normalizeUser(rawUsername);
-    const password = String(rawPassword || '');
-    if (!username || !password) return { status: 400, error: 'Saisissez votre identifiant et votre mot de passe.' };
+    const secret = String(rawSecret || '');
+    const isPin = kind === 'pin';
+    if (!username || !secret) return { status: 400, error: isPin ? 'Saisissez votre identifiant et votre code.' : 'Saisissez votre identifiant et votre mot de passe.' };
     const lock = failures.get(username);
     if (lock?.until > Date.now()) {
       return { status: 429, error: `Trop d’essais. Réessayez dans ${Math.ceil((lock.until - Date.now()) / 60000)} min.` };
@@ -109,18 +117,42 @@ export function createCampaignsRouter({
     const user = accessStore.get().users.find((u) => u.username === username && u.active);
     // Compte Windows (ou inconnu ici) : seul un administrateur CAMPAIGNS_ADMINS peut encore passer par Windows.
     if (!user || user.auth !== 'local') return { status: 404, code: 'NOT_LOCAL_ACCOUNT', username, error: 'Compte House Insight inconnu.' };
-    if (!user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+    const stored = isPin ? user.pinHash : user.passwordHash;
+    if (!stored || (isPin && !PIN_PATTERN.test(secret)) || !verifyPassword(secret, stored)) {
       // Blocage écoulé : on repart de zéro (sinon une seule erreur rebloquerait 5 min).
       const count = (lock?.until ? 0 : (lock?.count || 0)) + 1;
-      failures.set(username, { count, until: count >= LOGIN_MAX_FAILURES ? Date.now() + LOGIN_LOCK_MS : 0 });
-      accessStore.log({ user: username, action: 'Connexion refusée', detail: count >= LOGIN_MAX_FAILURES ? 'compte bloqué 5 min' : `essai ${count}` });
-      return { status: 401, error: user.passwordHash ? 'Identifiant ou mot de passe incorrect.' : 'Aucun mot de passe défini pour ce compte : demandez-le à l’administrateur.' };
+      const locked = count >= LOGIN_MAX_FAILURES;
+      failures.set(username, { count, until: locked ? Date.now() + LOGIN_LOCK_MS : 0 });
+      accessStore.log({ user: username, action: 'Connexion refusée', detail: `${isPin ? 'code' : 'mot de passe'} · ${locked ? 'compte bloqué 5 min' : `essai ${count}`}` });
+      if (locked) alertAdmins('Compte bloqué', `${user.displayName || username} : ${LOGIN_MAX_FAILURES} ${isPin ? 'codes' : 'mots de passe'} erronés, connexion bloquée 5 min.`);
+      if (!stored) return { status: 401, error: isPin ? 'Aucun code défini pour ce compte : demandez-le à l’administrateur.' : 'Aucun mot de passe défini pour ce compte : demandez-le à l’administrateur.' };
+      return { status: 401, error: isPin ? 'Identifiant ou code incorrect.' : 'Identifiant ou mot de passe incorrect.' };
     }
     failures.delete(username);
-    accessStore.log({ user: user.displayName || username, action: 'Connexion' });
+    accessStore.log({ user: user.displayName || username, action: 'Connexion', detail: isPin ? 'par code' : '' });
     return { ok: true, username };
   };
   router.authenticate = authenticate;
+  // Pavé du quai H-Flow : le code seul identifie le compte. Essais limités pour tout le pavé
+  // (10 codes faux en 5 min -> pavé bloqué 5 min et administrateurs prévenus).
+  const codePad = { count: 0, since: 0, until: 0 };
+  router.authenticateCode = (rawCode) => {
+    const now = Date.now();
+    if (codePad.until > now) return { status: 429, error: `Trop de codes erronés. Réessayez dans ${Math.ceil((codePad.until - now) / 60000)} min.` };
+    if (now - codePad.since > LOGIN_LOCK_MS) { codePad.count = 0; codePad.since = now; }
+    const user = accessStore.findByPin(rawCode);
+    if (!user) {
+      codePad.count += 1;
+      if (codePad.count >= 10) {
+        codePad.until = now + LOGIN_LOCK_MS; codePad.count = 0;
+        accessStore.log({ user: 'pavé H-Flow', action: 'Connexion refusée', detail: '10 codes erronés, pavé bloqué 5 min' });
+        alertAdmins('Pavé H-Flow bloqué', '10 codes erronés en moins de 5 min au pavé du quai : bloqué 5 min.');
+      }
+      return { status: 401, error: 'Code invalide' };
+    }
+    accessStore.log({ user: user.displayName || user.username, action: 'Connexion', detail: 'pavé H-Flow' });
+    return { ok: true, username: user.username };
+  };
   router.isEnvAdmin = (name) => envAdmins.map(normalizeUser).includes(normalizeUser(name));
   // Profil de l'interface principale pour un compte : rôle, administrateur ou non, menus choisis (null = défaut du rôle).
   router.profileFor = (name, { serverLocal = false } = {}) => {
@@ -133,7 +165,8 @@ export function createCampaignsRouter({
   };
 
   router.post('/auth/login', (req, res) => {
-    const result = authenticate(req.body?.username, req.body?.password);
+    const usePin = req.body?.pin !== undefined && req.body?.pin !== null && req.body?.pin !== '';
+    const result = usePin ? authenticate(req.body?.username, req.body?.pin, 'pin') : authenticate(req.body?.username, req.body?.password);
     if (!result.ok) return res.status(result.status).json({ code: result.code, error: result.error });
     const username = result.username;
     const token = signSession({ u: username, exp: Date.now() + SESSION_HOURS * 3600_000 }, sessionSecret);
@@ -171,7 +204,9 @@ export function createCampaignsRouter({
     const { who, username, status, code, error } = identify(req);
     if (status) return res.status(status).json({ code, error });
     const session = { username };
-    if (!who || (!['/me','/me/password'].includes(req.path) && !who.permissions.has('admin') && (!canAccessApp(who, 'campaigns') || !who.permissions.has('view')))) {
+    // Messagerie : ouverte à tout compte actif, quelles que soient ses applications (filtrage des fils de campagne dans le routeur chat).
+    const chatPath = req.path === '/chat' || req.path.startsWith('/chat/');
+    if (!who || (!['/me','/me/password'].includes(req.path) && !chatPath && !who.permissions.has('admin') && (!canAccessApp(who, 'campaigns') || !who.permissions.has('view')))) {
       return res.status(403).json({
         code: 'CAMPAIGNS_FORBIDDEN',
         error: `Le compte « ${session?.username || ''} » n’a pas accès aux campagnes. Demandez l’accès à l’administrateur.`,
@@ -191,18 +226,26 @@ export function createCampaignsRouter({
     user: userFrom(req), action, campaignId: campaign?.id || '', campaignName: campaign?.name || '', detail,
   });
 
-  // Messagerie interne : comptes actifs ayant accès à la page (administrateurs CAMPAIGNS_ADMINS compris).
+  // Messagerie interne : tous les comptes actifs, quelle que soit l'application (administrateurs CAMPAIGNS_ADMINS compris).
+  // Fils de campagne : seulement pour qui a accès aux campagnes ; l'équipe de vente ne voit pas les brouillons.
+  const campaignsAccess = (who) => !!who && (who.permissions.has('admin') || (canAccessApp(who, 'campaigns') && who.permissions.has('view')));
   router.use('/chat', createChatRouter({
     store: createChatStore({ dataDir }),
     listMembers: () => {
       const access = accessStore.get();
       const names = new Set([...(access.users || []).filter((u) => u.active !== false).map((u) => u.username), ...envAdmins.map(normalizeUser)]);
       return [...names].map((name) => resolveAccess(access, name, { envAdmins }))
-        .filter((who) => who?.permissions.has('view'))
+        .filter(Boolean)
         .map((who) => ({ username: who.username, displayName: who.displayName || who.username }));
     },
-    listCampaigns: () => store.list(),
+    listCampaigns: (req) => {
+      if (!req) return store.list();
+      if (!campaignsAccess(req.campaignUser)) return [];
+      return storeUser(req) ? store.list().filter(storeVisible) : store.list();
+    },
+    isAdmin: (req) => req.campaignUser.permissions.has('admin'),
     log,
+    logChat: (req, action, detail) => accessStore.log({ user: userFrom(req), action, detail }),
   }));
 
   router.get('/me', (req, res) => {
@@ -502,6 +545,33 @@ export function createCampaignsRouter({
     failures.delete(normalizeUser(req.params.username));
     log(req, 'Mot de passe défini', null, normalizeUser(req.params.username));
     res.json({ ok: true });
+  });
+  // Code PIN d'un compte (4 ou 6 chiffres, vide = retiré).
+  router.post('/admin/users/:username/pin', need('admin'), (req, res) => {
+    const result = accessStore.setPin(req.params.username, req.body?.pin, userFrom(req));
+    if (result.error) return res.status(400).json({ error: result.error });
+    failures.delete(normalizeUser(req.params.username));
+    log(req, result.hasPin ? 'Code défini' : 'Code retiré', null, normalizeUser(req.params.username));
+    res.json(result);
+  });
+  // Reprise des comptes H-Flow (fichier users.json de H-Flow sur ce poste) : GET = aperçu, POST = import.
+  const readHFlowUsers = () => {
+    const file = String(process.env.HFLOW_USERS_FILE || 'F:/H-FLOW/server/data/users.json');
+    try { return { users: JSON.parse(fs.readFileSync(file, 'utf8')), file }; } catch (e) {
+      return { error: e?.code === 'ENOENT' ? `Comptes H-Flow introuvables (${file}). Réglez HFLOW_USERS_FILE dans server.env.` : `Lecture des comptes H-Flow impossible : ${e.message}`, file };
+    }
+  };
+  router.get('/admin/hflow-import', need('admin'), (_req, res) => {
+    const { users, error, file } = readHFlowUsers();
+    if (error) return res.status(404).json({ error, file });
+    res.json({ file, ...accessStore.importHFlow(users, { apply: false }) });
+  });
+  router.post('/admin/hflow-import', need('admin'), (req, res) => {
+    const { users, error, file } = readHFlowUsers();
+    if (error) return res.status(404).json({ error, file });
+    const result = accessStore.importHFlow(users, { apply: true, by: userFrom(req) });
+    log(req, 'Comptes H-Flow repris', null, `${result.report.filter((r) => r.action === 'created').length} créé(s), ${result.report.filter((r) => r.action === 'linked').length} rattaché(s)`);
+    res.json({ file, ...result, access: { ...publicAccess(accessStore.get()), permissions: PERMISSIONS, applications: APPLICATIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH } });
   });
   router.put('/admin/access', need('admin'), (req, res) => {
     try {

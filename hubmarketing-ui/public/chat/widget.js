@@ -7,20 +7,23 @@
   const base = new URL(document.currentScript?.src || '/chat/widget.js', location.href).origin;
   const css = `
     #hi-chat-btn { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; width: 54px; height: 54px; border-radius: 50%;
-      border: 0; background: #4f46e5; color: #fff; box-shadow: 0 8px 24px #312e8166; cursor: pointer; display: grid; place-items: center; transition: transform .15s; }
-    #hi-chat-btn:hover { transform: scale(1.06); background: #4338ca; }
+      border: 0; background: #231F20; color: #FBBA00; box-shadow: 0 8px 24px rgba(35,31,32,.35); cursor: pointer; display: grid; place-items: center; transition: transform .15s; }
+    #hi-chat-btn:hover { transform: scale(1.06); background: #000; }
+    #hi-chat-btn { touch-action: none; user-select: none; -webkit-user-select: none; }
+    #hi-chat-btn.dragging { cursor: grabbing; transform: scale(1.1); transition: none; box-shadow: 0 14px 34px #312e8188; }
     #hi-chat-btn svg { width: 25px; height: 25px; }
     #hi-chat-badge { position: absolute; top: -3px; right: -3px; min-width: 21px; height: 21px; padding: 0 6px; border-radius: 11px; background: #dc2626;
       color: #fff; font: 700 11px/21px "Segoe UI", system-ui, sans-serif; border: 2px solid #fff; display: none; }
     #hi-chat-panel { position: fixed; right: 20px; bottom: 86px; z-index: 2147483000; width: 380px; height: min(600px, calc(100vh - 110px));
       border-radius: 16px; overflow: hidden; background: #fff; box-shadow: 0 18px 50px #0f172a40; border: 1px solid #e2e8f0;
-      opacity: 0; transform: translateY(12px); pointer-events: none; transition: opacity .15s, transform .15s; }
-    #hi-chat-panel.open { opacity: 1; transform: none; pointer-events: auto; }
+      opacity: 0; transform: translateY(12px); pointer-events: none; visibility: hidden;
+      transition: opacity .15s, transform .15s, visibility 0s linear .15s; }
+    #hi-chat-panel.open { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity .15s, transform .15s, visibility 0s; }
     #hi-chat-panel { display: flex; flex-direction: column; }
     #hi-chat-panel iframe { flex: 1; min-height: 0; width: 100%; border: 0; display: block; }
     #hi-chat-close { align-self: flex-end; margin: 4px 8px; min-height: 44px; padding: 0 14px; border: 1px solid #cbd5e1;
       border-radius: 8px; background: #fff; color: #0f172a; font: 600 14px system-ui, sans-serif; cursor: pointer; }
-    #hi-chat-close:focus-visible { outline: 2px solid #4f46e5; outline-offset: 1px; }
+    #hi-chat-close:focus-visible { outline: 2px solid #231F20; outline-offset: 1px; }
     @media (max-width: 480px) { #hi-chat-panel { right: 8px; left: 8px; width: auto; bottom: 80px; } }
     /* Page hôte qui affiche son propre bouton (House Insight sur téléphone) : plus de bulle flottante. */
     html.hi-chat-docked #hi-chat-btn { display: none; }
@@ -33,7 +36,6 @@
   const btn = document.createElement('button');
   btn.id = 'hi-chat-btn';
   btn.type = 'button';
-  btn.title = 'Messagerie';
   btn.setAttribute('aria-label', 'Ouvrir la messagerie');
   btn.setAttribute('aria-controls', 'hi-chat-panel');
   btn.setAttribute('aria-expanded', 'false');
@@ -76,7 +78,83 @@
     }
     window.dispatchEvent(new Event('hi-chat-visibility'));
   };
-  btn.addEventListener('click', () => setOpen(!open, btn));
+  // --- Bulle déplaçable (souris + doigt) ; position mémorisée, double-clic = position d'origine. ---
+  const POS_KEY = 'hi-chat-btn-pos';
+  const MARGIN = 8;
+  let pos = null; // { x, y } coin haut-gauche en px, null = position par défaut (bas droite)
+  try { const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null'); if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) pos = saved; } catch { /* stockage indisponible */ }
+  const docked = () => document.documentElement.classList.contains('hi-chat-docked');
+  const clampPos = (p) => ({
+    x: Math.min(Math.max(MARGIN, p.x), Math.max(MARGIN, innerWidth - btn.offsetWidth - MARGIN)),
+    y: Math.min(Math.max(MARGIN, p.y), Math.max(MARGIN, innerHeight - btn.offsetHeight - MARGIN)),
+  });
+  const placePanel = () => {
+    const ps = panel.style;
+    ps.left = ps.right = ps.top = ps.bottom = '';
+    if (!pos || docked() || innerWidth <= 480) return;
+    const r = btn.getBoundingClientRect();
+    const w = Math.min(380, innerWidth - 2 * MARGIN);
+    let left = r.left + r.width / 2 < innerWidth / 2 ? r.left : r.right - w;
+    left = Math.min(Math.max(MARGIN, left), innerWidth - w - MARGIN);
+    ps.left = `${left}px`;
+    ps.right = 'auto';
+    // Au-dessus ou en dessous de la bulle, du côté où il y a le plus de place.
+    const above = r.top - 12 - MARGIN;
+    const below = innerHeight - r.bottom - 12 - MARGIN;
+    const h = Math.max(200, Math.min(600, Math.max(above, below)));
+    ps.height = `${h}px`;
+    if (above >= below) { ps.bottom = `${innerHeight - r.top + 12}px`; ps.top = 'auto'; }
+    else { ps.top = `${r.bottom + 12}px`; ps.bottom = 'auto'; }
+  };
+  const applyPos = () => {
+    if (pos) {
+      pos = clampPos(pos);
+      Object.assign(btn.style, { left: `${pos.x}px`, top: `${pos.y}px`, right: 'auto', bottom: 'auto' });
+    } else {
+      btn.style.left = btn.style.top = btn.style.right = btn.style.bottom = '';
+      panel.style.height = '';
+    }
+    placePanel();
+  };
+  let drag = null;
+  let justDragged = false;
+  btn.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    const r = btn.getBoundingClientRect();
+    drag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, dx: ev.clientX - r.left, dy: ev.clientY - r.top, moved: false };
+  });
+  btn.addEventListener('pointermove', (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    if (!drag.moved && Math.hypot(ev.clientX - drag.sx, ev.clientY - drag.sy) < 6) return;
+    if (!drag.moved) { drag.moved = true; btn.setPointerCapture(ev.pointerId); btn.classList.add('dragging'); }
+    pos = { x: ev.clientX - drag.dx, y: ev.clientY - drag.dy };
+    applyPos();
+  });
+  const endDrag = (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    if (drag.moved) {
+      justDragged = true;
+      setTimeout(() => { justDragged = false; }, 0);
+      btn.classList.remove('dragging');
+      try { localStorage.setItem(POS_KEY, JSON.stringify(pos)); } catch { /* stockage indisponible */ }
+    }
+    drag = null;
+  };
+  btn.addEventListener('pointerup', endDrag);
+  btn.addEventListener('pointercancel', endDrag);
+  btn.addEventListener('dblclick', () => {
+    pos = null;
+    try { localStorage.removeItem(POS_KEY); } catch { /* stockage indisponible */ }
+    applyPos();
+  });
+  addEventListener('resize', applyPos);
+  btn.title = 'Messagerie — glisser pour déplacer, double-clic pour replacer';
+  applyPos();
+
+  btn.addEventListener('click', (ev) => {
+    if (justDragged) { ev.preventDefault(); return; }
+    setOpen(!open, btn);
+  });
   close.addEventListener('click', () => setOpen(false));
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && open) setOpen(false); });
   frame.addEventListener('load', () => post({ type: 'hi-chat-visible', visible: open }));

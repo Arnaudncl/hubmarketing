@@ -108,8 +108,9 @@ svg.ic { width: 1.15em; height: 1.15em; flex: none; vertical-align: -.2em; fill:
 .cart-bar { position: fixed; left: 12px; right: 12px; bottom: calc(66px + env(safe-area-inset-bottom)); z-index: 19; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 54px; padding: 8px 8px 8px 16px; border: 0; border-radius: 14px; background: var(--ink); color: #fff; font-weight: 700; box-shadow: 0 10px 24px rgb(15 23 42 / .3); }
 .cart-bar span:last-child { padding: 8px 12px; border-radius: 10px; background: var(--green-dark); font-size: 13px; }
 
-@media (min-width: 900px) {
-  .pos { grid-template-columns: minmax(0, 1fr) 380px; }
+/* Dès la tablette en portrait (768 px), le panier reste visible à droite. */
+@media (min-width: 768px) {
+  .pos { grid-template-columns: minmax(0, 1fr) clamp(300px, 36vw, 380px); }
   .cart, .cart.open { display: flex; position: sticky; inset: auto; top: 16px; z-index: auto; flex-direction: column; background: none; padding: 0; overflow: visible; }
   .cart-bar, .cart-close { display: none !important; }
   .content { padding-bottom: 90px; }
@@ -120,7 +121,7 @@ svg.ic { width: 1.15em; height: 1.15em; flex: none; vertical-align: -.2em; fill:
 .kpi b { display: block; font-size: 22px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
 .kpi span { font-size: 11px; color: var(--muted); }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
-@media (min-width: 900px) { .columns { grid-template-columns: minmax(0, 1fr) 340px; } }
+@media (min-width: 768px) { .columns { grid-template-columns: minmax(0, 1fr) clamp(280px, 34vw, 340px); } }
 .queue-item { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .queue-item .err { color: var(--red); font-size: 12px; }
 .queue-item .warn { color: #78350f; font-size: 12px; }
@@ -165,6 +166,24 @@ dialog::backdrop { background: rgb(15 23 42 / .55); }
 .toasts { position: fixed; left: 50%; top: 12px; z-index: 60; transform: translateX(-50%); display: grid; gap: 6px; width: min(420px, calc(100vw - 24px)); pointer-events: none; }
 .toast { padding: 10px 14px; border-radius: 12px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 10px 24px rgb(15 23 42 / .3); }
 .toast.err { background: var(--red); }
+
+/* Animations : tuiles d'articles en cascade, ajout au panier, fenêtres. */
+@media (prefers-reduced-motion: no-preference) {
+  #articleGrid > .article { animation: posIn .3s cubic-bezier(.2, .8, .2, 1) both; }
+  #articleGrid > .article:nth-child(2) { animation-delay: .02s; }
+  #articleGrid > .article:nth-child(3) { animation-delay: .04s; }
+  #articleGrid > .article:nth-child(4) { animation-delay: .06s; }
+  #articleGrid > .article:nth-child(n+5) { animation-delay: .08s; }
+  #articleGrid > .article { transition: transform .14s ease, box-shadow .2s ease, border-color .2s ease; }
+  #articleGrid > .article:active { transform: scale(.96); }
+  .cart-line:last-child { animation: posIn .24s cubic-bezier(.2, .8, .2, 1) both; }
+  dialog.sheet[open] { animation: posSheet .26s cubic-bezier(.2, .8, .2, 1) both; }
+  dialog[open]::backdrop { animation: posFade .2s ease both; }
+  .toast { animation: posIn .22s cubic-bezier(.2, .8, .2, 1) both; }
+}
+@keyframes posIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes posSheet { from { opacity: 0; transform: translateY(16px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes posFade { from { opacity: 0; } to { opacity: 1; } }
 
 #printArea { display: none; }
 @media print {

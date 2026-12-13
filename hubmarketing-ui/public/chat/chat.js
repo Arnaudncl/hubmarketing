@@ -106,11 +106,13 @@ function renderThread() {
     if (newDay) html += `<div class="day">${dayLabel(msg.at)}</div>`;
     const cont = prev && !newDay && prev.from === msg.from && new Date(msg.at) - new Date(prev.at) < 5 * 60_000;
     const mine = msg.from === state.me.username;
+    const canDelete = mine || state.me.isAdmin;
     const atts = (msg.attachments || []).map((f) => (f.type.startsWith('image/')
       ? `<a href="${fileUrl(f)}" target="_blank" rel="noopener"><img src="${fileUrl(f)}" alt="${esc(f.name)}" loading="lazy"></a>`
       : `<a class="file-chip" href="${fileUrl(f, true)}"><i class="fa-regular fa-file"></i><span>${esc(f.name)}</span><small>${sizeLabel(f.size)}</small></a>`)).join('');
     html += `<div class="msg ${mine ? 'mine' : ''} ${cont ? 'cont' : ''} ${msg.mentions?.includes(state.me.username) ? 'mention-me' : ''}">
       ${mine ? '' : avatar(msg.fromName)}
+      ${canDelete ? `<button class="msg-del" type="button" data-del="${esc(msg.id)}" title="Supprimer ce message" aria-label="Supprimer ce message"><i class="fa-regular fa-trash-can"></i></button>` : ''}
       <div class="bubble">${cont ? '' : `<div class="meta">${mine ? '' : `<strong>${esc(msg.fromName)}</strong> · `}${time(msg.at)}</div>`}
         ${msg.text ? `<div class="text">${formatText(msg.text)}</div>` : ''}${atts ? `<div class="atts">${atts}</div>` : ''}</div>
     </div>`;
@@ -205,9 +207,11 @@ async function bootstrap() {
   state.convs = new Map(json.conversations.map((c) => [c.id, c]));
   sortConvs();
   $('#meName').textContent = state.me.displayName;
+  $('#adminBtn').hidden = !state.me.isAdmin;
 }
 
 async function openConv(id, { focus = true } = {}) {
+  closeAdmin();
   if (!state.convs.has(id)) id = 'general';
   state.active = id;
   local.set(LAST_KEY, id);
@@ -280,6 +284,10 @@ function connect() {
     if (msg.conv === state.active) { renderThread(); markRead(); }
     renderList();
   });
+  es.addEventListener('delete', (ev) => {
+    const { conv, ids } = JSON.parse(ev.data);
+    dropMessages(conv, ids || []);
+  });
   es.addEventListener('read', (ev) => {
     const c = state.convs.get(JSON.parse(ev.data).conv);
     if (c) { c.unread = 0; c.mentions = 0; renderList(); }
@@ -340,6 +348,105 @@ async function addFiles(files) {
     }
     renderPending();
   }
+}
+
+// ── Suppression ──────────────────────────────────────────────────────────────
+// Retire des messages de l'affichage (suppression locale ou annoncée par le serveur) et rafraîchit les aperçus.
+function dropMessages(conv, ids) {
+  const list = state.messages.get(conv);
+  if (list) state.messages.set(conv, list.filter((m) => !ids.includes(m.id)));
+  if (conv === state.active && !state.adminOpen) renderThread();
+  bootstrap().then(renderList).catch(() => {});
+  if (state.adminOpen) loadAdmin();
+}
+async function deleteMessage(id) {
+  const conv = state.active;
+  const msg = (state.messages.get(conv) || []).find((m) => m.id === id);
+  if (!msg) return;
+  const other = msg.from !== state.me.username;
+  const preview = (msg.text || 'Pièce jointe').slice(0, 80);
+  if (!confirm(`${other ? `Supprimer le message de ${msg.fromName} ?` : 'Supprimer ce message ?'}\n\n« ${preview} »\n\nIl disparaîtra pour tout le monde, pièces jointes comprises.`)) return;
+  try {
+    await api(`/messages/${encodeURIComponent(id)}?conv=${encodeURIComponent(conv)}`, { method: 'DELETE' });
+    dropMessages(conv, [id]);
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    alert(e.message);
+  }
+}
+
+// ── Administration (administrateurs) ─────────────────────────────────────────
+const KIND_LABEL = { general: 'Canal', dm: 'Message privé', campaign: 'Campagne' };
+const dateTime = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
+function openAdmin() {
+  state.adminOpen = true;
+  state.active = '';
+  $('#app').classList.add('in-thread', 'admin-mode');
+  renderList();
+  $('#threadTitle').textContent = 'Administration de la messagerie';
+  $('#threadSub').textContent = 'Conversations, suppression et purge';
+  loadAdmin();
+}
+function closeAdmin() {
+  state.adminOpen = false;
+  $('#app').classList.remove('admin-mode');
+}
+async function loadAdmin() {
+  const box = $('#messages');
+  box.dataset.conv = '';
+  if (!box.querySelector('.admin')) box.innerHTML = '<div class="empty">Chargement…</div>';
+  let data;
+  try { data = await api('/admin/overview'); } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    box.innerHTML = `<div class="empty error">${esc(e.message)}</div>`;
+    return;
+  }
+  if (!state.adminOpen) return;
+  const rows = data.conversations.map((c) => `<tr>
+      <td><span class="kind kind-${c.kind}">${KIND_LABEL[c.kind] || c.kind}</span></td>
+      <td class="t">${c.kind === 'dm' ? esc(c.title) : `<button class="link" type="button" data-admin-open="${esc(c.id)}">${esc(c.title)}</button>`}</td>
+      <td class="n">${c.count}</td><td class="n">${c.files}</td>
+      <td class="nowrap">${dateTime(c.last)}</td>
+      <td><button class="btn sm danger" type="button" data-admin-clear="${esc(c.id)}" data-title="${esc(c.title)}" data-count="${c.count}">Vider</button></td>
+    </tr>`).join('');
+  box.innerHTML = `<div class="admin">
+    <div class="admin-cards">
+      <div class="card"><strong>${data.totals.messages.toLocaleString('fr-FR')}</strong><span>messages</span></div>
+      <div class="card"><strong>${data.totals.files.toLocaleString('fr-FR')}</strong><span>pièces jointes</span></div>
+      <div class="card"><strong>${data.members.length}</strong><span>comptes · ${data.members.filter((m) => m.online).length} en ligne</span></div>
+    </div>
+    <h3>Conversations</h3>
+    <p class="muted small">Le contenu des messages privés n’est pas affiché ici ; vous pouvez seulement les vider. Ouvrez le canal Général ou une campagne pour supprimer un message précis (icône corbeille au survol).</p>
+    ${rows ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Type</th><th>Conversation</th><th class="n">Messages</th><th class="n">Fichiers</th><th>Dernier message</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">Aucun message enregistré.</p>'}
+    <h3>Purge</h3>
+    <form class="purge" id="purgeForm">
+      <label>Supprimer tous les messages de plus de <input type="number" id="purgeDays" min="1" max="3650" value="180" required> jours</label>
+      <button class="btn sm danger" type="submit">Purger</button>
+    </form>
+    <h3>Comptes ayant la messagerie</h3>
+    <p class="members">${data.members.map((m) => `<span class="member">${avatar(m.displayName)}<span>${esc(m.displayName)}<small class="muted"> @${esc(m.username)}</small></span><span class="dot-inline ${m.online ? 'on' : ''}"></span></span>`).join('')}</p>
+  </div>`;
+}
+async function adminClear(btn) {
+  const { adminClear: conv, title, count } = btn.dataset;
+  if (!confirm(`Vider « ${title} » ?\n\n${count} message(s) et leurs pièces jointes seront supprimés définitivement, pour tout le monde.`)) return;
+  try {
+    const { removed } = await api('/admin/clear', { method: 'POST', body: { conv } });
+    state.messages.delete(conv);
+    alert(`${removed} message(s) supprimé(s).`);
+    bootstrap().then(renderList).catch(() => {});
+    loadAdmin();
+  } catch (e) { alert(e.message); }
+}
+async function adminPurge(days) {
+  if (!confirm(`Supprimer définitivement tous les messages de plus de ${days} jours, dans toutes les conversations (messages privés compris) ?`)) return;
+  try {
+    const { removed } = await api('/admin/purge', { method: 'POST', body: { days } });
+    state.messages.clear();
+    alert(`${removed} message(s) supprimé(s).`);
+    bootstrap().then(renderList).catch(() => {});
+    loadAdmin();
+  } catch (e) { alert(e.message); }
 }
 
 // ── Mentions @ ───────────────────────────────────────────────────────────────
@@ -403,15 +510,27 @@ $('#loginForm').addEventListener('submit', async (ev) => {
 // ── Événements ───────────────────────────────────────────────────────────────
 document.addEventListener('click', (ev) => {
   if (audioCtx?.state === 'suspended') audioCtx.resume();
-  const conv = ev.target.closest('[data-conv]');
+  const conv = ev.target.closest('.conv[data-conv]');
   if (conv) { openConv(conv.dataset.conv); return; }
   if (ev.target.closest('[data-older]')) { loadOlder(); return; }
   const un = ev.target.closest('[data-unpend]');
   if (un) { state.pending.splice(Number(un.dataset.unpend), 1); renderPending(); return; }
   const men = ev.target.closest('[data-mention]');
-  if (men) pickMention(Number(men.dataset.mention));
+  if (men) { pickMention(Number(men.dataset.mention)); return; }
+  const del = ev.target.closest('[data-del]');
+  if (del) { deleteMessage(del.dataset.del); return; }
+  const aopen = ev.target.closest('[data-admin-open]');
+  if (aopen) { openConv(aopen.dataset.adminOpen); return; }
+  const aclear = ev.target.closest('[data-admin-clear]');
+  if (aclear) adminClear(aclear);
 });
-$('#backBtn').addEventListener('click', () => { $('#app').classList.remove('in-thread'); state.active = ''; renderList(); });
+document.addEventListener('submit', (ev) => {
+  if (ev.target.id !== 'purgeForm') return;
+  ev.preventDefault();
+  adminPurge(Math.floor(Number($('#purgeDays').value)));
+});
+$('#adminBtn').addEventListener('click', openAdmin);
+$('#backBtn').addEventListener('click', () => { closeAdmin(); $('#app').classList.remove('in-thread'); state.active = ''; renderList(); });
 $('#sendBtn').addEventListener('click', send);
 $('#enableNotif').addEventListener('click', async () => {
   try { await Notification.requestPermission(); } catch { /* refusé */ }

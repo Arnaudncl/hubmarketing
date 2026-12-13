@@ -5,7 +5,7 @@
 @import "@fortawesome/fontawesome-free/css/all.min.css";
 
 @theme {
-  --font-sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: Jost, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-serif: "Playfair Display", serif;
 }
 

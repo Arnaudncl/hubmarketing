@@ -1,12 +1,11 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
 /*
   Dashboard visual tuning
   Edit only these variables to approach preview/dashboard-visual-proposal.html
 */
 :root {
-  --hd-font-main: 'Inter', 'Segoe UI', sans-serif;
-  --hd-font-mono: 'Inter', 'Segoe UI', sans-serif;
+  --hd-font-main: 'Jost', system-ui, sans-serif;
+  --hd-font-mono: 'DM Mono', ui-monospace, monospace;
 
   --hd-hero-radius: 22px;
   --hd-card-radius: 18px;

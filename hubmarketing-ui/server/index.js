@@ -32,6 +32,8 @@ import { createArticleSql } from './modules/article-creation/sage-sql.js';
 import { createSageSalesClient } from './modules/sales/client.js';
 import { createCheckoutConnector } from './modules/checkout/client.js';
 import { createCheckoutRouter } from './modules/checkout/router.js';
+import { createDockRouter } from './modules/dock/router.js';
+import { createSageTransferClient, createDemoTransferClient } from './modules/dock/client.js';
 import { createInventoryRouter } from './modules/inventory/router.js';
 import { createAskSageRouter } from './modules/ask-sage/router.js';
 import { createPushService } from './modules/push/service.js';
@@ -2059,8 +2061,10 @@ app.post('/api/system/auth/login', (req, res) => {
     }
     const usernameInput = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
-    if (!usernameInput || !password) {
-      return res.status(400).json({ ok: false, message: 'Identifiant et mot de passe requis.' });
+    // Connexion par code PIN (4 ou 6 chiffres) : même identifiant, même blocage après 5 essais.
+    const pin = String(req.body?.pin ?? '').trim();
+    if (!usernameInput || (!password && !pin)) {
+      return res.status(400).json({ ok: false, message: pin || req.body?.pin !== undefined ? 'Identifiant et code requis.' : 'Identifiant et mot de passe requis.' });
     }
     if (!campaignsAccounts) {
       return res.status(503).json({ ok: false, message: 'Comptes House Insight indisponibles : réessayez dans un instant.' });
@@ -2071,17 +2075,17 @@ app.post('/api/system/auth/login', (req, res) => {
     // entrer avec Windows, pour ne jamais se retrouver bloqué hors de l'interface.
     let username = '';
     let mode = 'local';
-    const result = campaignsAccounts.authenticate(usernameInput, password);
+    const result = pin ? campaignsAccounts.authenticate(usernameInput, pin, 'pin') : campaignsAccounts.authenticate(usernameInput, password);
     if (result.ok) {
       username = result.username;
-    } else if (result.code === 'NOT_LOCAL_ACCOUNT' && campaignsAccounts.isEnvAdmin(usernameInput)
+    } else if (!pin && result.code === 'NOT_LOCAL_ACCOUNT' && campaignsAccounts.isEnvAdmin(usernameInput)
       && validateWindowsCredentials(usernameInput, password)) {
       username = resolveCanonicalUserName(usernameInput) || normalizeUserName(usernameInput);
       mode = 'password';
     } else {
       return res.status(result.status === 404 ? 401 : (result.status || 401)).json({
         ok: false,
-        message: result.code === 'NOT_LOCAL_ACCOUNT' ? 'Identifiant ou mot de passe incorrect.' : result.error,
+        message: result.code === 'NOT_LOCAL_ACCOUNT' ? (pin ? 'Identifiant ou code incorrect.' : 'Identifiant ou mot de passe incorrect.') : result.error,
       });
     }
     const loginProfile = campaignsAccounts.profileFor(username);
@@ -2384,6 +2388,8 @@ const pushService = createPushService({
   log: (entry) => campaignsRouter.log(entry),
 });
 app.use('/api/push', pushService.router);
+// Compte bloqué après trop d'essais (mot de passe, code, pavé H-Flow) : les administrateurs sont prévenus.
+campaignsRouter.onSecurityAlert = ({ title, body }) => pushService.notify((who) => who.permissions?.has?.('admin'), { title: `House Insight · ${title}`, body, url: '/', tag: 'security-alert' });
 campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
 
 // Inventaires magasin (pages /inventaire et /inventaire/direction) : mêmes comptes et droits que Campagnes.
@@ -2438,6 +2444,34 @@ app.use('/api/inventaire', createInventoryRouter({
   labelPrinter: String(process.env.GODEX_PRINTER_HOST ?? '192.168.21.123').trim()
     ? { host: String(process.env.GODEX_PRINTER_HOST ?? '192.168.21.123').trim(), port: Number(process.env.GODEX_PRINTER_PORT) || 9100, name: 'Godex G300' }
     : null,
+}));
+// DOCK (onglet de /inventaire) : transferts entre dépôts préparés puis réceptionnés par scan.
+// DOCK_SAGE_MODE (server.env) :
+//   test (défaut) : MT créés dans HOUSE_TEST par le connecteur SageStockApi de test (DOCK_TEST_API_URL,
+//                   http://127.0.0.1:5310), articles et stocks lus dans HOUSE_TEST ;
+//   live          : MT créés dans la base de production (SAGE_STOCK_API_URL) — ancien DOCK_SAGE_WRITE=1 ;
+//   demo          : aucune écriture, pièces fictives.
+const DOCK_SAGE_MODE = process.env.DOCK_SAGE_WRITE === '1' ? 'live'
+  : (['test', 'live', 'demo'].includes(String(process.env.DOCK_SAGE_MODE || '').trim().toLowerCase())
+    ? String(process.env.DOCK_SAGE_MODE).trim().toLowerCase() : 'test');
+const DOCK_TEST_DATABASE = String(process.env.DOCK_TEST_DATABASE || 'HOUSE_TEST').trim().toUpperCase();
+const dockRunOn = (database) => async (query, params = {}) => {
+  const req = (await getScopedSagePool(database)).request();
+  Object.entries(params).forEach(([k, v]) => req.input(k, v));
+  return (await req.query(query)).recordset;
+};
+app.use('/api/dock', createDockRouter({
+  dataDir: OFFLINE_CACHE_DIR,
+  identify: (req) => campaignsRouter.identify(req),
+  log: (entry) => campaignsRouter.log(entry),
+  runQuery: DOCK_SAGE_MODE === 'test' ? dockRunOn(DOCK_TEST_DATABASE) : (query, params) => runQuery(query, params),
+  depotNames: String(process.env.DOCK_DEPOTS || process.env.INVENTORY_DEPOTS || 'NORMANDIE,MAGENTA,EXPO MA,DEGRIFFES').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
+  database: () => (DOCK_SAGE_MODE === 'test' ? DOCK_TEST_DATABASE : globalSageDatabase()),
+  sage: DOCK_SAGE_MODE === 'demo' ? createDemoTransferClient()
+    : DOCK_SAGE_MODE === 'test'
+      ? createSageTransferClient({ baseUrl: String(process.env.DOCK_TEST_API_URL || 'http://127.0.0.1:5310'), mode: 'test' })
+      : createSageTransferClient({ baseUrl: String(process.env.DOCK_SAGE_API_URL || SAGE_STOCK_API_URL), mode: 'live' }),
+  notify: pushService.notify,
 }));
 // Questions libres sur Sage (/question) : modèle local Ollama, SQL en lecture seule. Prototype : ASK_SAGE_ENABLED=1, administrateurs.
 app.use('/api/ask-sage', createAskSageRouter({
@@ -2500,10 +2534,13 @@ const portalTickets = createTicketStore();
 app.get('/api/portal/me', (req, res) => {
   const { who, username, status, code, error } = campaignsRouter.identify(req);
   if (status) return res.status(status).json({ code, error });
-  if (!who || !canAccessApp(who, 'portal')) return res.status(403).json({ code: 'PORTAL_FORBIDDEN', error: `Le compte « ${username} » n’a aucun accès. Demandez-le à l’administrateur.` });
+  // Le portail est la porte d'entrée : un compte qui a au moins une application y entre,
+  // même si « Portail » n'est pas coché pour son rôle (il y voit seulement ses applications).
+  const apps = who ? appsFor(who) : [];
+  if (!who || (!canAccessApp(who, 'portal') && !apps.length)) return res.status(403).json({ code: 'PORTAL_FORBIDDEN', error: `Le compte « ${username} » n’a aucun accès. Demandez-le à l’administrateur.` });
   res.json({
     user: { username: who.username, displayName: who.displayName || '', roleLabel: who.roleLabel },
-    apps: appsFor(who),
+    apps,
   });
 });
 app.get('/api/portal/open/hflow', (req, res) => {
@@ -2532,6 +2569,19 @@ app.get('/api/portal/hflow-access/:username', (req,res) => {
   const profile = campaignsAccounts.profileFor(req.params.username);
   const managed = !!profile || campaignsAccounts.hasAccount(req.params.username);
   res.json({managed,allowed:!!profile && canAccessApp(profile,'hflow'),role:profile?.isAdmin ? 'admin' : (profile?.hflowRole || 'vendeur')});
+});
+// Connexions H-Flow par les comptes House Insight (uniquement H-Flow sur ce poste) :
+// { code } = pavé du quai (le code seul identifie le compte), { username, password | pin } = compte nominatif.
+app.post('/api/portal/hflow-login', express.json(), (req, res) => {
+  if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
+  const code = String(req.body?.code ?? '').trim();
+  const result = code
+    ? campaignsAccounts.authenticateCode(code)
+    : (req.body?.pin ? campaignsAccounts.authenticate(req.body?.username, req.body.pin, 'pin') : campaignsAccounts.authenticate(req.body?.username, req.body?.password));
+  if (!result.ok) return res.status(result.status === 404 ? 401 : (result.status || 401)).json({ code: result.code, error: result.status === 404 ? 'Identifiants invalides' : result.error });
+  const profile = campaignsAccounts.profileFor(result.username);
+  if (!profile || !canAccessApp(profile, 'hflow')) return res.status(403).json({ error: 'Accès à H-Flow non autorisé pour ce compte.' });
+  res.json({ username: profile.username, displayName: profile.displayName || '', isAdmin: profile.isAdmin, role: profile.isAdmin ? 'admin' : (profile.hflowRole || 'vendeur') });
 });
 // Échange du ticket : uniquement H-Flow sur ce poste (les requêtes relayées pour http://house portent l'IP réelle).
 app.get('/api/portal/hflow-ticket/:ticket', (req, res) => {
@@ -5180,6 +5230,38 @@ app.post('/api/system/sales-segments/config', (req, res) => {
       ok: false,
       message: error?.message || 'Impossible de sauvegarder la config clients pro.',
     });
+  }
+});
+
+// Exclusions manuelles des KPI rupture : partagées entre tous les postes (avant : localStorage par navigateur).
+const RUPTURE_EXCLUSIONS_PATH = path.join(OFFLINE_CACHE_DIR, 'rupture-exclusions.json');
+const normalizeRuptureExclusionRef = (value) => String(value ?? '').trim().toUpperCase().slice(0, 64);
+const readRuptureExclusions = () => {
+  const json = readJsonFile(RUPTURE_EXCLUSIONS_PATH, {}) || {};
+  const list = Array.isArray(json.refs) ? json.refs : [];
+  return new Set(list.map(normalizeRuptureExclusionRef).filter(Boolean));
+};
+
+app.get('/api/system/rupture-exclusions', (_req, res) => {
+  return res.json({ ok: true, refs: [...readRuptureExclusions()] });
+});
+
+// Body : { refs: ["REF", ...], excluded: true|false } — ajoute ou retire ces références.
+app.post('/api/system/rupture-exclusions', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const refs = (Array.isArray(body.refs) ? body.refs : [])
+      .map(normalizeRuptureExclusionRef)
+      .filter(Boolean);
+    if (!refs.length || typeof body.excluded !== 'boolean') {
+      return res.status(400).json({ ok: false, message: 'Champs refs (liste) et excluded (booléen) requis.' });
+    }
+    const set = readRuptureExclusions();
+    refs.forEach((ref) => (body.excluded ? set.add(ref) : set.delete(ref)));
+    writeJsonFile(RUPTURE_EXCLUSIONS_PATH, { refs: [...set].sort(), updatedAt: new Date().toISOString() });
+    return res.json({ ok: true, refs: [...set], count: set.size });
+  } catch (error) {
+    return res.status(500).json({ ok: false, message: error?.message || 'Impossible d\'enregistrer les exclusions.' });
   }
 });
 
@@ -8100,8 +8182,11 @@ app.get('/api/system/supervisor/status', async (_req, res) => {
     const out = await callSupervisorApi('/status', 'GET');
     res.json({ ok: true, source: out.base, ...(out.data || {}) });
   } catch (error) {
-    res.status(502).json({
+    // Superviseur absent = cas normal (API lancée par la tâche planifiée, ou poste de dev) : 200 + available:false,
+    // sinon chaque interrogation périodique de l'interface laisse une erreur 502 dans la console.
+    res.json({
       ok: false,
+      available: false,
       message: error?.message || 'Superviseur indisponible.',
       bases: SUPERVISOR_PROXY_BASES,
     });
@@ -12806,6 +12891,138 @@ app.get('/api/sage/payments-daily', async (req, res) => {
   }
 });
 
+// Page « Encaissement du jour » : un jour (défaut aujourd'hui), même périmètre que le badge de la barre du
+// haut (cashPaymentScope), avec le détail règlement par règlement, la courbe horaire et la comparaison
+// avec le même jour de la semaine précédente.
+app.get('/api/sage/day-cash', async (req, res) => {
+  try {
+    const skipCache = req.query.nocache === '1';
+    const toSqlDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const raw = String(req.query.day || '').trim();
+    const daySql = /^\d{4}-\d{2}-\d{2}$/.test(raw) && !Number.isNaN(new Date(`${raw}T00:00:00`).getTime()) ? raw : toSqlDate(new Date());
+    const d0 = new Date(`${daySql}T00:00:00`);
+    const weekAgoSql = toSqlDate(new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() - 7));
+
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/day-cash', daySql),
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache,
+      fetcher: async () => {
+        const toNum = v => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
+        const rows = await runReportingQuery(`
+          SELECT
+            TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL}) AS PayDay,
+            CAST(ISNULL(c.${SAGE_PAYMENTS_TIME_SQL}, 0) AS bigint) AS heureNum,
+            ISNULL(TRY_CONVERT(float, c.${SAGE_PAYMENTS_AMOUNT_SQL}), 0) AS montant,
+            LTRIM(RTRIM(CAST(c.RG_Piece AS NVARCHAR(64)))) AS piece,
+            LTRIM(RTRIM(CAST(c.RG_Libelle AS NVARCHAR(120)))) AS libelle,
+            c.RG_TypeReg AS typeReg,
+            c.CA_No AS caisseNo,
+            ISNULL(NULLIF(LTRIM(RTRIM(CAST(p.R_Intitule AS NVARCHAR(120)))), ''), '(Sans mode)') AS mode
+          FROM ${TABLE_PAYMENTS} c
+          LEFT JOIN P_REGLEMENT p ON p.cbIndice = c.N_Reglement
+          -- Plage directe sur la colonne (index utilisable) ; on ne garde ensuite que J et J-7.
+          WHERE c.${SAGE_PAYMENTS_DATE_SQL} >= @weekAgoSql
+            AND c.${SAGE_PAYMENTS_DATE_SQL} < DATEADD(day, 1, @daySql)
+            AND ${cashPaymentScope('c')}
+        `, { daySql, weekAgoSql });
+
+        const dayRows = [];
+        const weekAgoRows = [];
+        (rows || []).forEach((r) => {
+          const d = r?.PayDay ? toSqlDate(new Date(r.PayDay)) : '';
+          if (d === daySql) dayRows.push(r);
+          else if (d === weekAgoSql) weekAgoRows.push(r);
+        });
+
+        const ticketNoRe = /ticket\s+(\d+)/i;
+        const hourOf = (n) => Math.floor(toNum(n) / 10000) % 24;
+        const payments = dayRows.map((r) => {
+          const heureNum = toNum(r.heureNum);
+          const hh = hourOf(heureNum);
+          const mm = Math.floor(heureNum / 100) % 100;
+          const m = ticketNoRe.exec(String(r.libelle || ''));
+          return {
+            heureNum,
+            heureLabel: heureNum ? `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}` : '',
+            ticketNo: m ? m[1] : '',
+            reglementRef: String(r.piece || ''),
+            libelle: String(r.libelle || ''),
+            amount: toNum(r.montant),
+            mode: String(r.mode || '(Sans mode)'),
+            caisseNo: toNum(r.caisseNo),
+            typeReg: toNum(r.typeReg),
+          };
+        }).sort((a, b) => b.heureNum - a.heureNum);
+
+        const modeMap = new Map();
+        payments.forEach((p) => {
+          const cur = modeMap.get(p.mode) || { mode: p.mode, amount: 0, regs: 0 };
+          cur.amount += p.amount;
+          cur.regs += 1;
+          modeMap.set(p.mode, cur);
+        });
+        const totalAmount = payments.reduce((s, p) => s + p.amount, 0);
+        const modes = [...modeMap.values()]
+          .sort((a, b) => b.amount - a.amount)
+          .map((m) => ({ ...m, sharePct: totalAmount ? (m.amount / totalAmount) * 100 : 0 }));
+
+        // Courbe horaire de 7 h à 20 h (élargie si des règlements tombent en dehors).
+        // Règlement sans heure (RG_Heure = 0) : compté dans la première tranche affichée, sans étirer l'axe à 0 h.
+        const timedHours = [...payments, ...weekAgoRows].filter((r) => toNum(r.heureNum) > 0).map((r) => hourOf(r.heureNum));
+        const hMin = Math.min(7, ...timedHours);
+        const hMax = Math.max(20, ...timedHours);
+        const hourAmounts = (list) => {
+          const map = new Map();
+          list.forEach((r) => {
+            const h = toNum(r.heureNum) > 0 ? hourOf(r.heureNum) : hMin;
+            map.set(h, (map.get(h) || 0) + toNum(r.montant ?? r.amount));
+          });
+          return map;
+        };
+        const todayByHour = hourAmounts(payments);
+        const weekAgoByHour = hourAmounts(weekAgoRows);
+        let cum = 0;
+        let cumPrev = 0;
+        const hourly = [];
+        for (let h = hMin; h <= hMax; h += 1) {
+          const amount = todayByHour.get(h) || 0;
+          const prev = weekAgoByHour.get(h) || 0;
+          cum += amount;
+          cumPrev += prev;
+          hourly.push({ hour: h, amount, cumulative: cum, weekAgoAmount: prev, weekAgoCumulative: cumPrev });
+        }
+
+        const caisses = [...new Set(payments.map((p) => p.caisseNo).filter(Boolean))].sort((a, b) => a - b);
+        const weekAgoTotal = weekAgoRows.reduce((s, r) => s + toNum(r.montant), 0);
+        return {
+          generatedAt: new Date().toISOString(),
+          day: daySql,
+          isToday: daySql === toSqlDate(new Date()),
+          totalAmount,
+          regs: payments.length,
+          averageAmount: payments.length ? totalAmount / payments.length : 0,
+          biggest: payments.reduce((best, p) => (!best || p.amount > best.amount ? p : best), null),
+          lastPaymentAt: payments[0]?.heureLabel || '',
+          caisses,
+          weekAgo: {
+            day: weekAgoSql,
+            totalAmount: weekAgoTotal,
+            regs: weekAgoRows.length,
+            deltaPct: weekAgoTotal ? ((totalAmount - weekAgoTotal) / weekAgoTotal) * 100 : null,
+          },
+          modes,
+          hourly,
+          payments,
+        };
+      },
+    });
+    res.json({ ok: true, ...payload });
+  } catch (error) {
+    res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
 // Sage enregistre « sans date » au 01/01/1753 : une promo sans date de début/fin est permanente, pas terminée.
 const promoSqlDate = (column) => `CASE WHEN TRY_CONVERT(datetime, ${column}) < '1900-01-01' THEN NULL ELSE TRY_CONVERT(datetime, ${column}) END`;
 app.get('/api/sage/promotions', async (req, res) => {
@@ -14816,6 +15033,93 @@ app.post('/api/sage/sales-by-refs-segments', async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
+// N° de pièce Sage (documents d'achat : demande, BC, BL, facture, avoir…) contenant
+// les références d'un fournisseur. Sert au filtre « N° de pièce » de la fiche fournisseur.
+app.post('/api/sage/supplier-pieces', async (req, res) => {
+  try {
+    const refsRaw = Array.isArray(req.body?.refs) ? req.body.refs : [];
+    const refs = [...new Set(
+      refsRaw.map((value) => String(value || '').trim().toUpperCase()).filter(Boolean)
+    )].slice(0, 20000);
+    if (!refs.length) return res.json({ ok: true, pieces: [] });
+    const months = Math.min(Math.max(1, Number(req.body?.months || req.query.months || 36)), 240);
+    const fromDateObj = new Date();
+    fromDateObj.setMonth(fromDateObj.getMonth() - months);
+    const fromDate = toIsoDateOnly(fromDateObj) || '1900-01-01';
+    const skipCache = req.query.nocache === '1';
+    const cacheKey = makeCacheKey('sage/supplier-pieces', `${fromDate}|${refs.length}|${toStableKey(refs)}`);
+    const payload = await cachedFetch({
+      key: cacheKey,
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache,
+      fetcher: async () => {
+        const p = await getReportingPool();
+        const docsMap = new Map();
+        const chunkSize = 1000;
+        for (let offset = 0; offset < refs.length; offset += chunkSize) {
+          const chunk = refs.slice(offset, offset + chunkSize);
+          const request = p.request();
+          request.input('fromDate', fromDate);
+          const placeholders = chunk.map((ref, idx) => {
+            request.input(`r${idx}`, ref);
+            return `@r${idx}`;
+          });
+          const result = await request.query(`
+            SELECT
+              UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))) AS piece,
+              TRY_CONVERT(int, l.DO_Type) AS docType,
+              MAX(TRY_CONVERT(datetime, l.DO_Date)) AS docDate,
+              MAX(NULLIF(LTRIM(RTRIM(CAST(l.DO_Ref AS NVARCHAR(255)))), '')) AS docRef,
+              MAX(UPPER(LTRIM(RTRIM(CAST(l.CT_Num AS NVARCHAR(64)))))) AS supplierCode,
+              MAX(NULLIF(LTRIM(RTRIM(CAST(ct.CT_Intitule AS NVARCHAR(255)))), '')) AS supplierName,
+              UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) AS ref,
+              SUM(CASE WHEN TRY_CONVERT(float, l.DL_Qte) IS NULL THEN 0 ELSE TRY_CONVERT(float, l.DL_Qte) END) AS qty
+            FROM ${TABLE_SALES_LINES} l
+            LEFT JOIN ${TABLE_SUPPLIERS} ct ON ct.CT_Num = l.CT_Num
+            WHERE TRY_CONVERT(int, l.DO_Domaine) = 1
+              AND UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64))))) IN (${placeholders.join(',')})
+              AND TRY_CONVERT(date, l.DO_Date) >= TRY_CONVERT(date, @fromDate, 23)
+              AND ISNULL(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64)))), '') <> ''
+            GROUP BY UPPER(LTRIM(RTRIM(CAST(l.DO_Piece AS NVARCHAR(64))))), TRY_CONVERT(int, l.DO_Type),
+              UPPER(LTRIM(RTRIM(CAST(l.AR_Ref AS NVARCHAR(64)))))
+          `);
+          (result.recordset || []).forEach((row) => {
+            const piece = String(row?.piece || '').trim().toUpperCase();
+            const ref = String(row?.ref || '').trim().toUpperCase();
+            if (!piece || !ref) return;
+            const docType = toDocTypeInt(row?.docType);
+            const key = `${docType}::${piece}`;
+            const current = docsMap.get(key) || {
+              piece,
+              pieceDisplay: normalizePurchasePieceDisplay(piece, docType),
+              docType,
+              docTypeLabel: resolvePurchaseWorkflowTypeMeta(docType).label,
+              docDate: row?.docDate || null,
+              docRef: String(row?.docRef || '').trim(),
+              supplierCode: String(row?.supplierCode || '').trim(),
+              supplierName: String(row?.supplierName || '').trim(),
+              qty: 0,
+              refs: [],
+            };
+            if (row?.docDate && (!current.docDate || new Date(row.docDate) > new Date(current.docDate))) current.docDate = row.docDate;
+            current.qty += Number(row?.qty || 0) || 0;
+            current.refs.push(ref);
+            docsMap.set(key, current);
+          });
+        }
+        const pieces = [...docsMap.values()].sort((a, b) => (
+          new Date(b.docDate || 0).getTime() - new Date(a.docDate || 0).getTime()
+        ));
+        return { ok: true, fromDate, pieces };
+      },
+    });
+    res.json(payload);
+  } catch (error) {
+    console.error('[sage/supplier-pieces]', error);
+    res.status(500).json({ ok: false, source: 'sage', message: error?.message || 'Lecture des pièces Sage impossible.' });
   }
 });
 

@@ -28,9 +28,9 @@ const T = {
   surfaceSecondary: "#F8FAFD",
   textPrimary: "#111827",
   textSecondary: "#64748B",
-  textMuted: "#94A3B8",
-  primary: "#1677FF",
-  primarySoft: "#EAF3FF",
+  textMuted: "#5F6B78",
+  primary: "#231F20",
+  primarySoft: "#F4F1EC",
   success: "#13A463",
   successSoft: "#E8F8F0",
   warning: "#F59E0B",
@@ -43,6 +43,7 @@ const T = {
 const KPI_ORDER = [
   { label: "Parents visibles", tone: T.textPrimary, toneSoft: T.surfaceSecondary },
   { label: "Sync complète", tone: T.success, toneSoft: T.successSoft },
+  { label: "Entrées récentes", tone: T.success, toneSoft: T.successSoft },
   { label: "Ruptures", tone: T.danger, toneSoft: T.dangerSoft },
   { label: "Prix non sync", tone: T.warning, toneSoft: T.warningSoft },
   { label: "Désignation non sync", tone: T.warning, toneSoft: T.warningSoft },
@@ -107,6 +108,52 @@ function PromoPrice({ price, promo, money, align = "flex-end" }) {
   );
 }
 
+// Colonnes du tableau Liste : « Produit » est fixe, les autres se choisissent avec le bouton +
+// au bout de l'en-tête. Le choix est mémorisé sur le poste (localStorage).
+const CATALOG_COLUMNS_STORAGE_KEY = "hi.catalogue.columns.v1";
+const CATALOG_COLUMNS = [
+  // sortKey : clé de tri comprise par ProductsModule (App.jsx, getComparableValue).
+  { key: "ref", label: "Réf.", def: true, sortKey: "ref" },
+  { key: "supplierRef", label: "Réf. fournisseur", sortKey: "supplierRef" },
+  { key: "category", label: "Catégorie", def: true, sortKey: "category" },
+  { key: "supplier", label: "Fournisseur", def: true, sortKey: "supplier" },
+  { key: "createdAt", label: "Date de création (Sage)", sortKey: "createdAt" },
+  { key: "stock", label: "Stock", def: true, align: "right", sortKey: "stock" },
+  { key: "stockSage", label: "Stock Sage", align: "right", sortKey: "stockSage" },
+  { key: "stockPresta", label: "Stock Presta", align: "right", sortKey: "stockPresta" },
+  { key: "sales", label: "Ventes", align: "right", sortKey: "sales" },
+  { key: "daysInStock", label: "Rotation (jours)", align: "right", sortKey: "days" },
+  { key: "price", label: "Prix TTC", def: true, align: "right", sortKey: "priceShop" },
+  { key: "priceHt", label: "Prix HT", align: "right", sortKey: "price" },
+  { key: "cmup", label: "CMUP Sage", align: "right", sortKey: "cmup" },
+  { key: "margin", label: "Taux de marge", align: "right", sortKey: "margin" },
+  { key: "status", label: "Statut", def: true, sortKey: "stock" },
+  { key: "published", label: "Publié", def: true, sortKey: "published" },
+  { key: "sync", label: "Sync", def: true, sortKey: "sync" },
+];
+// Tri choisi depuis un en-tête sans équivalent dans la liste « Trier par » : libellé affiché dans la liste.
+const SORT_KEY_LABELS = {
+  name: "Nom", ref: "Référence", category: "Catégorie", supplier: "Fournisseur", supplierRef: "Réf. fournisseur",
+  createdAt: "Date de création", stock: "Stock", stockSage: "Stock Sage", stockPresta: "Stock Presta",
+  sales: "Ventes", days: "Rotation", priceShop: "Prix TTC", price: "Prix HT", cmup: "CMUP", margin: "Taux de marge",
+  published: "Publié", sync: "Sync",
+};
+const DEFAULT_CATALOG_COLUMNS = CATALOG_COLUMNS.filter((c) => c.def).map((c) => c.key);
+const loadCatalogColumns = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CATALOG_COLUMNS_STORAGE_KEY) || "null");
+    if (Array.isArray(saved)) return saved.filter((k) => CATALOG_COLUMNS.some((c) => c.key === k));
+  } catch { /* stockage indisponible : colonnes par défaut */ }
+  return DEFAULT_CATALOG_COLUMNS;
+};
+const formatCatalogDate = (value) => {
+  if (!value) return "—";
+  const raw = String(value).trim();
+  const fr = raw.match(/^(\d{2})[/.-](\d{2})[/.-](\d{4})/);
+  const d = fr ? new Date(`${fr[3]}-${fr[2]}-${fr[1]}T00:00:00`) : new Date(raw);
+  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString("fr-FR");
+};
+
 function syncBadge(sage, presta) {
   if (sage && presta) return { label: "Synchronisé", tone: T.success, toneSoft: T.successSoft };
   if (sage && !presta) return { label: "Sage seul", tone: T.warning, toneSoft: T.warningSoft };
@@ -152,7 +199,7 @@ export default function CatalogueBetaView({
   priceFixState = {}, syncSelectedPrices = () => {}, syncAllPrices = () => {},
   groupedFiltered = [], visibleRows = [],
   search = "", setSearch = () => {},
-  sort = "name_asc", setSort = () => {},
+  sort = "name_asc", setSort = () => {}, toggleSortBy = null, activeSortKey = "", activeSortDirection = "asc",
   filter = "all", setFilter = () => {},
   cat = "all", setCat = () => {},
   catPresta = "all", setCatPresta = () => {},
@@ -203,6 +250,100 @@ export default function CatalogueBetaView({
       <div style={{ fontSize: 10, color: T.textMuted }}>{row.ref || "Sans référence"}</div>
       {field === "diff" && row.diff > 0 ? "+" : ""}{money(row[field])}
     </div>) : "—";
+  };
+
+  const [shownColumns, setShownColumns] = useState(loadCatalogColumns);
+  const [columnPicker, setColumnPicker] = useState(null); // { x, y } du sélecteur de colonnes ouvert
+  useEffect(() => {
+    try { localStorage.setItem(CATALOG_COLUMNS_STORAGE_KEY, JSON.stringify(shownColumns)); } catch { /* ignoré */ }
+  }, [shownColumns]);
+  useEffect(() => {
+    if (!columnPicker) return undefined;
+    const close = () => setColumnPicker(null);
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    window.addEventListener("click", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [columnPicker]);
+  const currentSort = useMemo(() => {
+    if (activeSortKey) return { key: activeSortKey, direction: activeSortDirection };
+    const m = String(sort || "").match(/^(.+?)_(asc|desc)$/i);
+    return m ? { key: m[1], direction: m[2].toLowerCase() } : { key: "name", direction: "asc" };
+  }, [sort, activeSortKey, activeSortDirection]);
+  const sortByColumn = (key) => {
+    if (typeof toggleSortBy === "function") toggleSortBy(key);
+    else setSort(`${key}_${currentSort.key === key && currentSort.direction === "asc" ? "desc" : "asc"}`);
+    setPage(1);
+  };
+  const sortOptions = useMemo(() => {
+    if (SORT_OPTIONS.some(([v]) => v === sort)) return SORT_OPTIONS;
+    const label = SORT_KEY_LABELS[currentSort.key] || currentSort.key;
+    return [[sort, `${label} ${currentSort.direction === "asc" ? "▲" : "▼"} (colonne)`], ...SORT_OPTIONS];
+  }, [sort, currentSort]);
+  const toggleColumn = (key) => setShownColumns((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  const tableColumns = CATALOG_COLUMNS.filter((c) => shownColumns.includes(c.key));
+  const columnHeads = (col) => (col.key === "price" && showPriceComparison ? ["Prix Sage TTC", "Prix Presta TTC", "Écart TTC"] : [col.label]);
+  const tableColSpan = 3 + tableColumns.reduce((n, c) => n + columnHeads(c).length, 0);
+  // Cases à cocher (gauche) et bouton + (droite) restent visibles quand le tableau défile horizontalement
+  // (colonnes ajoutées) : sinon la sélection multiple sort de l'écran. Fond hérité de la ligne (opaque).
+  const stickyLeft = { position: "sticky", left: 0, zIndex: 1, background: "inherit" };
+  const stickyRight = { position: "sticky", right: 0, zIndex: 1, background: "inherit" };
+  const badgePill = (meta, small) => (
+    <span style={{ display: "inline-flex", height: small ? 20 : 22, padding: small ? "0 8px" : "0 9px", borderRadius: 999, background: meta.toneSoft, color: meta.tone, fontSize: small ? 10 : 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{meta.label}</span>
+  );
+  const numOrDash = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && v !== null && v !== undefined && v !== "" ? Math.round(n).toLocaleString("fr-FR") : "—";
+  };
+  // Cellules d'une colonne pour une ligne produit (child = null) ou une déclinaison (row = son produit).
+  const renderColumnCells = (col, row, child) => {
+    const small = !!child;
+    const base = { padding: small ? "7px 12px" : "11px 12px", fontSize: small ? 11.5 : 12, textAlign: col.align || "left" };
+    const td = (content, extra = {}) => <td key={col.key} style={{ ...base, ...extra }}>{content}</td>;
+    const strong = { fontWeight: 600, fontSize: small ? 12 : 12.5 };
+    switch (col.key) {
+      case "ref": {
+        const ref = child ? child.ref : row.displayRef;
+        return td(ref ? mojibakeFix(ref) : "—", { color: T.textMuted, fontFamily: "monospace", fontSize: small ? 11 : 11.5 });
+      }
+      case "supplierRef": return td(row.supplierRef ? mojibakeFix(String(row.supplierRef)) : "—", { color: T.textMuted, fontFamily: "monospace", fontSize: 11.5 });
+      case "category": return td(!child && row.category ? mojibakeFix(row.category) : (child ? "" : "—"));
+      case "supplier": return td(!child && row.supplier ? mojibakeFix(row.supplier) : (child ? "" : "—"), { color: T.textSecondary });
+      case "createdAt": return td(formatCatalogDate(row.createdAt), { color: T.textSecondary, whiteSpace: "nowrap" });
+      case "stock": return td(child ? child.stock : row.stock, strong);
+      case "stockSage": return td(numOrDash(row.stockSage), strong);
+      case "stockPresta": return td(numOrDash(row.stockPresta), strong);
+      case "sales": return td(numOrDash(child ? child.sales : row.sales), strong);
+      case "daysInStock": return td(numOrDash(row.daysInStock));
+      case "price":
+        if (showPriceComparison) {
+          return ["sageTtc", "prestaTtc", "diff"].map((field) => (
+            <td key={`price-${field}`} style={{ ...base, padding: "6px 12px", ...strong }}>{priceCells(row, field)}</td>
+          ));
+        }
+        return td(<PromoPrice price={row.priceShop} promo={getPromoPrice(row)} money={money} />, { ...strong, fontWeight: small ? 600 : 700, whiteSpace: "nowrap" });
+      case "priceHt": {
+        const ht = sellPriceHt(row);
+        return td(ht > 0 ? money(ht) : "—", { whiteSpace: "nowrap" });
+      }
+      case "cmup": {
+        const cost = unitCost(row);
+        return td(cost > 0 ? money(Math.round(cost)) : "—", { whiteSpace: "nowrap" });
+      }
+      case "margin": {
+        const ht = sellPriceHt(row), cost = unitCost(row);
+        return td(ht > 0 && cost > 0 ? `${(((ht - cost) / ht) * 100).toFixed(1).replace(".", ",")} %` : "—", { whiteSpace: "nowrap" });
+      }
+      case "status": return td(badgePill(child ? statusForStock(child.stock, child.stockMin) : statusForStock(row.stock, row.stockMin), small));
+      case "published": return td(badgePill(publishedBadge(child ? child.onlinePublished : row.onlinePublished), small));
+      case "sync": return td(badgePill(child ? syncBadge(child.sage, child.presta) : syncBadge(row.sage, row.presta), small));
+      default: return td("—");
+    }
   };
 
   const handleKpiClick = (tile) => {
@@ -514,6 +655,29 @@ export default function CatalogueBetaView({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "Inter,-apple-system,'Segoe UI',sans-serif" }} onClick={() => openMenu && setOpenMenu(null)}>
+      {columnPicker && (
+        <div
+          role="dialog"
+          aria-label="Colonnes du tableau"
+          onClick={(e) => e.stopPropagation()}
+          style={{ position: "fixed", left: columnPicker.x, top: columnPicker.y, zIndex: 1000, width: 260, maxHeight: `calc(100vh - ${Math.round(columnPicker.y) + 16}px)`, overflowY: "auto", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 10, boxShadow: "0 12px 28px -8px rgba(17,24,39,.3)", padding: 8, display: "flex", flexDirection: "column", gap: 1 }}
+        >
+          <div style={{ padding: "4px 8px 8px", fontSize: 10.5, fontWeight: 700, color: T.textMuted, textTransform: "uppercase", letterSpacing: ".05em" }}>Colonnes affichées</div>
+          {CATALOG_COLUMNS.map((col) => (
+            <label key={col.key} style={{ display: "flex", alignItems: "center", gap: 9, padding: "6px 8px", borderRadius: 7, fontSize: 12.5, color: T.textPrimary, cursor: "pointer" }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = T.surfaceSecondary; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}>
+              <input type="checkbox" checked={shownColumns.includes(col.key)} onChange={() => toggleColumn(col.key)} />
+              {col.label}
+            </label>
+          ))}
+          <button
+            type="button"
+            onClick={() => setShownColumns(DEFAULT_CATALOG_COLUMNS)}
+            style={{ marginTop: 6, height: 30, borderRadius: 8, border: `1px solid ${T.border}`, background: T.surfaceSecondary, color: T.textSecondary, fontSize: 12, fontWeight: 600, cursor: "pointer" }}
+          >Colonnes par défaut</button>
+        </div>
+      )}
       {ctxMenu && (
         <div
           role="menu"
@@ -616,6 +780,13 @@ export default function CatalogueBetaView({
                     setOpenMenu(null);
                   }}
                 >{`Tout sélectionner (${groupedFiltered.length})`}</button>
+                {catalogSummaryTiles
+                  .filter((t) => typeof t?.onClick === "function" && !KPI_ORDER.some((k) => k.label === t.label))
+                  .map((t) => (
+                    <button key={`more-tile-${t.label}`} style={menuItem} onClick={() => { t.onClick(); setOpenMenu(null); }}>
+                      {t.label === "Sans description" ? `Descriptions IA — sans description (${t.value})` : `${t.label} (${t.value})`}
+                    </button>
+                  ))}
                 {typeof onOpenScanner === "function" && (
                   <button style={menuItem} onClick={() => { onOpenScanner(); setOpenMenu(null); }}>Scanner un code-barres</button>
                 )}
@@ -657,6 +828,11 @@ export default function CatalogueBetaView({
         </div>
       )}
 
+      {!mobile && kpis.length > 0 && (
+      <div style={{ fontSize: 12, color: T.textSecondary, marginBottom: -4 }}>
+        {`Indicateurs calculés sur les ${groupedFiltered.length.toLocaleString("fr-FR")} produits parents affichés (filtres actifs), pas sur toutes les références.`}
+      </div>
+      )}
       {!mobile && (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
         {kpis.map((k) => {
@@ -723,6 +899,7 @@ export default function CatalogueBetaView({
             ["promo_active", "Promo en cours", "Produits actuellement en promotion"],
             ["promo_with_image", "Promo + image", "Promotions avec visuel prêt"],
             ["new", "Nouveaux", "Ajoutés récemment depuis Sage"],
+            ["recent_entry", "Entrées récentes", "Entrés en stock ces 15 derniers jours"],
           ].map(([id, label, sub]) => {
             const st = STATUS.find((s) => s.id === id);
             if (!st) return null;
@@ -806,7 +983,7 @@ export default function CatalogueBetaView({
             >
               <SheetLabel>Trier par</SheetLabel>
               <SheetSelect aria-label="Trier par" value={sort} onChange={(e) => setSort(e.target.value)}>
-                {SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </SheetSelect>
               {filterFields}
               <button
@@ -822,7 +999,7 @@ export default function CatalogueBetaView({
         ) : (
         <>
         <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ ...selectStyle, width: "auto", minWidth: 170 }}>
-          {SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <button
           onClick={() => setFiltersOpen((v) => !v)}
@@ -1060,7 +1237,7 @@ export default function CatalogueBetaView({
               <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 680 }}>
                 <thead>
                   <tr style={{ background: T.surfaceSecondary }}>
-                    <th style={{ padding: "10px 12px", width: 36 }}>
+                    <th style={{ padding: "10px 12px", width: 36, ...stickyLeft }}>
                       <input
                         type="checkbox"
                         checked={allVisibleSelected}
@@ -1075,18 +1252,48 @@ export default function CatalogueBetaView({
                         }}
                       />
                     </th>
-                    {["Produit", "Réf.", "Catégorie", "Fournisseur", "Stock", ...(showPriceComparison ? ["Prix Sage TTC", "Prix Presta TTC", "Écart TTC"] : ["Prix TTC"]), "Statut", "Publié", "Sync"].map((h) => (
-                      <th key={h} style={{ padding: "10px 12px", textAlign: h === "Stock" || h === "Prix TTC" ? "right" : "left", fontSize: 10.5, fontWeight: 700, color: T.textMuted, textTransform: "uppercase", letterSpacing: ".05em", whiteSpace: "nowrap" }}>{h}</th>
-                    ))}
+                    {[{ key: "product", label: "Produit", sortKey: "name" }, ...tableColumns].flatMap((col) => {
+                      const heads = col.key === "product" ? [col.label] : columnHeads(col);
+                      // En comparaison de prix (3 colonnes Sage/Presta/Écart), pas de tri depuis l'en-tête.
+                      const sortKey = heads.length > 1 ? "" : (col.sortKey || "");
+                      const active = !!sortKey && currentSort.key === sortKey;
+                      return heads.map((h) => (
+                        <th
+                          key={`${col.key}-${h}`}
+                          onClick={sortKey ? () => sortByColumn(sortKey) : undefined}
+                          title={sortKey ? `Trier par ${h}` : undefined}
+                          aria-sort={active ? (currentSort.direction === "asc" ? "ascending" : "descending") : undefined}
+                          style={{ padding: "10px 12px", textAlign: col.align || "left", fontSize: 10.5, fontWeight: 700, color: active ? T.primary : T.textMuted, textTransform: "uppercase", letterSpacing: ".05em", whiteSpace: "nowrap", cursor: sortKey ? "pointer" : "default", userSelect: "none" }}
+                        >
+                          {h}
+                          {sortKey && (
+                            <span style={{ marginLeft: 4, fontSize: 9, opacity: active ? 1 : 0.35 }}>
+                              {active ? (currentSort.direction === "asc" ? "▲" : "▼") : "↕"}
+                            </span>
+                          )}
+                        </th>
+                      ));
+                    })}
+                    <th style={{ padding: "6px 10px", width: 40, textAlign: "right", ...stickyRight }}>
+                      <button
+                        type="button"
+                        title="Ajouter / retirer des colonnes"
+                        aria-label="Ajouter ou retirer des colonnes"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (columnPicker) { setColumnPicker(null); return; }
+                          const r = e.currentTarget.getBoundingClientRect();
+                          setColumnPicker({ x: Math.max(8, Math.min(r.right - 260, window.innerWidth - 268)), y: r.bottom + 6 });
+                        }}
+                        style={{ width: 26, height: 26, borderRadius: 8, border: `1px solid ${columnPicker ? T.primary : T.border}`, background: columnPicker ? T.primarySoft : T.surface, color: columnPicker ? T.primary : T.textSecondary, cursor: "pointer", fontSize: 16, fontWeight: 700, lineHeight: 1 }}
+                      >+</button>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {visibleRows.length === 0 ? (
-                    <tr><td colSpan={showPriceComparison ? 12 : 10} style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</td></tr>
+                    <tr><td colSpan={tableColSpan} style={{ padding: "40px 16px", textAlign: "center", color: T.textMuted, fontSize: 13 }}>Aucun produit trouvé pour ces filtres.</td></tr>
                   ) : visibleRows.map((p) => {
-                    const stockMeta = statusForStock(p.stock, p.stockMin);
-                    const syncMeta = syncBadge(p.sage, p.presta);
-                    const pubMeta = publishedBadge(p.onlinePublished);
                     const checked = photoshopSelection.has(Number(p?.id || 0));
                     const children = Array.isArray(p?.children) ? p.children : [];
                     const groupKey = p.groupKey || String(p.id);
@@ -1100,11 +1307,11 @@ export default function CatalogueBetaView({
                         onDoubleClick={() => { if (typeof openProductSheet === "function") openProductSheet(p); }}
                         onContextMenu={(e) => openCtxMenu(e, p)}
                         title="Double-clic : ouvrir la fiche · clic droit : actions"
-                        style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer", background: rowActive ? T.primarySoft : "transparent" }}
+                        style={{ borderTop: `1px solid ${T.border}`, cursor: "pointer", background: rowActive ? T.primarySoft : T.surface }}
                         onMouseEnter={(e) => { if (!rowActive) e.currentTarget.style.background = T.surfaceSecondary; }}
-                        onMouseLeave={(e) => { if (!rowActive) e.currentTarget.style.background = "transparent"; }}
+                        onMouseLeave={(e) => { if (!rowActive) e.currentTarget.style.background = T.surface; }}
                       >
-                        <td style={{ padding: "11px 12px" }} onClick={(e) => e.stopPropagation()}>
+                        <td style={{ padding: "11px 12px", ...stickyLeft }} onClick={(e) => e.stopPropagation()}>
                           <input type="checkbox" checked={checked} onChange={(e) => togglePhotoshopRowSelection(p, !!e.target.checked)} />
                         </td>
                         <td style={{ padding: "11px 12px" }}>
@@ -1125,28 +1332,12 @@ export default function CatalogueBetaView({
                             </div>
                           </div>
                         </td>
-                        <td style={{ padding: "11px 12px", fontSize: 11.5, color: T.textMuted, fontFamily: "monospace" }}>{p.displayRef ? mojibakeFix(p.displayRef) : "—"}</td>
-                        <td style={{ padding: "11px 12px", fontSize: 12 }}>{p.category ? mojibakeFix(p.category) : "—"}</td>
-                        <td style={{ padding: "11px 12px", fontSize: 12, color: T.textSecondary }}>{p.supplier ? mojibakeFix(p.supplier) : "—"}</td>
-                        <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{p.stock}</td>
-                        {showPriceComparison ? ["sageTtc", "prestaTtc", "diff"].map(field => <td key={field} style={{ padding: "6px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 600 }}>{priceCells(p, field)}</td>) : <td style={{ padding: "11px 12px", textAlign: "right", fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" }}><PromoPrice price={p.priceShop} promo={getPromoPrice(p)} money={money} /></td>}
-                        <td style={{ padding: "11px 12px" }}>
-                          <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: stockMeta.toneSoft, color: stockMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{stockMeta.label}</span>
-                        </td>
-                        <td style={{ padding: "11px 12px" }}>
-                          <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: pubMeta.toneSoft, color: pubMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{pubMeta.label}</span>
-                        </td>
-                        <td style={{ padding: "11px 12px" }}>
-                          <span style={{ display: "inline-flex", height: 22, padding: "0 9px", borderRadius: 999, background: syncMeta.toneSoft, color: syncMeta.tone, fontSize: 10.5, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{syncMeta.label}</span>
-                        </td>
+                        {tableColumns.map((col) => renderColumnCells(col, p, null))}
+                        <td style={stickyRight} />
                       </tr>
                       {expanded && children.map((child) => {
                         const cp = child.product || child;
-                        const cStock = statusForStock(child.stock, child.stockMin);
-                        const cSync = syncBadge(child.sage, child.presta);
-                        const cPub = publishedBadge(child.onlinePublished);
                         const cActive = openId === p.id && openChild && Number(openChild.id) === Number(child.id);
-                        const pill = (meta) => <span style={{ display: "inline-flex", height: 20, padding: "0 8px", borderRadius: 999, background: meta.toneSoft, color: meta.tone, fontSize: 10, fontWeight: 700, alignItems: "center", whiteSpace: "nowrap" }}>{meta.label}</span>;
                         return (
                           <tr
                             key={`${groupKey}-child-${child.id}`}
@@ -1156,20 +1347,12 @@ export default function CatalogueBetaView({
                             title="Double-clic : ouvrir la fiche · clic droit : actions" 
                             style={{ borderTop: `1px dashed ${T.border}`, cursor: "pointer", background: cActive ? T.primarySoft : T.surfaceSecondary }}
                           >
-                            <td style={{ padding: "7px 12px" }} />
+                            <td style={{ padding: "7px 12px", ...stickyLeft }} />
                             <td style={{ padding: "7px 12px 7px 44px" }}>
                               <span style={{ fontSize: 11.5, color: T.textSecondary }}>↳ {mojibakeFix(child.name || "")}</span>
                             </td>
-                            <td style={{ padding: "7px 12px", fontSize: 11, color: T.textMuted, fontFamily: "monospace" }}>{child.ref ? mojibakeFix(child.ref) : "—"}</td>
-                            <td style={{ padding: "7px 12px" }} />
-                            <td style={{ padding: "7px 12px" }} />
-                            <td style={{ padding: "7px 12px", textAlign: "right", fontSize: 12, fontWeight: 600 }}>{child.stock}</td>
-                            {showPriceComparison
-                              ? ["sageTtc", "prestaTtc", "diff"].map(field => <td key={field} style={{ padding: "6px 12px", textAlign: "right", fontSize: 12 }}>{priceCells(cp, field)}</td>)
-                              : <td style={{ padding: "7px 12px", textAlign: "right", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}><PromoPrice price={cp.priceShop} promo={getPromoPrice(cp)} money={money} /></td>}
-                            <td style={{ padding: "7px 12px" }}>{pill(cStock)}</td>
-                            <td style={{ padding: "7px 12px" }}>{pill(cPub)}</td>
-                            <td style={{ padding: "7px 12px" }}>{pill(cSync)}</td>
+                            {tableColumns.map((col) => renderColumnCells(col, cp, child))}
+                            <td style={stickyRight} />
                           </tr>
                         );
                       })}

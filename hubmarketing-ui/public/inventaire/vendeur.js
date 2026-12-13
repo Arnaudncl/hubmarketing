@@ -2,9 +2,10 @@
 //  - Stock : recherche par référence, désignation ou code-barres (scan caméra ou douchette), stock par dépôt.
 //  - Inventaire : comptage des demandes de la direction (ou comptage libre), puis envoi à la direction.
 //    Aucune validation ici : seul le back office (/inventaire/direction) ajuste le stock Sage.
-//  - Étiquettes : panier d'articles imprimé aux formats magasin (gondole 8 × 4 ou 7 × 20, planche ou rouleau).
+//  - Étiquettes : panier d'articles imprimé aux formats magasin (gondole 8 × 4, 7 × 20 ou code-barres 42,5 × 18, planche ou rouleau).
 import { createSalesTab } from './sales.js';
 import { createDirectionTab } from './direction-mobile.js';
+import { createDockTab } from './dock.js';
 import { icon } from './vendor/icons.js';
 import { animateView } from './reference-ui.js';
 import {
@@ -36,6 +37,7 @@ const state = {
 const view = $('#view');
 let salesTab;
 let directionTab;
+let dockTab;
 const scopeLabel = (inv) => {
   const t = state.me?.scopeTypes?.[inv.scope?.type] || '';
   const vals = (inv.scope?.labels?.length ? inv.scope.labels : inv.scope?.values || []).slice(0, 3).join(', ');
@@ -45,13 +47,15 @@ const scopeLabel = (inv) => {
 
 // ── Navigation ───────────────────────────────────────────────────────────────
 function setTab(tab) {
-  if (state.me?.applications?.store === false && ['stock','vente','etiquettes'].includes(tab)) return;
+  if (state.me?.applications?.store === false && ['stock','vente','etiquettes','dock'].includes(tab)) return;
   if (state.me?.applications?.inventory === false && tab === 'inventaires') return;
   state.tab = tab;
   document.querySelectorAll('.bottomnav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   if (tab !== 'direction') directionTab?.close();
+  if (tab !== 'dock') dockTab?.close();
   if (tab === 'vente') salesTab?.open();
   else if (tab === 'direction') { salesTab?.close(); directionTab?.open(); }
+  else if (tab === 'dock') { salesTab?.close(); dockTab?.open(); }
   else { salesTab?.close(); render(); }
   animateView(view);
   if (tab === 'inventaires' || tab === 'suivi') refreshList();
@@ -72,6 +76,7 @@ function render() {
   else if (state.tab === 'inventaires') (state.adding ? renderAddition() : state.current ? renderCount() : renderInventories());
   else if (state.tab === 'etiquettes') renderLabels();
   else if (state.tab === 'direction') directionTab?.render();
+  else if (state.tab === 'dock') dockTab?.render();
   else renderHistory();
   updateBadges();
 }
@@ -657,7 +662,6 @@ async function askQuantity(code, { fromCamera = false, quiet = false } = {}) {
     input.addEventListener('input', () => { st.qty = Math.max(1, Math.round(Number(input.value) || 1)); refreshTotal(); });
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
     refreshTotal();
-    setTimeout(() => { input.focus(); input.select(); }, 30);
   }
   function refreshTotal() {
     const line = body.querySelector('#qtyTotal');
@@ -720,17 +724,77 @@ async function submitInventory() {
 
 // ── Étiquettes ───────────────────────────────────────────────────────────────
 function saveLabels() { save(LABELS_KEY, state.labels); updateBadges(); }
-async function addLabel(ref) {
+// qty : nombre d'étiquettes ; set = remplace la quantité déjà dans la liste au lieu d'ajouter.
+async function addLabel(ref, qty = 1, { set = false } = {}) {
   const existing = state.labels.find((l) => l.ref === ref);
-  if (existing) { existing.qty = (Number(existing.qty) || 0) + 1; saveLabels(); toast(`${ref} : ${existing.qty} étiquette(s)`); return; }
+  if (existing) { existing.qty = set ? qty : (Number(existing.qty) || 0) + qty; saveLabels(); toast(`${ref} : ${existing.qty} étiquette(s)`); return; }
   let a = state.search.rows.find((r) => r.ref === ref);
   if (!a) {
     try { a = (await api(`/articles?q=${encodeURIComponent(ref)}`)).rows.find((r) => r.ref === ref); } catch (e) { toast(e.message, 'err'); return; }
   }
   if (!a) { toast(`${ref} introuvable.`, 'err'); return; }
-  state.labels.push({ ref: a.ref, name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, qty: 1 });
+  state.labels.push({ ref: a.ref, name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, qty });
   saveLabels();
-  toast(`${ref} ajouté aux étiquettes`);
+  toast(`${ref} : ${qty} étiquette(s) ajoutée(s)`);
+}
+// Bouton étiquette d'une fiche Stock : imprimer tout le stock ou choisir la quantité.
+// L'impression Godex est limitée à 99 étiquettes par référence (serveur).
+const LABEL_MAX = 99;
+function chooseLabelQty(ref) {
+  const a = state.search.rows.find((r) => r.ref === ref);
+  if (!a) { addLabel(ref); return; }
+  const whole = (n) => Math.max(0, Math.floor(Number(n) || 0));
+  const clamp = (n) => Math.min(LABEL_MAX, Math.max(1, Math.round(Number(n) || 1)));
+  const depot = document.getElementById('sale-depot-' + ref)?.value || state.me.depots[0];
+  const depotStock = whole(a.stocks?.[depot]);
+  const allStock = state.me.depots.reduce((s, d) => s + whole(a.stocks?.[d]), 0);
+  const already = Number(state.labels.find((l) => l.ref === ref)?.qty) || 0;
+  let qty = 1;
+  const stockBtn = (n, label) => `<button type="button" class="btn ${n ? 'primary' : 'soft'}" data-stock="${Math.min(n, LABEL_MAX)}" ${n ? '' : 'disabled'} style="width:100%;justify-content:space-between;margin-bottom:8px">
+      <span><i class="fa-solid fa-boxes-stacked"></i> ${label}</span><b>${n ? `${Math.min(n, LABEL_MAX)} étiquette(s)${n > LABEL_MAX ? ` (max, stock ${n})` : ''}` : 'stock 0'}</b></button>`;
+  const m = modal({
+    title: `<span class="mono">${esc(ref)}</span> · étiquettes`,
+    body: `<p style="margin:0 0 4px;font-weight:700">${esc(a.name)}</p>
+      <p class="muted small" style="margin:0 0 12px">${already ? `Déjà <b>${already}</b> dans la liste : la quantité sera remplacée.` : 'Combien d\'étiquettes imprimer ?'}</p>
+      ${stockBtn(depotStock, `Tout le stock ${esc(depot)}`)}
+      ${state.me.depots.length > 1 && allStock !== depotStock ? stockBtn(allStock, 'Tout le stock (tous dépôts)') : ''}
+      <label class="lbl" for="labelQty" style="margin-top:8px">Ou choisir la quantité</label>
+      <div class="qty big-qty" style="margin:6px 0 4px">
+        <button type="button" data-step="-1" aria-label="Moins">−</button>
+        <input id="labelQty" type="number" inputmode="numeric" min="1" max="${LABEL_MAX}" step="1" value="${qty}" aria-label="Nombre d'étiquettes">
+        <button type="button" data-step="1" aria-label="Plus">+</button>
+      </div>`,
+    foot: '<button class="btn soft" data-close>Annuler</button><button class="btn primary" data-ok>Ajouter</button>',
+  });
+  const input = m.el.querySelector('#labelQty');
+  const done = (n) => { m.close(); addLabel(ref, clamp(n), { set: true }); };
+  input.addEventListener('input', () => { qty = clamp(input.value); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); done(qty); } });
+  m.el.addEventListener('click', (e) => {
+    const step = e.target.closest('[data-step]');
+    if (step) { qty = clamp(qty + Number(step.dataset.step)); input.value = qty; return; }
+    const st = e.target.closest('[data-stock]');
+    if (st && !st.disabled) done(st.dataset.stock);
+  });
+  m.el.querySelector('[data-ok]').addEventListener('click', () => done(qty));
+}
+const barcodeRoll = () => ({ pageHeightMm: 23, labelHeightMm: 20, gapMm: 3, offsetXMm: 0, offsetYMm: 0, ...(state.labelOpt.roll || {}) });
+// Code-barres 42,5 × 18 sur imprimante étiquettes : le serveur imprime sur la Godex réseau (Android ne sait pas l'imprimer).
+const godexPrint = () => state.labelOpt.formatId === 'barcode' && state.labelOpt.mode === 'roll';
+let godexBusy = false;
+async function printOnGodex() {
+  if (godexBusy) return;
+  const lines = state.labels.filter((l) => Number(l.qty) > 0).map((l) => ({ ref: l.ref, qty: Number(l.qty) }));
+  if (!lines.length) { toast('Aucune étiquette à imprimer : indiquez au moins une quantité.', 'err'); return; }
+  const r = barcodeRoll();
+  godexBusy = true;
+  renderLabels();
+  try {
+    const out = await api('/labels/godex', { method: 'POST', body: { lines, roll: { labelHeightMm: r.labelHeightMm, gapMm: r.gapMm, offsetXMm: r.offsetXMm, offsetYMm: r.offsetYMm } } });
+    toast(`${out.printed} étiquette(s) envoyée(s) à la ${out.printer}`);
+    beep(true);
+  } catch (e) { toast(e.message, 'err'); }
+  finally { godexBusy = false; renderLabels(); }
 }
 function renderLabels() {
   const o = state.labelOpt;
@@ -743,9 +807,13 @@ function renderLabels() {
     </div>
     <div class="card">
       <label class="lbl">Format</label>
-      <div class="seg" role="group" aria-label="Format">${[['gondole', 'Gondole 8 × 4'], ['big', 'Affiche 7 × 20']].map(([k, l]) => `<button data-act="lfmt" data-v="${k}" class="${o.formatId === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg" role="group" aria-label="Format">${[['gondole', 'Gondole 8 × 4'], ['big', 'Affiche 7 × 20'], ['barcode', 'Code-barres 42,5 × 18']].map(([k, l]) => `<button data-act="lfmt" data-v="${k}" class="${o.formatId === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <label class="lbl" style="margin-top:12px">Impression</label>
       <div class="seg" role="group" aria-label="Mode d'impression">${[['sheet', 'Planche A4'], ['roll', 'Imprimante étiquettes']].map(([k, l]) => `<button data-act="lmode" data-v="${k}" class="${o.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${godexPrint() ? `<div class="row wrap" style="gap:10px;margin-top:12px">
+        ${[['labelHeightMm', 'Hauteur étiquette (mm)', 15, 60], ['gapMm', 'Espace entre (mm)', 0, 10], ['offsetXMm', 'Décalage → (mm)', 0, 10], ['offsetYMm', 'Décalage ↓ (mm)', -10, 10]].map(([k, l, min, max]) => `<label class="small" style="display:grid;gap:4px">${l}<input class="field" type="number" step="0.5" min="${min}" max="${max}" value="${esc(barcodeRoll()[k])}" data-act="lroll" data-k="${k}" style="width:110px"></label>`).join('')}
+      </div>
+      <p class="muted small" style="margin:8px 0 0"><i class="fa-solid fa-server"></i> Impression par le serveur sur la Godex G300 du magasin : fonctionne depuis le téléphone, sans pilote.</p>` : ''}
       <p class="muted small" style="margin:10px 0 0">Prix TTC Sage ; promotion Sage en cours appliquée automatiquement.</p>
     </div>
     ${state.labels.length ? state.labels.map((l, i) => `
@@ -761,7 +829,10 @@ function renderLabels() {
       </article>`).join('') : '<div class="empty"><i class="fa-solid fa-tag"></i>Ajoutez des articles depuis Stock ou en scannant ici.</div>'}
     ${state.labels.length ? `<div class="card dark row between">
       <button class="btn soft sm" data-act="lclear"><i class="fa-solid fa-trash"></i> Vider</button>
-      <button class="btn primary" data-act="print"><i class="fa-solid fa-print"></i> Imprimer ${total} étiquette(s)</button>
+      <div class="row" style="gap:8px">
+        ${godexPrint() ? '<button class="btn soft sm" data-act="print-preview" aria-label="Aperçu"><i class="fa-solid fa-eye"></i> Aperçu</button>' : ''}
+        <button class="btn primary" data-act="print" ${godexBusy ? 'disabled' : ''}><i class="fa-solid ${godexBusy ? 'fa-spinner fa-spin' : 'fa-print'}"></i> ${godexBusy ? 'Envoi…' : `Imprimer ${total} étiquette(s)`}</button>
+      </div>
     </div>` : ''}
   </div>`;
   $('#lq').addEventListener('keydown', (e) => {
@@ -874,7 +945,7 @@ view.addEventListener('click', (e) => {
   else if (act === 'open-labels') setTab('etiquettes');
   else if (act === 'stock-family') { state.stockFamily = b.dataset.v; renderResults(); }
   else if (act === 'sale-open') salesTab?.openDocument(b.dataset.id).then(() => setTab('vente')).catch(e => toast(e.message, 'err'));
-  else if (act === 'add-label') addLabel(ref);
+  else if (act === 'add-label') chooseLabelQty(ref);
   else if (act === 'open-inv') openInventory(b.dataset.id);
   else if (act === 'inv-pick') askQuantity(b.dataset.ref);
   else if (act === 'inv-search-clear') clearInvSearch();
@@ -909,7 +980,8 @@ view.addEventListener('click', (e) => {
   else if (act === 'lplus' || act === 'lminus') { const l = state.labels[i]; l.qty = Math.max(0, (Number(l.qty) || 0) + (act === 'lplus' ? 1 : -1)); saveLabels(); renderLabels(); }
   else if (act === 'ldel') { state.labels.splice(i, 1); saveLabels(); renderLabels(); }
   else if (act === 'lclear') { state.labels = []; saveLabels(); renderLabels(); }
-  else if (act === 'print') printLabels({ rows: state.labels, formatId: state.labelOpt.formatId, mode: state.labelOpt.mode });
+  else if (act === 'print') { if (godexPrint()) printOnGodex(); else printLabels({ rows: state.labels, formatId: state.labelOpt.formatId, mode: state.labelOpt.mode, roll: barcodeRoll() }); }
+  else if (act === 'print-preview') printLabels({ rows: state.labels, formatId: state.labelOpt.formatId, mode: state.labelOpt.mode, roll: barcodeRoll() });
 });
 view.addEventListener('change', (e) => {
   const t = e.target;
@@ -923,6 +995,10 @@ view.addEventListener('change', (e) => {
     const v = t.value.trim();
     if (v === '') return;
     countCode(t.dataset.ref, { set: Number(v) });
+  } else if (t.dataset.act === 'lroll') {
+    const n = Number(String(t.value).replace(',', '.'));
+    if (Number.isFinite(n)) { state.labelOpt.roll = { ...barcodeRoll(), [t.dataset.k]: n }; save(LABELS_OPT_KEY, state.labelOpt); }
+    renderLabels();
   } else if (t.dataset.act === 'lqty') {
     state.labels[Number(t.dataset.i)].qty = Math.max(0, Math.round(Number(t.value) || 0));
     saveLabels();
@@ -1020,8 +1096,11 @@ document.addEventListener('keydown', (e) => {
   const isDirection = hasInventory && state.me.permissions.some(p => ['inventory.request', 'inventory.validate'].includes(p));
   $('#navDirection').hidden = !isDirection;
   if (isDirection) directionTab = createDirectionTab({ view, me: state.me, scopeLabel, onChange: () => refreshList() });
+  // DOCK : transferts entre dépôts, pour tous les comptes Magasin.
+  if (hasStore) { dockTab = createDockTab({ view }); $('#navDock').hidden = false; }
   const requested = new URLSearchParams(location.search).get('tab');
   if (!hasStore || (requested === 'inventaires' && hasInventory)) state.tab = 'inventaires';
+  else if (requested === 'dock' && hasStore) state.tab = 'dock';
   setTab(state.tab);
   refreshList();
   setInterval(() => { if (!document.hidden && !state.current) refreshList(); }, 60000);
