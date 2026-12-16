@@ -1,6 +1,6 @@
 // Outils partagés par les pages Inventaire (vendeurs et direction) : API, connexion, notifications,
 // scanner caméra (BarcodeDetector du navigateur) et impression d'étiquettes (formats de la page Campagnes).
-import { buildPrintDocument, expandCopies } from '/campagnes/labels.js';
+import { buildPrintDocument, expandCopies, openPrintPreview } from '/campagnes/labels.js';
 
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ');
@@ -220,22 +220,5 @@ export function printLabels({ rows, formatId, mode, title = 'Étiquettes magasin
   const html = buildPrintDocument({
     formatId, mode, rows: copies, campaign: { name: title }, logoUrl: `${window.location.origin}/campagnes/logo-house.png`, barcode: barcodeSvg,
   });
-  const w = window.open('', '_blank');
-  if (w) {
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-    w.document.getElementById('printBtn')?.addEventListener('click', () => w.print());
-    return;
-  }
-  // Fenêtres bloquées (fréquent sur mobile) : impression depuis un cadre invisible.
-  document.getElementById('labelsPrintFrame')?.remove();
-  const frame = document.createElement('iframe');
-  frame.id = 'labelsPrintFrame';
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
-  document.body.append(frame);
-  frame.contentDocument.open();
-  frame.contentDocument.write(html);
-  frame.contentDocument.close();
-  setTimeout(() => frame.contentWindow.print(), 400);
+  openPrintPreview(html);
 }

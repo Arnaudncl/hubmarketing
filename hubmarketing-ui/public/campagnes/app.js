@@ -8,7 +8,7 @@ import {
 import { planImport } from './house-import.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
 import { CHANNELS, OBJECTIVES, allocate, defaultPhases, strategyTotals, buildStrategyPrompt, parseAiStrategy } from './strategy.js';
-import { LABEL_FORMATS, PRINT_MODES, isPromo, expandCopies, buildPrintDocument } from './labels.js';
+import { LABEL_FORMATS, PRINT_MODES, isPromo, expandCopies, buildPrintDocument, openPrintPreview } from './labels.js';
 import {
   REPORT_GROUPS, REPORT_COLUMNS, DEFAULT_REPORT_COLUMNS, buildReportRows, reportTotals, reportColumn, sanitizeColumnKeys, moveColumn,
   CUSTOM_GROUP, NUMERIC_COLUMNS, customKey, formulaRefName, buildCustomColumns, applyCustomColumns, customTotals,
@@ -1507,26 +1507,7 @@ function printLabels(formatId) {
   const html = buildPrintDocument({
     formatId, mode: L.mode, rows, campaign: L.campaign, logoUrl: `${window.location.origin}/campagnes/logo-house.png`, barcode: barcodeSvg,
   });
-  const w = window.open('', '_blank');
-  if (w) {
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-    w.document.getElementById('printBtn')?.addEventListener('click', () => w.print());
-  } else {
-    // Fenêtres bloquées : impression directe depuis un cadre invisible de la page.
-    document.getElementById('labelsPrintFrame')?.remove();
-    const frame = document.createElement('iframe');
-    frame.id = 'labelsPrintFrame';
-    frame.setAttribute('aria-hidden', 'true');
-    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
-    document.body.appendChild(frame);
-    frame.contentDocument.open();
-    frame.contentDocument.write(html);
-    frame.contentDocument.close();
-    // Laisse le logo et les QR codes se charger avant d'ouvrir la boîte d'impression.
-    setTimeout(() => frame.contentWindow.print(), 600);
-  }
+  openPrintPreview(html);
   api(`/api/campaigns/${encodeURIComponent(L.campaign.id)}/labels/printed`, { method: 'POST', body: { format: formatId, count: rows.length } }).catch(() => {});
 }
 

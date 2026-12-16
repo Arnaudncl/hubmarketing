@@ -151,14 +151,16 @@ export function buildPrintDocument({ formatId, mode, rows, campaign, logoUrl = '
        .page .lbl{border:0}`;
   const title = `${format.label} · ${campaign?.name || ''}`;
   return `<!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><title>${esc(title)}</title>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>${esc(title)}</title>
 <style>
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   body{margin:0;background:#e2e8f0}
   #bar{position:sticky;top:0;z-index:9;background:#111827;color:#fff;display:flex;align-items:center;gap:14px;padding:10px 18px;font:14px Arial,sans-serif}
   #bar .grow{flex:1}
   #bar small{opacity:.7}
+  #bar{flex-wrap:wrap;padding-top:max(10px,env(safe-area-inset-top))}
   #bar button{background:#c1121f;color:#fff;border:0;border-radius:8px;padding:9px 20px;font-weight:700;font-size:14px;cursor:pointer}
+  #bar #closeBtn{background:transparent;border:1px solid #fff6;padding:9px 16px}
   .page{background:#fff;margin:16px auto;box-shadow:0 2px 10px #0003;break-after:page;page-break-after:always}
   .page:last-child{break-after:auto;page-break-after:auto}
   ${pageCss}
@@ -168,7 +170,49 @@ export function buildPrintDocument({ formatId, mode, rows, campaign, logoUrl = '
 </style></head>
 <body>
   <div id="bar"><div class="grow"><b>${esc(format.label)}</b> · ${esc(campaign?.name || '')}<br><small>${rows.length} étiquette(s) · ${pages.length} page(s) · ${esc(PRINT_MODES[sheet ? 'sheet' : 'roll'])}${sheet ? ' · imprimer à 100 % (taille réelle)' : ''}</small></div>
-  <button id="printBtn" type="button">Imprimer</button></div>
+  <button id="printBtn" type="button">Imprimer</button>
+  <button id="closeBtn" type="button" aria-label="Fermer l’aperçu">✕ Fermer</button></div>
   ${pages.map((p) => `<section class="page">${p.map((row) => render(row, { barcode, logoUrl, campaign })).join('')}</section>`).join('\n')}
 </body></html>`;
+}
+
+// Affiche l'aperçu d'impression avec ses boutons « Imprimer » et « Fermer ».
+// Sur ordinateur : nouvelle fenêtre. Sur mobile (iPhone surtout, où l'onglet
+// ouvert n'a souvent ni barre ni bouton de retour) : calque plein écran dans la
+// page, que le bouton « Fermer » retire.
+export function openPrintPreview(html) {
+  const touch = window.matchMedia?.('(pointer: coarse)').matches || window.navigator.standalone;
+  if (!touch) {
+    const w = window.open('', '_blank');
+    if (w) {
+      w.document.open();
+      w.document.write(html);
+      w.document.close();
+      w.document.getElementById('printBtn')?.addEventListener('click', () => w.print());
+      w.document.getElementById('closeBtn')?.addEventListener('click', () => w.close());
+      return;
+    }
+  }
+  document.getElementById('labelsPrintFrame')?.remove();
+  const frame = document.createElement('iframe');
+  frame.id = 'labelsPrintFrame';
+  frame.title = 'Aperçu des étiquettes';
+  frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:#e2e8f0';
+  document.body.appendChild(frame);
+  const prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+  const close = () => {
+    frame.remove();
+    document.body.style.overflow = prevOverflow;
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  const doc = frame.contentDocument;
+  doc.open();
+  doc.write(html);
+  doc.close();
+  doc.addEventListener('keydown', onKey);
+  doc.getElementById('printBtn')?.addEventListener('click', () => frame.contentWindow.print());
+  doc.getElementById('closeBtn')?.addEventListener('click', close);
 }
