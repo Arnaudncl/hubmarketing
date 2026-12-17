@@ -9,7 +9,7 @@ import { createDockTab } from './dock.js';
 import { icon } from './vendor/icons.js';
 import { animateView } from './reference-ui.js';
 import {
-  api, esc, fmtF, fmtQty, frDate, frDateTime, toast, beep, ensureSession, logout, modal, confirmBox, openScanner, printLabels, $,
+  api, esc, fmtF, fmtQty, frDate, frDateTime, toast, beep, ensureSession, logout, modal, confirmBox, openScanner, printLabels, mountLabelThumbs, $,
 } from './common.js';
 import { applyDegriffe, isDegriffe } from '/campagnes/labels.js';
 
@@ -1059,7 +1059,7 @@ function renderLabels() {
     <div id="lqResults" class="lq-results" role="listbox" aria-label="Articles trouvés" hidden></div>
     <div class="card">
       <label class="lbl">Format</label>
-      <div class="seg fill seg-formats" role="group" aria-label="Format">${LABEL_FMTS.map(([k, l, size]) => `<button data-act="lfmt" data-v="${k}" class="seg-format${o.formatId === k ? ' on' : ''}" aria-pressed="${o.formatId === k}"><b>${l}</b><small>${size}</small></button>`).join('')}</div>
+      <div class="seg fill seg-formats" role="group" aria-label="Format">${LABEL_FMTS.map(([k, l, size]) => `<button data-act="lfmt" data-v="${k}" class="seg-format${o.formatId === k ? ' on' : ''}" aria-pressed="${o.formatId === k}"><span class="seg-thumb" aria-hidden="true"><span data-label-thumb="${k}"></span></span><b>${l}</b><small>${size}</small></button>`).join('')}</div>
       ${o.mode === 'sheet' && state.labels.length ? '<p class="muted small" style="margin:8px 0 0">Format par défaut : chaque article de la liste peut avoir le sien.</p>' : ''}
       ${o.formatId === 'big' || (o.mode === 'sheet' && state.labels.some((l) => l.labelFormat === 'big')) ? `<label class="lbl" style="margin-top:12px">Photo du produit (affiches 7 × 20)</label>
       <div class="seg fill" role="group" aria-label="Photo du produit">${[['1', 'Avec photo'], ['0', 'Sans photo']].map(([k, l]) => `<button data-act="lphoto" data-v="${k}" class="${(o.photo !== false ? '1' : '0') === k ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
@@ -1098,6 +1098,7 @@ function renderLabels() {
       </div>
     </div>` : ''}
   </div>`;
+  mountLabelThumbs(view, { photo: o.photo !== false });
   const lq = $('#lq');
   // Recherche à la frappe (réf., mots de la désignation ou code-barres) ; Entrée garde l'ajout direct du scanner.
   lq.addEventListener('input', () => {

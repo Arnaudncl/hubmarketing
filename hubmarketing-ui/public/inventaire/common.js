@@ -1,6 +1,6 @@
 // Outils partagés par les pages Inventaire (vendeurs et direction) : API, connexion, notifications,
 // scanner caméra (BarcodeDetector du navigateur) et impression d'étiquettes (formats de la page Campagnes).
-import { buildPrintDocument, expandCopies, openPrintPreview } from '/campagnes/labels.js';
+import { buildPrintDocument, expandCopies, LABEL_FORMATS, openPrintPreview, singleLabelHtml } from '/campagnes/labels.js';
 
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ');
@@ -257,6 +257,31 @@ function barcodeSvg(ref, opts = {}) {
   }
   barcodeCache.set(ref, out);
   return out;
+}
+
+// Miniatures du choix de format : vraie étiquette d'un article d'exemple, réduite pour tenir dans le cadre.
+// Shadow DOM : les styles d'impression ne touchent pas la page (ni l'inverse).
+const THUMB_W = 124;
+const THUMB_H = 92;
+const PX_PER_MM = 96 / 25.4;
+const SAMPLE_PHOTO = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><g fill="#8a9a8b"><rect x="22" y="18" width="76" height="32" rx="8"/><rect x="10" y="32" width="18" height="32" rx="7"/><rect x="92" y="32" width="18" height="32" rx="7"/></g><rect x="26" y="44" width="68" height="18" rx="5" fill="#a9b8aa"/><path d="M20 64v8M100 64v8" stroke="#6b4f3a" stroke-width="4"/></svg>')}`;
+const SAMPLE_ROW = {
+  ref: 'CAN00123', name: 'Canapé Oslo', family: 'Canapés', priceTtc: 89900,
+  lengthCm: 180, depthCm: 85, heightCm: 78, material: 'Tissu', image: SAMPLE_PHOTO,
+};
+export function mountLabelThumbs(root, { photo = true } = {}) {
+  root.querySelectorAll('[data-label-thumb]').forEach((host) => {
+    const f = LABEL_FORMATS[host.dataset.labelThumb];
+    if (!f || host.shadowRoot) return;
+    const w = f.widthMm * PX_PER_MM;
+    const h = f.heightMm * PX_PER_MM;
+    const k = Math.min(THUMB_W / w, THUMB_H / h);
+    host.style.width = `${(w * k).toFixed(1)}px`;
+    host.style.height = `${(h * k).toFixed(1)}px`;
+    host.attachShadow({ mode: 'open' }).innerHTML = `${singleLabelHtml(f.id, SAMPLE_ROW, {
+      barcode: barcodeSvg, logoUrl: '/campagnes/logo-house-noir.png', image: (r) => r.image, photo,
+    })}<style>:host{display:block;overflow:hidden;text-align:left}.lbl{border:0 !important;transform:scale(${k.toFixed(4)});transform-origin:0 0}</style>`;
+  });
 }
 
 // Étiquette 7 × 20 : photo, caractéristiques, QR code et déstockage depuis House Insight (fiche boutique).

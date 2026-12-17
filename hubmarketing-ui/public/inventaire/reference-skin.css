@@ -306,6 +306,8 @@ input, select, textarea, .field, select.field, .quick-search input {font-size:16
 .seg.fill {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);width:100%;box-sizing:border-box;}
 .seg.fill button {min-width:0;white-space:normal;text-wrap:balance;line-height:1.2;overflow-wrap:anywhere;}
 .seg.fill .seg-format {display:flex;flex-direction:column;align-items:center;gap:1px;line-height:1.15;padding:8px 4px;}
+.seg-thumb {display:grid;place-items:center;height:92px;margin-bottom:6px;}
+.seg-thumb > span {background:#fff;border-radius:2px;box-shadow:0 0 0 1px #cbd5e1,0 1px 3px rgba(15,23,42,.14);}
 .seg.fill .seg-format b {font-weight:700;font-size:13px;}
 .seg.fill .seg-format small {font-size:11px;font-weight:500;color:#64748b;font-variant-numeric:tabular-nums;}
 .seg.fill .seg-format.on small {color:#334155;}
@@ -380,7 +382,7 @@ body:is(:has(#moreSheet:not([hidden])), :has(.overlay .modal)) :is(#hi-chat-btn,
 
 .printer-note {margin:10px 0 0;display:flex;gap:8px;align-items:flex-start;color:#00733d;line-height:1.4;}
 /* Formats d'étiquette : 4 choix, sur deux rangées si l'écran est étroit. */
-@media (max-width: 480px) { .seg.fill.seg-formats {grid-auto-flow:row;grid-template-columns:1fr 1fr;} }
+@media (max-width: 680px) { .seg.fill.seg-formats {grid-auto-flow:row;grid-template-columns:1fr 1fr;} }
 .item-format {display:flex;align-items:center;gap:10px;margin-top:10px;font-size:13px;color:#475569;font-weight:600;}
 .item-format .field {flex:1;min-width:0;min-height:40px;font-size:14px;}
 .print-split {margin:0;text-align:center;font-size:12px;color:#e2e8f0;}

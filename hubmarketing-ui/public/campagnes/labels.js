@@ -345,6 +345,12 @@ const LABEL_CSS = `
   .sh .ref{text-align:center;font-size:2.3mm;line-height:1;margin-top:.4mm;letter-spacing:.1mm}
 `;
 
+const LABEL_RENDER = { big: bigLabel, gondole: gondoleLabel, shelf: shelfLabel, barcode: barcodeMiniLabel };
+// Une étiquette seule avec ses styles (miniatures du choix de format) : même rendu qu'à l'impression.
+export function singleLabelHtml(formatId, row, { barcode = () => '', logoUrl = '', image = () => '', photo = true } = {}) {
+  return `<style>${LABEL_CSS}</style>${LABEL_RENDER[formatId](row, { barcode, logoUrl, image, photo })}`;
+}
+
 // Document HTML complet de la fenêtre d'impression.
 // barcode(ref) -> balisage SVG (vide si le générateur n'est pas disponible).
 // photo : false pour imprimer l'étiquette 7 × 20 sans photo (zone supprimée).
@@ -378,7 +384,7 @@ export function buildPrintDocument({ formatId, mode, rows, campaign, logoUrl = '
   }
   if (!groups.length) groups.push({ format: LABEL_FORMATS[formatId] || LABEL_FORMATS.big, rows: [] });
   const format = groups[0].format;
-  const renderOf = (f) => (f.id === 'gondole' ? gondoleLabel : f.id === 'shelf' ? shelfLabel : f.id === 'barcode' ? barcodeMiniLabel : bigLabel);
+  const renderOf = (f) => LABEL_RENDER[f.id];
   const geometry = (f) => (f.id === 'barcode' ? {
     h: num(roll.pageHeightMm, BARCODE_ROLL_DEFAULTS.pageHeightMm, f.heightMm, 60),
     x: num(roll.offsetXMm, 0, -10, 10),
