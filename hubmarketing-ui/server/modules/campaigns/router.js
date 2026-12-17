@@ -31,7 +31,7 @@ import {
 } from './report.js';
 import ExcelJS from 'exceljs';
 import {
-  SAGE_PROMOS_SQL, groupSagePromos, sagePromoCampaign, buildDiscountedRefsSql, discountedCampaign, localYmd as todayYmdOf,
+  SAGE_PROMOS_SQL, groupSagePromos, clearanceRefs, sagePromoCampaign, buildDiscountedRefsSql, discountedCampaign, localYmd as todayYmdOf,
 } from './sage-promos.js';
 import { sanitizeStrategy } from './strategy.js';
 import { parseSelectionWorkbook, sanitizeHouseExport, buildHouseXlsx } from './house-xlsx.js';
@@ -206,7 +206,10 @@ export function createCampaignsRouter({
     const session = { username };
     // Messagerie : ouverte à tout compte actif, quelles que soient ses applications (filtrage des fils de campagne dans le routeur chat).
     const chatPath = req.path === '/chat' || req.path.startsWith('/chat/');
-    if (!who || (!['/me','/me/password'].includes(req.path) && !chatPath && !who.permissions.has('admin') && (!canAccessApp(who, 'campaigns') || !who.permissions.has('view')))) {
+    // Données des étiquettes (photo, caractéristiques, QR) : ouvertes aux comptes qui impriment des étiquettes
+    // depuis l'app magasin, même sans l'application Campagnes (vendeurs). Le droit labels.print est vérifié par la route.
+    const labelsPath = req.path === '/labels/extras' && who?.permissions?.has('labels.print');
+    if (!who || (!['/me','/me/password'].includes(req.path) && !chatPath && !labelsPath && !who.permissions.has('admin') && (!canAccessApp(who, 'campaigns') || !who.permissions.has('view')))) {
       return res.status(403).json({
         code: 'CAMPAIGNS_FORBIDDEN',
         error: `Le compte « ${session?.username || ''} » n’a pas accès aux campagnes. Demandez l’accès à l’administrateur.`,
@@ -537,7 +540,18 @@ export function createCampaignsRouter({
 
   // ── Administration ─────────────────────────────────────────────────────────
   router.get('/admin/access', need('admin'), (_req, res) => {
-    res.json({ ...publicAccess(accessStore.get()), permissions: PERMISSIONS, applications: APPLICATIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH });
+    // Comptes bloqués après trop d'essais : { identifiant: heure de fin (ms) }.
+    const now = Date.now();
+    const locks = Object.fromEntries([...failures].filter(([, f]) => f.until > now).map(([u, f]) => [u, f.until]));
+    res.json({ ...publicAccess(accessStore.get()), permissions: PERMISSIONS, applications: APPLICATIONS, envAdmins, passwordMinLength: PASSWORD_MIN_LENGTH, locks });
+  });
+  // Débloque un compte (trop d'essais) sans toucher à son mot de passe ni à son code.
+  router.post('/admin/users/:username/unlock', need('admin'), (req, res) => {
+    const username = normalizeUser(req.params.username);
+    const wasLocked = failures.get(username)?.until > Date.now();
+    failures.delete(username);
+    log(req, 'Compte débloqué', null, username);
+    res.json({ ok: true, wasLocked });
   });
   router.post('/admin/users/:username/password', need('admin'), (req, res) => {
     const result = accessStore.setPassword(req.params.username, req.body?.password, userFrom(req));
@@ -972,32 +986,80 @@ export function createCampaignsRouter({
     if (!r.ok) return null;
     return (await r.json().catch(() => ({})))?.product || null;
   };
+  // Fiche boutique (House Insight / PrestaShop) : photo et caractéristiques imprimées sur l'étiquette 7 × 20.
+  // Sans fiche boutique, l'étiquette se contente des données Sage.
+  const fetchLabelShopInfo = async (ref) => {
+    try {
+      const r = await fetch(`${internalApiBase}/api/prestashop/url-by-reference?ref=${encodeURIComponent(ref)}`, { signal: AbortSignal.timeout(20_000) });
+      const match = r.ok ? await r.json().catch(() => ({})) : {};
+      const id = Number(match?.productId || 0);
+      const url = /^https?:\/\//i.test(String(match?.url || '')) ? String(match.url) : '';
+      if (!id) return { image: '', features: [], url };
+      let features = [];
+      try {
+        const f = await fetch(`${internalApiBase}/api/prestashop/product-label-features?productId=${id}`, { signal: AbortSignal.timeout(30_000) });
+        const json = f.ok ? await f.json().catch(() => ({})) : {};
+        features = (Array.isArray(json.features) ? json.features : [])
+          .map((x) => ({ name: String(x?.name || '').trim(), value: String(x?.value || '').trim() }))
+          .filter((x) => x.name && x.value);
+      } catch { features = []; }
+      return { image: `/api/prestashop/product-cover/${id}`, features, url };
+    } catch { return { image: '', features: [], url: '' }; }
+  };
   const LABELS_DENIED = 'La préparation des étiquettes n’est pas ouverte à votre profil.';
+  // Déstockage : produits d'une promotion Sage commencée et sans date de fin (bandeau jaune).
+  const readClearance = async () => {
+    if (!isReportingEnabled()) return new Set();
+    try { return clearanceRefs(await readSagePromos(), todayYmdOf(new Date())); } catch { return new Set(); }
+  };
+  // Données imprimées en plus du prix (étiquette 7 × 20) : fiche Sage (dimensions, matière), fiche boutique
+  // (photo, caractéristiques), QR code vers house-store.com et déstockage. Ni coût ni marge.
+  const labelExtras = async (ref, p = {}, clearance = new Set()) => {
+    const shop = await fetchLabelShopInfo(ref);
+    // QR code : fiche du produit sur house-store.com (adresse du site, sinon celle de la fiche Sage).
+    const qrUrl = shop.url || (/^https?:\/\//i.test(String(p.url || '')) ? String(p.url) : '');
+    let qr = '';
+    if (qrUrl) {
+      try { qr = await QRCode.toDataURL(qrUrl, { margin: 1, width: 240, errorCorrectionLevel: 'M' }); } catch { qr = ''; }
+    }
+    const dim = (v) => (Number(v) > 0 ? Number(v) : 0);
+    return {
+      material: String(p.material || ''), lengthCm: dim(p.lengthCm), depthCm: dim(p.depthCm), heightCm: dim(p.heightCm), qr,
+      image: shop.image, features: shop.features, clearance: clearance.has(String(ref).toUpperCase()),
+    };
+  };
+  // Étiquettes hors campagne (module Inventaire, « Étiquettes magasin ») : mêmes données, par référence.
+  router.get('/labels/extras', need('labels.print', LABELS_DENIED), async (req, res) => {
+    const refs = [...new Set(String(req.query.refs || '').split(',').map((r) => r.trim().toUpperCase()).filter(Boolean))].slice(0, 60);
+    if (!refs.length) return res.status(400).json({ error: 'Références manquantes.' });
+    try {
+      const clearance = await readClearance();
+      const items = {};
+      await Promise.all(refs.map(async (ref) => {
+        let p = null;
+        try { p = await fetchLabelProduct(ref); } catch { p = null; }
+        items[ref] = await labelExtras(ref, p || {}, clearance);
+      }));
+      res.json({ items });
+    } catch (e) { res.status(500).json({ error: `Lecture des produits impossible : ${e.message}` }); }
+  });
   router.get('/:id/labels', need('labels.print', LABELS_DENIED), async (req, res) => {
     const campaign = store.get(req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
     if (!storeVisible(campaign)) return res.status(409).json({ error: 'Les étiquettes sont disponibles une fois les remises validées.' });
     try {
       const details = new Map();
+      const clearance = await readClearance();
       const rows = await campaignRows(campaign, async (ref) => {
         const p = await fetchLabelProduct(ref);
         details.set(ref, p || {});
         const price = Number(p?.price || 0);
         return p ? { price: price > 0 ? Math.round(price) : null, family: p.collection && p.collection !== 'Collection House' ? p.collection : '' } : null;
       });
-      // Seules les données imprimées sont renvoyées : ni coût ni marge.
-      const labels = await Promise.all(rows.map(async (r) => {
-        const p = details.get(r.ref) || {};
-        let qr = '';
-        if (p.url) {
-          try { qr = await QRCode.toDataURL(String(p.url), { margin: 1, width: 240, errorCorrectionLevel: 'M' }); } catch { qr = ''; }
-        }
-        const dim = (v) => (Number(v) > 0 ? Number(v) : 0);
-        return {
-          ref: r.ref, name: r.name, family: r.family, priceTtc: r.priceTtc, remisePct: r.remisePct, discountedTtc: r.discountedTtc,
-          material: String(p.material || ''), lengthCm: dim(p.lengthCm), depthCm: dim(p.depthCm), heightCm: dim(p.heightCm), qr,
-        };
-      }));
+      const labels = await Promise.all(rows.map(async (r) => ({
+        ref: r.ref, name: r.name, family: r.family, priceTtc: r.priceTtc, remisePct: r.remisePct, discountedTtc: r.discountedTtc,
+        ...(await labelExtras(r.ref, details.get(r.ref) || {}, clearance)),
+      })));
       res.json({ campaign: { id: campaign.id, name: campaign.name, startDate: campaign.startDate, endDate: campaign.endDate, status: campaign.status }, labels });
     } catch (e) { res.status(500).json({ error: `Lecture des produits impossible : ${e.message}` }); }
   });

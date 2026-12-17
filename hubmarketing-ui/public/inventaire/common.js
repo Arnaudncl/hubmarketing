@@ -1,6 +1,6 @@
 // Outils partagés par les pages Inventaire (vendeurs et direction) : API, connexion, notifications,
 // scanner caméra (BarcodeDetector du navigateur) et impression d'étiquettes (formats de la page Campagnes).
-import { buildPrintDocument, expandCopies } from '/campagnes/labels.js';
+import { buildPrintDocument, expandCopies, openPrintPreview } from '/campagnes/labels.js';
 
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ');
@@ -108,7 +108,9 @@ function showLogin({ title, subtitle, forbidden }) {
 }
 
 export async function logout() {
-  await fetch('/api/campaigns/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+  // Deux sessions possibles : portail / campagnes et House Insight (hi_auth).
+  await Promise.all(['/api/campaigns/auth/logout', '/api/system/auth/logout'].map((u) =>
+    fetch(u, { method: 'POST', credentials: 'same-origin' }).catch(() => {})));
   window.location.reload();
 }
 
@@ -210,8 +212,9 @@ const barcodeCache = new Map();
 // entier de points imprimante, sur 21 mm au plus, pour une lecture fiable à la douchette.
 const GODEX_DOT_MM = 25.4 / 203;
 const MINI_BARCODE_MAX_MM = 21;
-function miniBarcodeSvg(ref) {
-  const key = `mini:${ref}`;
+// wide : étiquette sans prix, code-barres sur toute la largeur (marges blanches de 10 modules de chaque côté).
+function miniBarcodeSvg(ref, wide = false) {
+  const key = `mini${wide ? '-wide' : ''}:${ref}`;
   if (barcodeCache.has(key)) return barcodeCache.get(key);
   let out = '';
   if (typeof window.JsBarcode === 'function') {
@@ -220,8 +223,9 @@ function miniBarcodeSvg(ref) {
       window.JsBarcode(svg, ref, { format: 'CODE128', displayValue: false, margin: 0, height: 40, width: 1 });
       const modules = parseFloat(svg.getAttribute('width')) || 0;
       if (modules) {
-        const dots = Math.min(3, Math.floor(MINI_BARCODE_MAX_MM / modules / GODEX_DOT_MM));
-        const moduleMm = dots >= 1 ? dots * GODEX_DOT_MM : MINI_BARCODE_MAX_MM / modules;
+        const fitMm = wide ? 42.5 / (modules + 20) : MINI_BARCODE_MAX_MM / modules;
+        const dots = Math.min(3, Math.floor(fitMm / GODEX_DOT_MM));
+        const moduleMm = dots >= 1 ? dots * GODEX_DOT_MM : fitMm;
         svg.setAttribute('viewBox', `0 0 ${modules} 40`);
         svg.setAttribute('preserveAspectRatio', 'none');
         svg.setAttribute('style', `width:${(modules * moduleMm).toFixed(3)}mm`);
@@ -235,7 +239,7 @@ function miniBarcodeSvg(ref) {
   return out;
 }
 function barcodeSvg(ref, opts = {}) {
-  if (opts.mini) return miniBarcodeSvg(ref);
+  if (opts.mini) return miniBarcodeSvg(ref, opts.wide);
   if (barcodeCache.has(ref)) return barcodeCache.get(ref);
   let out = '';
   if (typeof window.JsBarcode === 'function') {
@@ -255,29 +259,139 @@ function barcodeSvg(ref, opts = {}) {
   return out;
 }
 
-// rows : [{ ref, name, family, priceTtc, remisePct, discountedTtc, qty }]
-export function printLabels({ rows, formatId, mode, roll, title = 'Étiquettes magasin' }) {
-  const copies = expandCopies(rows, (r) => r.qty);
-  if (!copies.length) { toast('Aucune étiquette à imprimer : indiquez au moins une quantité.', 'err'); return; }
-  const html = buildPrintDocument({
-    formatId, mode, roll, rows: copies, campaign: { name: title }, logoUrl: `${window.location.origin}/campagnes/logo-house.png`, barcode: barcodeSvg,
+// Étiquette 7 × 20 : photo, caractéristiques, QR code et déstockage depuis House Insight (fiche boutique).
+// En cas d'échec, l'étiquette sort avec les seules données de la liste (nom, famille, prix).
+async function withLabelExtras(rows) {
+  const refs = [...new Set(rows.map((r) => r.ref))];
+  if (!refs.length) return rows;
+  try {
+    const res = await fetch(`/api/campaigns/labels/extras?refs=${encodeURIComponent(refs.join(','))}`, { credentials: 'same-origin' });
+    if (!res.ok) return rows;
+    const { items = {} } = await res.json();
+    return rows.map((r) => {
+      const x = items[String(r.ref).toUpperCase()];
+      if (!x) return r;
+      return { ...x, ...r, image: x.image ? new URL(x.image, window.location.origin).href : '' };
+    });
+  } catch { return rows; }
+}
+
+// Image de la planche intégrée à la page (data:) pour l'impression par le serveur ; grande photo réduite.
+async function inlineImage(src) {
+  const blob = await (await fetch(src, { credentials: 'same-origin' })).blob();
+  if (blob.size > 250000 && /^image\/(jpe?g|png|webp)/.test(blob.type) && window.createImageBitmap) {
+    const bmp = await createImageBitmap(blob);
+    const k = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(bmp, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.86);
+  }
+  return new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject; r.readAsDataURL(blob); });
+}
+// Planche telle qu'affichée (version promo/standard choisie, tailles ajustées) envoyée à l'imprimante du compte.
+async function sendSheet(doc, labels) {
+  // Seule la version choisie de chaque étiquette part à l'imprimante (photos envoyées une seule fois).
+  doc.querySelectorAll('.slot').forEach((s) => {
+    const keep = s.dataset.p === '0' ? 'v-np' : s.dataset.v === 'std' ? 'v-std' : 'v-special';
+    [...s.children].forEach((c) => { if (!c.classList.contains(keep)) c.remove(); });
   });
-  const w = window.open('', '_blank');
-  if (w) {
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-    w.document.getElementById('printBtn')?.addEventListener('click', () => w.print());
+  const imgs = [...doc.querySelectorAll('img[src]')].filter((i) => !i.getAttribute('src').startsWith('data:'));
+  const cache = new Map();
+  await Promise.all(imgs.map(async (img) => {
+    const src = new URL(img.getAttribute('src'), window.location.origin).href;
+    try {
+      if (!cache.has(src)) cache.set(src, inlineImage(src));
+      img.setAttribute('src', await cache.get(src));
+    } catch { img.removeAttribute('src'); }
+  }));
+  const html = `<!doctype html>\n${doc.documentElement.outerHTML}`;
+  const res = await fetch('/api/inventaire/labels/print-sheet', {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ html, labels }),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `Impression impossible (${res.status}).`);
+  return out;
+}
+
+// Données des affiches seulement pour les articles imprimés en 7 × 20.
+async function withBigExtras(rows, isBig) {
+  const bigRows = rows.filter(isBig);
+  if (!bigRows.length) return rows;
+  // Ligne par ligne (même ordre) : deux lignes d'un même article (normale et dégriffée) gardent chacune leurs prix.
+  const done = await withLabelExtras(bigRows);
+  const extra = new Map(bigRows.map((r, i) => [r, done[i]]));
+  return rows.map((r) => (extra.has(r) ? extra.get(r) : r));
+}
+// rows : [{ ref, name, family, priceTtc, remisePct, discountedTtc, qty, labelFormat? }]
+// refresh(rows) : relit prix et promotions en cours juste avant l'impression (la liste peut dater de plusieurs jours).
+// printer : { name, paper } imprimante reliée au compte (réglage administrateur) ; l'aperçu l'envoie alors au
+// serveur, qui imprime en A4 sans passer par la fenêtre d'impression du téléphone.
+// godex : { name, onChoice(choix), print() } pour l'aperçu des code-barres. Les choix de l'aperçu (un par
+// exemplaire : '' prix en cours, 'std' standard, 'np' sans prix) sont suivis par l'impression sur la Godex.
+const slotChoices = (doc) => [...doc.querySelectorAll('.slot')].map((s) => (s.dataset.p === '0' ? 'np' : s.dataset.v === 'std' ? 'std' : ''));
+export async function printLabels({ rows, formatId, mode, roll, photo = true, priceChoice = true, title = 'Étiquettes magasin', refresh, printer = null, godex = null }) {
+  if (!expandCopies(rows, (r) => r.qty).length) { toast('Aucune étiquette à imprimer : indiquez au moins une quantité.', 'err'); return; }
+  // Affiches 7 × 20 (format du haut ou choisi pour l'article) : photo, caractéristiques et QR code à charger.
+  const isBig = (r) => (r.labelFormat || formatId) === 'big';
+  const big = rows.some(isBig);
+  const direct = printer && mode === 'sheet' ? printer : null;
+  // Aperçu ouvert tout de suite (geste de l'utilisateur), rempli une fois les données reçues.
+  const w = openPrintPreview('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body style="font:16px Arial,sans-serif;padding:24px"><p>Préparation des étiquettes…</p><button id="closeBtn" type="button" style="font:inherit;padding:9px 16px">✕ Fermer</button>');
+  if (refresh) { try { rows = await refresh(rows); } catch { /* prix de la liste */ } }
+  const copies = expandCopies(rows, (r) => r.qty);
+  const list = big ? await withBigExtras(copies, isBig) : copies;
+  const html = buildPrintDocument({
+    formatId, mode, roll, rows: list, campaign: { name: title }, barcode: barcodeSvg,
+    logoUrl: `${window.location.origin}/campagnes/logo-house-noir.png`,
+    image: (r) => r.image || '', photo, priceChoice,
+  });
+  // Aperçu fermé pendant l'envoi : l'erreur s'affiche dans la page.
+  const fail = (e) => { if (w.closed) toast(e.message, 'err'); else w.window.alert(e.message); };
+  const sent = (out) => toast(`${out.labels || copies.length} étiquette(s) envoyée(s) à ${out.printer}.`);
+  if (w.closed) return; // fermé pendant la préparation
+  w.show(html);
+  const btn = w.document.getElementById('printBtn');
+  if (godex) {
+    w.document.addEventListener('click', (e) => { if (e.target.closest('.seg, .slot-toggle')) godex.onChoice(slotChoices(w.document), copies); });
+    btn.textContent = `Imprimer sur la ${godex.name}`;
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = 'Envoi à l’imprimante…';
+      try {
+        await godex.print();
+        btn.textContent = 'Envoyé ✓';
+        setTimeout(() => { try { w.close(); } catch { /* fenêtre déjà fermée */ } }, 1200);
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = 'Réessayer';
+        fail(e);
+      }
+    });
     return;
   }
-  // Fenêtres bloquées (fréquent sur mobile) : impression depuis un cadre invisible.
-  document.getElementById('labelsPrintFrame')?.remove();
-  const frame = document.createElement('iframe');
-  frame.id = 'labelsPrintFrame';
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
-  document.body.append(frame);
-  frame.contentDocument.open();
-  frame.contentDocument.write(html);
-  frame.contentDocument.close();
-  setTimeout(() => frame.contentWindow.print(), 400);
+  if (!direct) { btn?.addEventListener('click', () => w.window.print()); return; }
+  btn.textContent = `Imprimer sur ${direct.name}`;
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = 'Envoi à l’imprimante…';
+    try {
+      // Copie de la page : l'aperçu reste intact si l'envoi échoue.
+      const copy = w.document.implementation.createHTMLDocument('');
+      copy.documentElement.replaceWith(copy.importNode(w.document.documentElement, true));
+      const out = await sendSheet(copy, copies.length);
+      btn.textContent = `Envoyé à ${out.printer} ✓`;
+      sent(out);
+      setTimeout(() => { try { w.close(); } catch { /* fenêtre déjà fermée */ } }, 1500);
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = `Réessayer sur ${direct.name}`;
+      fail(e);
+    }
+  });
 }

@@ -104,8 +104,10 @@
     const btnLogout = document.getElementById('btnLogout');
 
     btnLogout.addEventListener('click', async () => {
-      await fetch('/api/campaigns/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
-      start();
+      // Deux sessions possibles : celle du portail (campagnes) et celle de House Insight (hi_auth).
+      await Promise.all(['/api/campaigns/auth/logout', '/api/system/auth/logout'].map((u) =>
+        fetch(u, { method: 'POST', credentials: 'same-origin' }).catch(() => {})));
+      start({ auto: false });
     });
 
     const greeting = () => (new Date().getHours() < 18 ? 'Bonjour' : 'Bonsoir');

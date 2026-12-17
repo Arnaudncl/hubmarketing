@@ -4,11 +4,11 @@ const names = {
   'fa-boxes-stacked':'boxes', 'fa-clipboard-check':'clipboard-check', 'fa-file-circle-check':'file-check-2',
   'fa-shield-halved':'shield-check', 'fa-right-from-bracket':'log-in', 'fa-magnifying-glass':'search',
   'fa-barcode':'qr-code', 'fa-cart-plus':'shopping-bag', 'fa-trash':'trash-2', 'fa-trash-can':'trash-2',
-  'fa-tag':'file-text', 'fa-tags':'file-text', 'fa-print':'file-text', 'fa-clock-rotate-left':'history',
+  'fa-tag':'tag', 'fa-tags':'tag', 'fa-print':'printer', 'fa-clock-rotate-left':'history',
   'fa-triangle-exclamation':'alert-triangle', 'fa-circle-exclamation':'alert-triangle',
   'fa-circle-check':'check-circle-2', 'fa-spinner':'history', 'fa-folder-open':'file-text',
   'fa-box-open':'boxes', 'fa-paper-plane':'send', 'fa-arrow-left':'chevron-down', 'fa-xmark':'x',
-  'fa-lock':'shield-alert', 'fa-plus':'file-plus-2', 'fa-grip':'boxes', 'fa-check':'check',
+  'fa-lock':'shield-alert', 'fa-plus':'file-plus-2', 'fa-grip':'boxes', 'fa-check':'check', 'fa-ellipsis':'ellipsis',
   // Tuiles du portail (sélecteur d'outils)
   'fa-bullhorn':'megaphone', 'fa-scale-balanced':'shield-check', 'fa-chart-pie':'chart-pie', 'fa-truck-ramp-box':'truck',
 };

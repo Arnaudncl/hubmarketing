@@ -1,4 +1,4 @@
-# House Insight - reinitialisation du mot de passe d'un compte local (a lancer SUR PCARNAUD2).
+# House Insight - reinitialisation du mot de passe d'un compte local (a lancer SUR PCARNAUD3).
 #
 # Usage (PowerShell en administrateur, sur le serveur central) :
 #   powershell -ExecutionPolicy Bypass -File reset-password.ps1 -User amat.arnaud

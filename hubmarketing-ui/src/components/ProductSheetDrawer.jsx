@@ -154,9 +154,69 @@ export function DocumentsTab({ apiBase, refs, kind, money, active }) {
   </div>;
 }
 
+// Modale "Stock Sage" : répartition du stock par dépôt (toutes déclinaisons confondues).
+function StockDepotsModal({ apiBase, refs, onClose }) {
+  const [state, setState] = useState({ loading: true, error: "", data: null });
+  const dialogRef = useRef(null);
+  const refsKey = refs.join(",");
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    // Sage injoignable : on ne laisse pas la modale tourner indéfiniment.
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, 15000);
+    fetch(`${apiBase}/sage/product-stock-depots?${new URLSearchParams({ refs: refsKey })}`, { signal: ctrl.signal })
+      .then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.ok) throw new Error(json.message || `Erreur ${res.status}`);
+        setState({ loading: false, error: "", data: json });
+      })
+      .catch((err) => {
+        if (err.name === "AbortError" && !timedOut) return;
+        setState({ loading: false, error: timedOut ? "Sage ne répond pas, réessayez dans un instant." : (err.message || "Chargement impossible."), data: null });
+      })
+      .finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); ctrl.abort(); };
+  }, [apiBase, refsKey]);
+  useEffect(() => {
+    dialogRef.current?.focus();
+    // Échap ferme la modale sans fermer le volet (capture + preventDefault).
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); } };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  const depots = state.data?.depots || [];
+  const total = toNum(state.data?.total);
+  // Détail par référence seulement si plusieurs déclinaisons ont du stock.
+  const multiRefs = new Set(depots.flatMap((d) => d.refs.map((r) => r.ref))).size > 1;
+  return <div className="psd-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div ref={dialogRef} tabIndex={-1} className="psd-modal" role="dialog" aria-modal="true" aria-labelledby="psd-depots-title">
+      <header>
+        <h3 id="psd-depots-title"><i className="fa-solid fa-warehouse" /> Stock Sage par dépôt</h3>
+        <button className="psd-icon-btn" onClick={onClose} aria-label="Fermer" title="Fermer (Échap)"><i className="fa-solid fa-xmark" /></button>
+      </header>
+      {state.loading && <p className="psd-muted" role="status">Lecture du stock Sage…</p>}
+      {state.error && <p className="psd-error" role="alert">{state.error}</p>}
+      {!state.loading && !state.error && !depots.length && <p className="psd-muted">Aucun stock dans les dépôts Sage.</p>}
+      {depots.length > 0 && <ul className="psd-list psd-depots">
+        {depots.map((d) => <li key={d.code} className={`psd-row${d.qty <= 0 ? " psd-row-out" : ""}`}>
+          <div className="psd-row-main">
+            <strong>{d.label}</strong>
+            <span>{d.code ? `Dépôt n° ${d.code}` : ""}{d.reserved ? ` · réservé ${fmtQty(d.reserved)}` : ""}{d.ordered ? ` · en commande ${fmtQty(d.ordered)}` : ""}</span>
+            {multiRefs && d.refs.length ? <span className="psd-muted">{d.refs.map((r) => `${r.ref} : ${fmtQty(r.qty)}`).join(" · ")}</span> : null}
+          </div>
+          <div className="psd-row-side"><strong>{fmtQty(d.qty)}</strong><span>{total > 0 && d.qty > 0 ? `${Math.round((d.qty / total) * 100)} %` : ""}</span></div>
+        </li>)}
+      </ul>}
+      {depots.length > 0 && <div className="psd-depots-total"><span>Total</span><strong>{fmtQty(total)}</strong></div>}
+    </div>
+  </div>;
+}
+
 export default function ProductSheetDrawer({ product, onClose, closeOnEscape = true, fullOpen = false, onOpenFull, onCloseFull, apiBase, money, status = null, unitCostHt = 0, marginLabel = "" }) {
   const [tab, setTab] = useState("info");
   const [copied, setCopied] = useState(false);
+  const [depotsOpen, setDepotsOpen] = useState(false);
+  const closeDepots = useCallback(() => setDepotsOpen(false), []);
   const panelRef = useRef(null);
   const refs = useMemo(() => collectProductRefs(product), [product]);
   const ref = product?.displayRef || product?.ref || "—";
@@ -215,7 +275,9 @@ export default function ProductSheetDrawer({ product, onClose, closeOnEscape = t
           <div><span>Prix TTC</span><strong>{price ? money(price) : "—"}</strong></div>
           <div><span>CMUP</span><strong>{unitCostHt > 0 ? money(Math.round(unitCostHt)) : "—"}</strong></div>
           <div><span>Marge</span><strong>{marginLabel || "—"}</strong></div>
-          <div><span>Stock Sage</span><strong>{fmtQty(stockSage)}</strong></div>
+          <button className="psd-kpi-btn" onClick={() => setDepotsOpen(true)} disabled={!refs.length} title="Voir le stock par dépôt">
+            <span>Stock Sage <i className="fa-solid fa-warehouse" /></span><strong>{fmtQty(stockSage)}</strong>
+          </button>
           <div><span>Stock boutique</span><strong>{product?.presta ? fmtQty(stockPresta) : "—"}</strong></div>
           <div><span>Ventes 12 m</span><strong>{fmtQty(toNum(product?.salesSage) + toNum(product?.salesPresta))}</strong></div>
         </div>
@@ -254,6 +316,7 @@ export default function ProductSheetDrawer({ product, onClose, closeOnEscape = t
         : <button className="primary" onClick={onOpenFull}><i className="fa-solid fa-up-right-and-down-left-from-center" /> Fiche complète</button>}
       <button disabled={!product?.productUrl} onClick={() => window.open(product.productUrl, "_blank", "noopener,noreferrer")}><i className="fa-solid fa-store" /> Boutique</button>
     </footer>
+    {depotsOpen && <StockDepotsModal apiBase={apiBase} refs={refs} onClose={closeDepots} />}
   </aside>;
 }
 

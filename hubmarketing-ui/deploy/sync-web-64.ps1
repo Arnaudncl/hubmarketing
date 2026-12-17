@@ -8,7 +8,7 @@
 # encore) et purges au-dela de 14 jours.
 
 param(
-  [string]$ShareRoot = '\\PCARNAUD2\Server-H01\house-insight',
+  [string]$ShareRoot = '\\PCARNAUD3\Server-H01\house-insight',
   [string]$Version = ''
 )
 

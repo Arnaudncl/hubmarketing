@@ -11,6 +11,7 @@ import { animateView } from './reference-ui.js';
 import {
   api, esc, fmtF, fmtQty, frDate, frDateTime, toast, beep, ensureSession, logout, modal, confirmBox, openScanner, printLabels, $,
 } from './common.js';
+import { applyDegriffe, isDegriffe } from '/campagnes/labels.js';
 
 const LABELS_KEY = 'inventaire:labels:v1';
 const LABELS_OPT_KEY = 'inventaire:labels-opt:v1';
@@ -24,6 +25,8 @@ const state = {
   tab: 'stock',
   stockDepot: 'ALL',
   stockFamily: 'ALL',
+  // « En stock » : masque les articles sans stock dans le dépôt actif (tous les dépôts : aucun stock nulle part).
+  stockOnly: (() => { try { return localStorage.getItem('inv.stockOnly') === '1'; } catch { return false; } })(),
   search: { q: '', rows: [], loading: false, error: '' },
   list: { rows: [], loading: false, error: '' },
   current: null, // inventaire ouvert au comptage
@@ -50,7 +53,8 @@ function setTab(tab) {
   if (state.me?.applications?.store === false && ['stock','vente','etiquettes','dock'].includes(tab)) return;
   if (state.me?.applications?.inventory === false && tab === 'inventaires') return;
   state.tab = tab;
-  document.querySelectorAll('.bottomnav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('.bottomnav button[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  syncMore();
   if (tab !== 'direction') directionTab?.close();
   if (tab !== 'dock') dockTab?.close();
   if (tab === 'vente') salesTab?.open();
@@ -60,12 +64,89 @@ function setTab(tab) {
   animateView(view);
   if (tab === 'inventaires' || tab === 'suivi') refreshList();
 }
+// Barre du bas sur téléphone : 5 places au plus. Au-delà, les 4 premiers onglets restent et les autres
+// passent dans « Plus » (sur PC, la barre latérale les montre tous).
+const phoneNav = matchMedia('(max-width: 1023px)');
+const navTabs = () => [...document.querySelectorAll('.bottomnav button[data-tab]')].filter((b) => !b.hidden);
+const moreSheet = $('#moreSheet');
+function layoutNav() {
+  const tabs = navTabs();
+  const overflow = phoneNav.matches && tabs.length > 5;
+  tabs.forEach((b, i) => b.classList.toggle('in-more', overflow && i >= 4));
+  $('#navMore').hidden = !overflow;
+  if (!overflow) setMore(false);
+  syncMore();
+}
+function syncMore() {
+  const extra = navTabs().filter((b) => b.classList.contains('in-more'));
+  $('#navMore').classList.toggle('on', extra.some((b) => b.dataset.tab === state.tab));
+  const n = extra.reduce((s, b) => { const d = b.querySelector('.badge-dot'); return s + (d && !d.hidden ? Number(d.textContent) || 0 : 0); }, 0);
+  $('#moreBadge').hidden = !n;
+  $('#moreBadge').textContent = n > 99 ? '99+' : n;
+  if (!moreSheet.hidden) renderMore();
+}
+function renderMore() {
+  moreSheet.innerHTML = navTabs().filter((b) => b.classList.contains('in-more')).map((b) => {
+    const d = b.querySelector('.badge-dot');
+    return `<button role="menuitem" data-more="${b.dataset.tab}" class="${b.dataset.tab === state.tab ? 'on' : ''}"${b.dataset.tab === state.tab ? ' aria-current="page"' : ''}>${b.querySelector('i, .reference-glyph')?.outerHTML || ''}<span>${esc(b.querySelector('span').textContent)}</span>${d && !d.hidden ? `<span class="count">${esc(d.textContent)}</span>` : ''}</button>`;
+  }).join('');
+}
+function setMore(open) {
+  moreSheet.hidden = !open;
+  $('#navMore').setAttribute('aria-expanded', String(open));
+  if (open) { renderMore(); moreSheet.querySelector('button')?.focus(); }
+}
+$('#navMore').addEventListener('click', (e) => { e.stopPropagation(); setMore(moreSheet.hidden); });
+moreSheet.addEventListener('click', (e) => { const b = e.target.closest('[data-more]'); if (!b) return; e.stopPropagation(); setMore(false); setTab(b.dataset.more); });
+document.addEventListener('click', (e) => { if (!moreSheet.hidden && !e.target.closest('#moreSheet')) setMore(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !moreSheet.hidden) { setMore(false); $('#navMore').focus(); } });
+phoneNav.addEventListener('change', layoutNav);
 document.querySelector('.bottomnav').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tab]');
   if (b) { if (b.dataset.tab === 'inventaires' && state.tab === 'inventaires') { state.current = null; state.adding = null; } setTab(b.dataset.tab); }
 });
 $('#btnLogout').addEventListener('click', logout);
-$('#btnLabels').addEventListener('click', () => setTab('etiquettes'));
+// Panier d'impression (barre du haut) : liste des articles à étiqueter, retrait à l'unité ou de tout.
+const tray = $('#labelsTray');
+function renderTray() {
+  if (tray.hidden) return;
+  const items = state.labels;
+  const total = items.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+  tray.innerHTML = `<header class="tray-head"><h2>Panier d’impression</h2><span class="muted small">${total} étiquette${total > 1 ? 's' : ''}</span>
+      <button class="icon-btn tray-close" data-tray="close" aria-label="Fermer le panier"><i class="fa-solid fa-xmark"></i></button></header>
+    ${items.length ? `<ul class="tray-list">${items.map((l, i) => `<li>
+        <div class="grow"><span class="tag">${esc(l.ref)}</span><p>${esc(l.name || l.ref)}</p></div>
+        <span class="tray-qty" aria-label="${Number(l.qty) || 0} étiquette(s)">× ${Number(l.qty) || 0}</span>
+        <button class="icon-btn tray-del" data-tray="del" data-i="${i}" aria-label="Retirer ${esc(l.ref)} du panier"><i class="fa-solid fa-trash"></i></button>
+      </li>`).join('')}</ul>
+      <footer class="tray-foot">
+        <button class="btn soft sm" data-tray="clear"><i class="fa-solid fa-trash"></i> Tout effacer</button>
+        <button class="btn primary sm" data-tray="open"><i class="fa-solid fa-print"></i> Imprimer</button>
+      </footer>`
+    : '<p class="tray-empty"><i class="fa-solid fa-tags"></i> Aucun article. Ajoutez-en depuis Stock (bouton étiquette) ou en scannant dans Étiquettes.</p>'}`;
+}
+function setTray(open) {
+  tray.hidden = !open;
+  $('#btnLabels').setAttribute('aria-expanded', String(open));
+  if (open) { renderTray(); tray.querySelector('.tray-close')?.focus(); }
+}
+$('#btnLabels').addEventListener('click', (e) => { e.stopPropagation(); setTray(tray.hidden); });
+tray.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const b = e.target.closest('[data-tray]');
+  if (!b) return;
+  const act = b.dataset.tray;
+  if (act === 'close') setTray(false);
+  else if (act === 'open') { setTray(false); setTab('etiquettes'); }
+  else if (act === 'del') { state.labels.splice(Number(b.dataset.i), 1); saveLabels(); if (state.tab === 'etiquettes') renderLabels(); }
+  else if (act === 'clear') {
+    const n = state.labels.length;
+    confirmBox({ title: 'Vider le panier d’impression', html: `<p style="margin-top:0">Retirer ${n > 1 ? `les ${n} articles` : 'l’article'} du panier ? Aucune étiquette ne sera imprimée.</p>`, okLabel: '<i class="fa-solid fa-trash"></i> Tout effacer', okClass: 'danger' })
+      .then((ok) => { if (!ok) return; state.labels = []; saveLabels(); if (state.tab === 'etiquettes') renderLabels(); toast('Panier d’impression vidé.'); });
+  }
+});
+document.addEventListener('click', (e) => { if (!tray.hidden && !e.target.closest('#labelsTray, .modal, .confirm, [role="dialog"]')) setTray(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !tray.hidden) { setTray(false); $('#btnLabels').focus(); } });
 $('#btnInventory').addEventListener('click', () => setTab('inventaires'));
 $('#btnSale').addEventListener('click', () => setTab('vente'));
 $('#btnSeller').addEventListener('click', () => { setTab('vente'); view.querySelector('[data-sale-field="sellerCode"]')?.focus(); });
@@ -93,8 +174,9 @@ function updateBadges() {
   $('#directionBadge').hidden = !toValidate;
   $('#directionBadge').textContent = toValidate;
   const n = state.labels.reduce((s, l) => s + (Number(l.qty) || 0), 0);
-  $('#labelsBadge').hidden = !n;
-  $('#labelsBadge').textContent = n > 99 ? '99+' : n;
+  for (const id of ['#labelsBadge', '#navLabelsBadge']) { $(id).hidden = !n; $(id).textContent = n > 99 ? '99+' : n; }
+  renderTray();
+  syncMore();
 }
 
 // ── Stock ────────────────────────────────────────────────────────────────────
@@ -103,7 +185,7 @@ function renderStock() {
   view.innerHTML = '<section class="stack"><div class="row between"><h2 class="title">' + icon('boxes',20) + 'Stock magasin</h2><div class="row"><button class="btn soft sm" data-act="logout" aria-label="Se déconnecter" title="Se déconnecter">' + icon('log-in',14) + '</button><button class="btn soft sm" data-act="open-labels">' + icon('file-text',14) + 'Étiquettes</button></div></div>' +
     '<div class="row"><div class="search">' + icon('search',19) + '<input id="q" class="field" type="search" inputmode="search" enterkeyhint="search" placeholder="Réf, désignation, code barre…" value="' + esc(state.search.q) + '" autocomplete="off" aria-label="Rechercher un article"></div><button class="btn primary square" data-act="scan-stock" aria-label="Scanner un code-barres">' + icon('qr-code',24) + '</button></div>' +
     '<div id="stockFamilies" class="stock-filters"></div><div class="stock-tools"><label class="row" for="stockDepot">' + icon('warehouse',16) + '<span>Dépôt actif :</span><select id="stockDepot"><option value="ALL">Tous les dépôts</option>' +
-    state.me.depots.map(d => '<option value="' + esc(d) + '"' + (state.stockDepot === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('') + '</select></label><span id="product-count" style="white-space:nowrap">0 article</span></div><div id="results" class="stock-results"></div></section>';
+    state.me.depots.map(d => '<option value="' + esc(d) + '"' + (state.stockDepot === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('') + '</select></label><label class="stock-only"><input type="checkbox" id="stockOnly"' + (state.stockOnly ? ' checked' : '') + '><span>En stock</span></label><span id="product-count" style="white-space:nowrap">0 article</span></div><div id="results" class="stock-results"></div></section>';
   const input = $('#q');
   input.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(input.value), 300); });
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(input.value); } });
@@ -157,9 +239,10 @@ function renderResults() {
     '<button data-act="stock-family" data-v="' + esc(value) + '" class="' + (state.stockFamily === value ? 'on' : '') + '">' + esc(label) + '</button>').join('');
   if (s.loading) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-spinner fa-spin"></i>Recherche dans Sage…</div>'; return; }
   if (s.error) { box.innerHTML = '<div class="empty">' + icon('alert-triangle',26) + '<p>' + esc(s.error) + '</p></div>'; return; }
-  const rows = s.rows.filter(a => state.stockFamily === 'ALL' || a.family === state.stockFamily);
+  const inStock = (a) => (state.stockDepot !== 'ALL' ? [state.stockDepot] : Object.keys(a.stocks || {})).some((d) => Number(a.stocks?.[d]) > 0);
+  const rows = s.rows.filter(a => (state.stockFamily === 'ALL' || a.family === state.stockFamily) && (!state.stockOnly || inStock(a)));
   const count = $('#product-count'); if (count) count.textContent = rows.length + ' article(s)';
-  if (!rows.length) { box.innerHTML = '<div class="empty">' + icon('boxes',32) + '<p style="margin-top:10px">Aucun article trouvé.</p></div>'; return; }
+  if (!rows.length) { box.innerHTML = '<div class="empty">' + icon('boxes',32) + '<p style="margin-top:10px">' + (state.stockOnly && s.rows.length ? 'Aucun article en stock (décochez « En stock » pour tout voir).' : 'Aucun article trouvé.') + '</p></div>'; return; }
   box.innerHTML = rows.map(a => {
     const selectedDepot = state.stockDepot !== 'ALL' ? state.stockDepot : (state.me.depots.find(d => Number(a.stocks[d]) > 0) || state.me.depots[0]);
     return '<article class="item"><div class="row between" style="align-items:flex-start"><div class="grow"><div class="row wrap" style="gap:5px"><span class="tag">' + esc(a.ref) + '</span>' + (a.family ? '<span class="chip green">' + esc(a.family) + '</span>' : '') + '</div><h3>' + esc(a.name) + '</h3></div><div class="price">' + priceHtml(a) + '<span class="muted small" style="display:block;font-weight:400;font-size:12px">' + (a.priceIsTtc ? 'TTC' : 'HT') + '</span></div></div>' +
@@ -726,16 +809,97 @@ async function submitInventory() {
 function saveLabels() { save(LABELS_KEY, state.labels); updateBadges(); }
 // qty : nombre d'étiquettes ; set = remplace la quantité déjà dans la liste au lieu d'ajouter.
 async function addLabel(ref, qty = 1, { set = false } = {}) {
-  const existing = state.labels.find((l) => l.ref === ref);
+  const existing = state.labels.find((l) => l.ref === ref && !l.degriffe);
   if (existing) { existing.qty = set ? qty : (Number(existing.qty) || 0) + qty; saveLabels(); toast(`${ref} : ${existing.qty} étiquette(s)`); return; }
   let a = state.search.rows.find((r) => r.ref === ref);
   if (!a) {
     try { a = (await api(`/articles?q=${encodeURIComponent(ref)}`)).rows.find((r) => r.ref === ref); } catch (e) { toast(e.message, 'err'); return; }
   }
   if (!a) { toast(`${ref} introuvable.`, 'err'); return; }
-  state.labels.push({ ref: a.ref, name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, qty });
+  state.labels.push({ ref: a.ref, name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true, qty });
   saveLabels();
   toast(`${ref} : ${qty} étiquette(s) ajoutée(s)`);
+}
+// ── Dégriffé : remise propre à un ou plusieurs exemplaires (abîmé, exposition…), en % ou en F ──
+const degriffeText = (d) => (d.mode === 'pct' ? `-${fmtQty(d.value)} %` : `-${fmtF(d.value)}`);
+function degriffePriceHtml(l) {
+  const r = applyDegriffe(l);
+  return `<s>${fmtF(l.priceTtc)}</s><span class="deg-price">${fmtF(r.discountedTtc)}</span>`;
+}
+function openDegriffe(i) {
+  const l = state.labels[i];
+  if (!l) return;
+  if (!(l.priceTtc > 0)) { toast('Prix de base non renseigné : impossible de dégriffer.', 'err'); return; }
+  let mode = l.degriffe?.mode || 'pct';
+  const qtyMax = Math.max(1, Number(l.qty) || 1);
+  const m = modal({
+    title: 'Article dégriffé',
+    body: `<p style="margin:0 0 4px"><b>${esc(l.name)}</b></p>
+      <p class="muted small" style="margin:0 0 12px">Réf. ${esc(l.ref)} · prix de base ${fmtF(l.priceTtc)}${l.remisePct > 0 ? ` (la promotion Sage n’est pas cumulée)` : ''}</p>
+      <label class="lbl">Remise</label>
+      <div class="seg fill" role="group" aria-label="Type de remise">
+        <button type="button" data-mode="pct" aria-pressed="${mode === 'pct'}" class="${mode === 'pct' ? 'on' : ''}">En %</button>
+        <button type="button" data-mode="amount" aria-pressed="${mode === 'amount'}" class="${mode === 'amount' ? 'on' : ''}">En francs (F)</button>
+      </div>
+      <div class="deg-input"><input class="field" type="number" inputmode="decimal" min="0" step="any" id="degValue" value="${l.degriffe ? esc(l.degriffe.value) : ''}" placeholder="0" aria-label="Valeur de la remise"><span id="degUnit">${mode === 'pct' ? '%' : 'F'}</span></div>
+      ${qtyMax > 1 && !l.degriffe ? `<label class="lbl" style="margin-top:12px" for="degQty">Exemplaires dégriffés (sur ${qtyMax})</label>
+      <input class="field" type="number" inputmode="numeric" min="1" max="${qtyMax}" id="degQty" value="1">` : ''}
+      <div class="deg-preview" id="degPreview"></div>`,
+    foot: `${l.degriffe ? '<button class="btn soft" data-remove>Retirer le dégriffé</button>' : '<button class="btn soft" data-close>Annuler</button>'}<button class="btn primary" data-ok>Appliquer</button>`,
+  });
+  const el = m.el;
+  const valueOf = () => Number(String(el.querySelector('#degValue').value).replace(',', '.'));
+  const valid = (v) => v > 0 && (mode === 'pct' ? v < 100 : v < l.priceTtc);
+  const preview = () => {
+    const v = valueOf();
+    const box = el.querySelector('#degPreview');
+    el.querySelector('#degUnit').textContent = mode === 'pct' ? '%' : 'F';
+    if (!v) { box.innerHTML = ''; return; }
+    if (!valid(v)) { box.innerHTML = `<span class="deg-err">${mode === 'pct' ? 'Indiquez un pourcentage entre 0 et 100.' : `La remise doit rester inférieure au prix (${fmtF(l.priceTtc)}).`}</span>`; return; }
+    const r = applyDegriffe({ ...l, degriffe: { mode, value: v } });
+    box.innerHTML = `<s>${fmtF(l.priceTtc)}</s> <b>${fmtF(r.discountedTtc)}</b> <span class="muted small">(-${fmtQty(r.remisePct)} %)</span>`;
+  };
+  el.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+    mode = b.dataset.mode;
+    el.querySelectorAll('[data-mode]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+    preview();
+  }));
+  el.querySelector('#degValue').addEventListener('input', preview);
+  el.querySelector('[data-remove]')?.addEventListener('click', () => {
+    delete l.degriffe;
+    // Une ligne normale du même article existe déjà : les quantités sont regroupées.
+    const twin = state.labels.find((x) => x !== l && x.ref === l.ref && !x.degriffe);
+    if (twin) { twin.qty = (Number(twin.qty) || 0) + (Number(l.qty) || 0); state.labels.splice(state.labels.indexOf(l), 1); }
+    saveLabels(); m.close(); renderLabels();
+  });
+  el.querySelector('[data-ok]').addEventListener('click', () => {
+    const v = valueOf();
+    if (!valid(v)) { preview(); el.querySelector('#degValue').focus(); return; }
+    const degriffe = { mode, value: mode === 'pct' ? Math.round(v * 100) / 100 : Math.round(v) };
+    const n = Math.min(qtyMax, Math.max(1, Math.round(Number(el.querySelector('#degQty')?.value) || qtyMax)));
+    if (!l.degriffe && n < qtyMax) {
+      // Une partie seulement est dégriffée : nouvelle ligne juste en dessous, le reste garde son prix.
+      l.qty = qtyMax - n;
+      state.labels.splice(i + 1, 0, { ...l, qty: n, degriffe });
+    } else l.degriffe = degriffe;
+    saveLabels(); m.close(); renderLabels();
+    toast(`${l.ref} : dégriffé ${degriffeText(degriffe)}`);
+  });
+  preview();
+  setTimeout(() => el.querySelector('#degValue')?.focus(), 50);
+}
+// Prix et promotion Sage du jour pour chaque article de la liste (elle peut avoir été remplie avant la promo).
+async function refreshLabelPrices(rows) {
+  const fresh = await Promise.all(rows.map(async (l) => {
+    try {
+      const a = (await api(`/articles?q=${encodeURIComponent(l.ref)}`)).rows.find((r) => r.ref === l.ref);
+      return a ? { ...l, name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true } : l;
+    } catch { return l; }
+  }));
+  for (const f of fresh) for (const l of state.labels.filter((x) => x.ref === f.ref)) Object.assign(l, { name: f.name, family: f.family, priceTtc: f.priceTtc, remisePct: f.remisePct, discountedTtc: f.discountedTtc, clearance: f.clearance });
+  save(LABELS_KEY, state.labels);
+  if (state.tab === 'etiquettes') renderLabels();
+  return fresh;
 }
 // Bouton étiquette d'une fiche Stock : imprimer tout le stock ou choisir la quantité.
 // L'impression Godex est limitée à 99 étiquettes par référence (serveur).
@@ -780,73 +944,191 @@ function chooseLabelQty(ref) {
 }
 const barcodeRoll = () => ({ pageHeightMm: 23, labelHeightMm: 20, gapMm: 3, offsetXMm: 0, offsetYMm: 0, ...(state.labelOpt.roll || {}) });
 // Code-barres 42,5 × 18 sur imprimante étiquettes : le serveur imprime sur la Godex réseau (Android ne sait pas l'imprimer).
-const godexPrint = () => state.labelOpt.formatId === 'barcode' && state.labelOpt.mode === 'roll';
+// Format code-barres 42,5 × 18 : toujours imprimé par le serveur sur la Godex (planche ou rouleau, format du haut
+// ou choisi pour l'article) ; les autres formats passent par l'aperçu (imprimante du compte ou fenêtre d'impression).
+const labelFmtOf = (l) => (state.labelOpt.mode === 'sheet' && l.labelFormat) || state.labelOpt.formatId;
+const godexItems = () => state.labels.filter((l) => labelFmtOf(l) === 'barcode' && Number(l.qty) > 0);
+const godexPrint = () => godexItems().length > 0;
 let godexBusy = false;
-async function printOnGodex() {
-  if (godexBusy) return;
-  const lines = state.labels.filter((l) => Number(l.qty) > 0).map((l) => ({ ref: l.ref, qty: Number(l.qty) }));
-  if (!lines.length) { toast('Aucune étiquette à imprimer : indiquez au moins une quantité.', 'err'); return; }
+// Version de chaque exemplaire, choisie dans l'aperçu Godex : '' prix en cours, 'std' standard, 'np' sans prix.
+// Exemplaires ajoutés ensuite : même version si tous les autres l'ont, sinon prix en cours.
+function labelChoices(l) {
+  const c = Array.isArray(l.choices) ? l.choices : [];
+  const rest = c.length && c.every((x) => x === c[0]) ? c[0] : '';
+  return Array.from({ length: Math.max(0, Math.round(Number(l.qty) || 0)) }, (_, k) => c[k] ?? rest);
+}
+const choicesText = (l) => {
+  const c = labelChoices(l);
+  return [['np', 'sans prix'], ['std', 'standard']].map(([k, t]) => { const n = c.filter((x) => x === k).length; return n ? (n === c.length ? t : `${n} ${t}`) : ''; }).filter(Boolean).join(' · ');
+};
+const godexLines = (items) => items.flatMap((l) => {
+  const c = labelChoices(l);
+  return ['', 'std', 'np'].map((k) => ({ k, qty: c.filter((x) => x === k).length })).filter((x) => x.qty)
+    .map(({ k, qty }) => ({ ref: l.ref, qty, ...(k === 'np' ? { noPrice: true } : l.degriffe ? { degriffe: l.degriffe } : k === 'std' ? { standard: true } : {}) }));
+});
+// Aperçu Godex : pastilles et choix global repris dans la liste, puis impression telle qu'affichée.
+function previewGodex() {
+  const items = godexItems();
+  printLabels({
+    rows: items.flatMap((l) => labelChoices(l).map((k) => ({ ...l, qty: 1, labelFormat: 'barcode', noPrice: k === 'np', standard: k === 'std', source: l }))),
+    formatId: 'barcode', mode: 'roll', roll: barcodeRoll(), refresh: refreshLabelPrices,
+    godex: {
+      name: 'Godex',
+      onChoice: (choices, copies) => {
+        for (const l of items) l.choices = choices.filter((_, i) => copies[i]?.source === l);
+        saveLabels(); renderLabels();
+      },
+      print: async () => { const err = await printOnGodex(items.filter((l) => state.labels.includes(l))); if (err) throw err; },
+    },
+  });
+}
+async function printOnGodex(items = godexItems()) {
+  if (godexBusy) return new Error('Impression déjà en cours.');
+  const sentItems = items.filter((l) => Number(l.qty) > 0);
+  const lines = godexLines(sentItems);
+  if (!lines.length) { const err = new Error('Aucune étiquette à imprimer : indiquez au moins une quantité.'); toast(err.message, 'err'); return err; }
   const r = barcodeRoll();
   godexBusy = true;
   renderLabels();
   try {
     const out = await api('/labels/godex', { method: 'POST', body: { lines, roll: { labelHeightMm: r.labelHeightMm, gapMm: r.gapMm, offsetXMm: r.offsetXMm, offsetYMm: r.offsetYMm } } });
-    toast(`${out.printed} étiquette(s) envoyée(s) à la ${out.printer}`);
+    // Les articles imprimés sortent de la liste : un second appui sur Imprimer ne les réimprime pas.
+    const sent = new Set(sentItems);
+    state.labels = state.labels.filter((l) => !sent.has(l));
+    saveLabels();
+    toast(`${out.printed} étiquette(s) envoyée(s) à la ${out.printer} · liste d’impression effacée`);
     beep(true);
-  } catch (e) { toast(e.message, 'err'); }
+    return null;
+  } catch (e) { toast(e.message, 'err'); return e; }
   finally { godexBusy = false; renderLabels(); }
 }
+// Formats d'étiquette : [id, nom, taille]. Chaque article peut avoir le sien (planche A4), sinon celui du haut.
+const LABEL_FMTS = [['gondole', 'Gondole', '8 × 4 cm'], ['shelf', 'Réglette', '9 × 3 cm'], ['big', 'Affiche', '7 × 20 cm'], ['barcode', 'Code-barres', '42,5 × 18 mm']];
+const fmtName = (id) => { const f = LABEL_FMTS.find(([k]) => k === id) || LABEL_FMTS[0]; return `${f[1]} ${f[2]}`; };
+// Rouleau : un seul format possible (celui du haut) ; planche : format propre à chaque article.
+const labelsForPrint = () => state.labels.filter((l) => labelFmtOf(l) !== 'barcode')
+  .map((l) => (state.labelOpt.mode === 'roll' ? (({ labelFormat: _f, ...rest }) => rest)(l) : l));
 function renderLabels() {
   const o = state.labelOpt;
   const total = state.labels.reduce((s, l) => s + (Number(l.qty) || 0), 0);
   view.innerHTML = `<div class="stack">
     <h2 class="title"><i class="fa-solid fa-tags"></i> Étiquettes</h2>
     <div class="row">
-      <div class="search"><i class="fa-solid fa-magnifying-glass"></i><input id="lq" class="field" placeholder="Ajouter : réf. ou code-barres puis Entrée" autocomplete="off" aria-label="Ajouter un article"></div>
+      <div class="search"><i class="fa-solid fa-magnifying-glass"></i><input id="lq" class="field" type="search" placeholder="Ajouter : réf., désignation ou code-barres" autocomplete="off" enterkeyhint="search" aria-label="Ajouter un article" aria-controls="lqResults" aria-autocomplete="list"></div>
       <button class="btn primary square" data-act="scan-label" aria-label="Scanner"><i class="fa-solid fa-barcode"></i></button>
     </div>
+    <div id="lqResults" class="lq-results" role="listbox" aria-label="Articles trouvés" hidden></div>
     <div class="card">
       <label class="lbl">Format</label>
-      <div class="seg" role="group" aria-label="Format">${[['gondole', 'Gondole 8 × 4'], ['big', 'Affiche 7 × 20'], ['barcode', 'Code-barres 42,5 × 18']].map(([k, l]) => `<button data-act="lfmt" data-v="${k}" class="${o.formatId === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg fill seg-formats" role="group" aria-label="Format">${LABEL_FMTS.map(([k, l, size]) => `<button data-act="lfmt" data-v="${k}" class="seg-format${o.formatId === k ? ' on' : ''}" aria-pressed="${o.formatId === k}"><b>${l}</b><small>${size}</small></button>`).join('')}</div>
+      ${o.mode === 'sheet' && state.labels.length ? '<p class="muted small" style="margin:8px 0 0">Format par défaut : chaque article de la liste peut avoir le sien.</p>' : ''}
+      ${o.formatId === 'big' || (o.mode === 'sheet' && state.labels.some((l) => l.labelFormat === 'big')) ? `<label class="lbl" style="margin-top:12px">Photo du produit (affiches 7 × 20)</label>
+      <div class="seg fill" role="group" aria-label="Photo du produit">${[['1', 'Avec photo'], ['0', 'Sans photo']].map(([k, l]) => `<button data-act="lphoto" data-v="${k}" class="${(o.photo !== false ? '1' : '0') === k ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
       <label class="lbl" style="margin-top:12px">Impression</label>
-      <div class="seg" role="group" aria-label="Mode d'impression">${[['sheet', 'Planche A4'], ['roll', 'Imprimante étiquettes']].map(([k, l]) => `<button data-act="lmode" data-v="${k}" class="${o.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg fill" role="group" aria-label="Mode d'impression">${[['sheet', 'Planche A4'], ['roll', 'Imprimante étiquettes']].map(([k, l]) => `<button data-act="lmode" data-v="${k}" class="${o.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${godexPrint() ? `<div class="row wrap" style="gap:10px;margin-top:12px">
         ${[['labelHeightMm', 'Hauteur étiquette (mm)', 15, 60], ['gapMm', 'Espace entre (mm)', 0, 10], ['offsetXMm', 'Décalage → (mm)', 0, 10], ['offsetYMm', 'Décalage ↓ (mm)', -10, 10]].map(([k, l, min, max]) => `<label class="small" style="display:grid;gap:4px">${l}<input class="field" type="number" step="0.5" min="${min}" max="${max}" value="${esc(barcodeRoll()[k])}" data-act="lroll" data-k="${k}" style="width:110px"></label>`).join('')}
       </div>
-      <p class="muted small" style="margin:8px 0 0"><i class="fa-solid fa-server"></i> Impression par le serveur sur la Godex G300 du magasin : fonctionne depuis le téléphone, sans pilote.</p>` : ''}
+      <p class="muted small" style="margin:8px 0 0"><i class="fa-solid fa-server"></i> Étiquettes code-barres : toujours imprimées par le serveur sur la Godex G300 du magasin, sans pilote.</p>` : ''}
+      ${o.mode === 'sheet' && state.me?.printer ? `<p class="small printer-note"><i class="fa-solid fa-print"></i><span>Imprimée sur <b>${esc(state.me.printer.name)}</b> (${esc(state.me.printer.paper || 'A4')}) depuis l’aperçu, sans fenêtre d’impression.</span></p>` : ''}
       <p class="muted small" style="margin:10px 0 0">Prix TTC Sage ; promotion Sage en cours appliquée automatiquement.</p>
     </div>
     ${state.labels.length ? state.labels.map((l, i) => `
-      <article class="item">
+      <article class="item${l.degriffe ? ' item-deg' : ''}">
         <div class="row between" style="align-items:flex-start">
-          <div class="grow"><span class="tag">${esc(l.ref)}</span><h3>${esc(l.name)}</h3></div>
-          <div class="price">${priceHtml(l)}</div>
+          <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.degriffe ? `<span class="deg-badge">Dégriffé ${esc(degriffeText(l.degriffe))}</span>` : ''}${labelFmtOf(l) === 'barcode' && choicesText(l) ? `<span class="tag" style="margin-left:6px">${esc(choicesText(l))}</span>` : ''}<h3>${esc(l.name)}</h3></div>
+          <div class="price">${l.degriffe ? degriffePriceHtml(l) : priceHtml(l)}</div>
         </div>
+        ${o.mode === 'sheet' ? `<label class="item-format"><span>Format</span>
+          <select class="field" data-act="lformat" data-i="${i}" aria-label="Format de l’étiquette ${esc(l.ref)}">
+            <option value=""${l.labelFormat ? '' : ' selected'}>Par défaut · ${esc((LABEL_FMTS.find(([k]) => k === o.formatId) || LABEL_FMTS[0])[1])}</option>
+            ${LABEL_FMTS.map(([k]) => `<option value="${k}"${l.labelFormat === k ? ' selected' : ''}>${esc(fmtName(k))}</option>`).join('')}
+          </select></label>` : ''}
         <div class="row between" style="margin-top:10px">
-          <button class="btn soft sm" data-act="ldel" data-i="${i}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>
+          <div class="row" style="gap:8px"><button class="btn soft sm" data-act="ldel" data-i="${i}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>
+          <button class="btn sm ${l.degriffe ? 'deg-on' : 'soft'}" data-act="ldeg" data-i="${i}" aria-label="Dégriffé : remise sur cet article">${l.degriffe ? 'Dégriffé ✓' : 'Dégriffé'}</button></div>
           <div class="qty"><button data-act="lminus" data-i="${i}" aria-label="Moins">−</button><input type="number" min="0" inputmode="numeric" value="${l.qty}" data-act="lqty" data-i="${i}" aria-label="Nombre d'étiquettes"><button data-act="lplus" data-i="${i}" aria-label="Plus">+</button></div>
         </div>
-      </article>`).join('') : '<div class="empty"><i class="fa-solid fa-tag"></i>Ajoutez des articles depuis Stock ou en scannant ici.</div>'}
-    ${state.labels.length ? `<div class="card dark row between">
-      <button class="btn soft sm" data-act="lclear"><i class="fa-solid fa-trash"></i> Vider</button>
-      <div class="row" style="gap:8px">
-        ${godexPrint() ? '<button class="btn soft sm" data-act="print-preview" aria-label="Aperçu"><i class="fa-solid fa-eye"></i> Aperçu</button>' : ''}
-        <button class="btn primary" data-act="print" ${godexBusy ? 'disabled' : ''}><i class="fa-solid ${godexBusy ? 'fa-spinner fa-spin' : 'fa-print'}"></i> ${godexBusy ? 'Envoi…' : `Imprimer ${total} étiquette(s)`}</button>
+      </article>`).join('') : '<div class="empty"><i class="fa-solid fa-tag"></i>Cherchez un article ci-dessus (réf., désignation ou code-barres), scannez-le, ou ajoutez-le depuis Stock.</div>'}
+    ${state.labels.length ? `<div class="card dark print-bar">
+      <button class="btn primary print-main" data-act="print" ${godexBusy ? 'disabled' : ''}><i class="fa-solid ${godexBusy ? 'fa-spinner fa-spin' : 'fa-print'}"></i> ${godexBusy ? 'Envoi…' : `Imprimer ${total} étiquette${total > 1 ? 's' : ''}`}</button>
+      ${(() => { const g = godexItems().reduce((n, l) => n + (Number(l.qty) || 0), 0); return g && g < total ? `<p class="print-split">Dont ${g} code-barres sur la Godex, le reste ${state.me?.printer && state.labelOpt.mode === 'sheet' ? `sur ${esc(state.me.printer.name)}` : 'dans l’aperçu'}.</p>` : ''; })()}
+      <div class="print-secondary">
+        ${godexPrint() ? '<button class="btn soft sm" data-act="print-preview"><i class="fa-solid fa-eye"></i> Aperçu Godex</button>' : ''}
+        <button class="btn soft sm" data-act="lclear"><i class="fa-solid fa-trash"></i> Effacer la liste</button>
       </div>
     </div>` : ''}
   </div>`;
-  $('#lq').addEventListener('keydown', (e) => {
+  const lq = $('#lq');
+  // Recherche à la frappe (réf., mots de la désignation ou code-barres) ; Entrée garde l'ajout direct du scanner.
+  lq.addEventListener('input', () => {
+    clearTimeout(lqTimer);
+    const q = lq.value.trim();
+    if (q.length < 2) { showLabelResults(null); return; }
+    lqTimer = setTimeout(() => searchLabelArticles(q), 250);
+  });
+  lq.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { lq.value = ''; showLabelResults(null); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); $('#lqResults button')?.focus(); return; }
     if (e.key !== 'Enter') return;
-    const code = e.target.value.trim().toUpperCase();
-    e.target.value = '';
+    e.preventDefault();
+    clearTimeout(lqTimer);
+    const code = lq.value.trim();
     if (code) addLabelFromCode(code);
   });
+  $('#lqResults').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-lref]');
+    if (!b) return;
+    const a = lqRows.find((r) => r.ref === b.dataset.lref);
+    if (a) state.search.rows = [a, ...state.search.rows.filter((r) => r.ref !== a.ref)];
+    lq.value = ''; showLabelResults(null);
+    await addLabel(b.dataset.lref);
+    if (state.tab === 'etiquettes') { renderLabels(); $('#lq')?.focus(); }
+  });
+  $('#lqResults').addEventListener('keydown', (e) => {
+    const items = [...$('#lqResults').querySelectorAll('button')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[Math.min(i + 1, items.length - 1)]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? items[i - 1] : lq).focus(); }
+    else if (e.key === 'Escape') { showLabelResults(null); lq.focus(); }
+  });
+}
+let lqTimer;
+let lqRows = [];
+let lqSeq = 0;
+async function searchLabelArticles(q) {
+  const seq = ++lqSeq;
+  showLabelResults('loading');
+  try {
+    const { rows } = await api(`/articles?q=${encodeURIComponent(q)}`);
+    if (seq !== lqSeq || $('#lq')?.value.trim() !== q) return;
+    showLabelResults(rows);
+  } catch (e) { if (seq === lqSeq) showLabelResults({ error: e.message }); }
+}
+function showLabelResults(rows) {
+  const box = $('#lqResults');
+  if (!box) return;
+  if (rows === null) { lqSeq++; box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  if (rows === 'loading') { if (!box.children.length) box.innerHTML = '<p class="lq-note">Recherche…</p>'; return; }
+  if (rows.error) { box.innerHTML = `<p class="lq-note err">${esc(rows.error)}</p>`; return; }
+  lqRows = rows;
+  if (!rows.length) { box.innerHTML = '<p class="lq-note">Aucun article trouvé. Essayez un autre mot ou la référence.</p>'; return; }
+  const inList = new Map(state.labels.map((l) => [l.ref, Number(l.qty) || 0]));
+  box.innerHTML = rows.slice(0, 30).map((a) => `<button type="button" role="option" data-lref="${esc(a.ref)}">
+      <span class="grow"><span class="tag">${esc(a.ref)}</span><b>${esc(a.name)}</b>${inList.has(a.ref) ? `<small>Déjà dans la liste : ${inList.get(a.ref)}</small>` : ''}</span>
+      <span class="price">${priceHtml(a)}</span><i class="fa-solid fa-plus"></i>
+    </button>`).join('') + (rows.length > 30 ? `<p class="lq-note">${rows.length - 30} autres résultats : précisez la recherche.</p>` : '');
 }
 async function addLabelFromCode(code) {
   try {
     const { rows } = await api(`/articles?q=${encodeURIComponent(code)}`);
-    const a = rows.find((r) => r.ref === code || r.barcode === code || r.scan) || (rows.length === 1 ? rows[0] : null);
-    if (!a) { beep(false); toast(rows.length ? `${rows.length} articles correspondent : précisez la référence.` : `${code} introuvable.`, 'err'); return; }
+    const up = code.toUpperCase();
+    const a = rows.find((r) => r.ref === up || r.barcode === code || r.scan) || (rows.length === 1 ? rows[0] : null);
+    // Plusieurs articles (recherche par désignation) : on les montre pour choisir.
+    if (!a && rows.length && $('#lq')) { showLabelResults(rows); return; }
+    if (!a) { beep(false); toast(`${code} introuvable.`, 'err'); return; }
+    if ($('#lq')) { $('#lq').value = ''; showLabelResults(null); }
     state.search.rows = [a, ...state.search.rows.filter((r) => r.ref !== a.ref)];
     beep(true);
     await addLabel(a.ref);
@@ -976,16 +1258,30 @@ view.addEventListener('click', (e) => {
   } else if (act === 'submit') submitInventory();
   else if (act === 'scan-label') openScanner({ title: 'Étiquettes', continuous: true, onCode: (code) => addLabelFromCode(code.toUpperCase()) });
   else if (act === 'lfmt') { state.labelOpt.formatId = b.dataset.v; save(LABELS_OPT_KEY, state.labelOpt); renderLabels(); }
+  else if (act === 'lphoto') { state.labelOpt.photo = b.dataset.v === '1'; save(LABELS_OPT_KEY, state.labelOpt); renderLabels(); }
   else if (act === 'lmode') { state.labelOpt.mode = b.dataset.v; save(LABELS_OPT_KEY, state.labelOpt); renderLabels(); }
   else if (act === 'lplus' || act === 'lminus') { const l = state.labels[i]; l.qty = Math.max(0, (Number(l.qty) || 0) + (act === 'lplus' ? 1 : -1)); saveLabels(); renderLabels(); }
+  else if (act === 'ldeg') openDegriffe(i);
   else if (act === 'ldel') { state.labels.splice(i, 1); saveLabels(); renderLabels(); }
-  else if (act === 'lclear') { state.labels = []; saveLabels(); renderLabels(); }
-  else if (act === 'print') { if (godexPrint()) printOnGodex(); else printLabels({ rows: state.labels, formatId: state.labelOpt.formatId, mode: state.labelOpt.mode, roll: barcodeRoll() }); }
-  else if (act === 'print-preview') printLabels({ rows: state.labels, formatId: state.labelOpt.formatId, mode: state.labelOpt.mode, roll: barcodeRoll() });
+  else if (act === 'lclear') {
+    const n = state.labels.length;
+    confirmBox({ title: 'Effacer la liste d’impression', html: `<p style="margin-top:0">Retirer ${n > 1 ? `les ${n} articles` : 'l’article'} de la liste ? Aucune étiquette ne sera imprimée.</p>`, okLabel: '<i class="fa-solid fa-trash"></i> Effacer', okClass: 'danger' })
+      .then((ok) => { if (!ok) return; state.labels = []; saveLabels(); renderLabels(); toast('Liste d’impression effacée.'); });
+  }
+  else if (act === 'print') {
+    const others = labelsForPrint();
+    const godex = godexItems();
+    // Aperçu d'abord (fenêtre ouverte pendant le geste), puis envoi des code-barres à la Godex.
+    if (others.length || !godex.length) printLabels({ rows: others, formatId: state.labelOpt.formatId, mode: state.labelOpt.mode, roll: barcodeRoll(), photo: state.labelOpt.photo !== false, refresh: refreshLabelPrices, printer: state.me?.printer || null });
+    if (godex.length) printOnGodex(godex);
+  }
+  // Aperçu des étiquettes code-barres envoyées à la Godex (une par étiquette, au format du rouleau).
+  else if (act === 'print-preview') previewGodex();
 });
 view.addEventListener('change', (e) => {
   const t = e.target;
   if (t.id === 'stockDepot') { state.stockDepot = t.value; renderResults(); }
+  if (t.id === 'stockOnly') { state.stockOnly = t.checked; try { localStorage.setItem('inv.stockOnly', t.checked ? '1' : '0'); } catch { /* stockage indisponible */ } renderResults(); }
   else if (t.dataset.act === 'add-set') {
     state.adding.lines[Number(t.dataset.i)].qty = Math.max(1, Math.round(Number(t.value) || 1));
     saveAddition();
@@ -999,6 +1295,9 @@ view.addEventListener('change', (e) => {
     const n = Number(String(t.value).replace(',', '.'));
     if (Number.isFinite(n)) { state.labelOpt.roll = { ...barcodeRoll(), [t.dataset.k]: n }; save(LABELS_OPT_KEY, state.labelOpt); }
     renderLabels();
+  } else if (t.dataset.act === 'lformat') {
+    const l = state.labels[Number(t.dataset.i)];
+    if (l) { if (t.value) l.labelFormat = t.value; else delete l.labelFormat; saveLabels(); renderLabels(); }
   } else if (t.dataset.act === 'lqty') {
     state.labels[Number(t.dataset.i)].qty = Math.max(0, Math.round(Number(t.value) || 0));
     saveLabels();
@@ -1084,6 +1383,8 @@ document.addEventListener('keydown', (e) => {
   const hasInventory = state.me.applications?.inventory !== false;
   document.querySelector('[data-tab="stock"]').hidden = !hasStore;
   $('#fabSearch').hidden = !hasStore;
+  $('#navLabels').hidden = !hasStore;
+  $('#btnLabels').hidden = !hasStore;
   document.querySelector('[data-tab="inventaires"]').hidden = !hasInventory;
   $('#btnInventory').hidden = !hasInventory;
   if (hasStore && state.me.permissions.includes('sales.create')) {
@@ -1098,6 +1399,7 @@ document.addEventListener('keydown', (e) => {
   if (isDirection) directionTab = createDirectionTab({ view, me: state.me, scopeLabel, onChange: () => refreshList() });
   // DOCK : transferts entre dépôts, pour tous les comptes Magasin.
   if (hasStore) { dockTab = createDockTab({ view }); $('#navDock').hidden = false; }
+  layoutNav();
   const requested = new URLSearchParams(location.search).get('tab');
   if (!hasStore || (requested === 'inventaires' && hasInventory)) state.tab = 'inventaires';
   else if (requested === 'dock' && hasStore) state.tab = 'dock';

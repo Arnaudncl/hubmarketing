@@ -75,6 +75,16 @@ export function groupSagePromos(rows = [], today = localYmd(new Date())) {
     .sort((a, b) => rank[a.status] - rank[b.status] || String(b.endDate || '9999').localeCompare(String(a.endDate || '9999')) || a.name.localeCompare(b.name, 'fr'));
 }
 
+// Articles en déstockage : promotion Sage sans date de fin, déjà commencée ou sans date de début
+// (les promos « DESTOCKAGE » de Sage n'ont souvent ni l'une ni l'autre ; les promotions datées ont une fin).
+export function clearanceRefs(promos = [], today = localYmd(new Date())) {
+  const out = new Set();
+  for (const p of promos) {
+    if (p && !p.endDate && (!p.startDate || p.startDate <= today)) for (const ref of p.refs || []) out.add(String(ref).toUpperCase());
+  }
+  return out;
+}
+
 // Campagne « virtuelle » pour assembleReport : une promotion (sage-<TF_No>) ou toutes celles en cours (sage-all).
 // Sans date de début (promo permanente) : les defaultDays derniers jours.
 export function sagePromoCampaign(promos = [], key = '', today = localYmd(new Date()), defaultDays = 90) {

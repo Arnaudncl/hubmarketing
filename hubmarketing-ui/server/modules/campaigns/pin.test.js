@@ -93,3 +93,26 @@ test('connexion par identifiant + code, blocage et alerte administrateur', async
   assert.equal(router.authenticateCode('2468').status, 429);
   assert.equal(alerts.length, 2);
 });
+
+test('administrateur : compte bloqué listé puis débloqué sans changer le code', async (t) => {
+  const { dir, store } = tmpStore(t);
+  store.save({ roles: DEFAULT_ROLES, users: [{ username: 'anne', role: 'vendeur', auth: 'local' }] }, 'test');
+  store.setPin('anne', '2468', 'test');
+  // En-tête x-local = requête du serveur lui-même (administrateur sans connexion).
+  const router = createCampaignsRouter({ dataDir: dir, isServerLocal: (req) => req.headers['x-local'] === '1', resolveSession: () => null, runReportingQuery: async () => [], isReportingEnabled: () => false });
+  const app = express(); app.use(router);
+  const server = app.listen(0, '127.0.0.1'); await new Promise((r) => server.once('listening', r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = (pin) => fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'anne', pin }) });
+  const admin = (p, method = 'GET') => fetch(`${base}${p}`, { method, headers: { 'x-local': '1', 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : '{}' });
+  for (let i = 0; i < 5; i += 1) await login('0000');
+  assert.equal((await login('2468')).status, 429);
+  const locks = (await (await admin('/admin/access')).json()).locks;
+  assert.ok(locks.anne > Date.now(), 'compte bloqué listé');
+  assert.equal((await (await admin('/admin/users/Anne/unlock', 'POST')).json()).wasLocked, true);
+  assert.deepEqual((await (await admin('/admin/access')).json()).locks, {});
+  assert.equal((await login('2468')).status, 200, 'même code accepté après déblocage');
+  // Un vendeur ne peut pas débloquer.
+  assert.equal((await fetch(`${base}/admin/users/anne/unlock`, { method: 'POST' })).status, 401);
+});

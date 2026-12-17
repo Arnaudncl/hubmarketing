@@ -19,8 +19,9 @@ import {
   ADD_STATUS, lineKey, sanitizeAdditionLines, additionLineFromArticle, computeAdditionReview, planAdditions, statusAfterAdditions,
   additionSellerView, additionSummary,
 } from './additions.js';
-import { SAGE_PROMOS_SQL, groupSagePromos, localYmd } from '../campaigns/sage-promos.js';
-import { buildGodexJob, sanitizeLabelLines, sendRaw } from './godex.js';
+import { SAGE_PROMOS_SQL, groupSagePromos, clearanceRefs, localYmd } from '../campaigns/sage-promos.js';
+import { buildGodexJob, degriffePrice, sanitizeLabelLines, sendRaw } from './godex.js';
+import { createPrintersStore, renderPdfWithEdge, sanitizeSheetHtml, sendPdfToPrinter } from './printers.js';
 
 const CACHE_MS = 30 * 60 * 1000;
 const SQL_CHUNK = 500; // SQL Server : 2100 paramètres au plus par requête
@@ -60,11 +61,16 @@ export function createInventoryRouter({
   // Godex G300 réseau (étiquettes code-barres 42,5 × 18) : { host, port } ; null = impression serveur indisponible.
   labelPrinter = null,
   sendToPrinter = sendRaw,
+  // Planches A4 imprimées par le serveur sur l'imprimante du compte (réglage administrateur) : HTML -> PDF -> IPPS.
+  renderPdf = renderPdfWithEdge,
+  printPdf = sendPdfToPrinter,
 }) {
   const router = express.Router();
   router.use(express.json({ limit: '2mb' }));
   const store = createInventoryStore({ dataDir });
   const addStore = createInventoryStore({ dataDir, fileName: 'additions.json', prefix: 'AJ', createdLabel: 'Ajout de quantité envoyé à la direction' });
+  const printers = createPrintersStore({ dataDir });
+  let sheetBusy = 0;
   const validating = new Set();
   const cache = new Map();
   const cached = async (key, fn) => {
@@ -183,16 +189,21 @@ export function createInventoryRouter({
   };
 
   // Promotions Sage en cours : ref -> remise % (la plus forte si plusieurs).
+  // Avec map.clearance : articles en déstockage (promo commencée, sans date de fin).
   const activePromos = () => cached(`promos:${localYmd(new Date())}:${scopedDatabase()}`, async () => {
     const map = new Map();
+    map.clearance = new Set();
     if (!isReportingEnabled()) return map;
     const promos = groupSagePromos(await runReportingQuery(SAGE_PROMOS_SQL), localYmd(new Date()));
+    map.clearance = clearanceRefs(promos, localYmd(new Date()));
     for (const p of promos) {
-      if (p.status !== 'en_cours' || !(num(p.remise) > 0)) continue;
-      for (const ref of p.refs) map.set(ref, Math.max(map.get(ref) || 0, num(p.remise)));
+      // groupSagePromos donne la remise dans remisePct (lire « remise » laissait toutes les promos à 0 %).
+      const remise = num(p.remisePct);
+      if (p.status !== 'en_cours' || !(remise > 0)) continue;
+      for (const ref of p.refs) map.set(ref, Math.max(map.get(ref) || 0, remise));
     }
     return map;
-  }).catch(() => new Map());
+  }).catch(() => Object.assign(new Map(), { clearance: new Set() }));
 
   // Code d'un coloris (F_ARTENUMREF) : code-barres de gamme (ex. 00002215) ou référence énumérée (ex. 000022BL).
   const enumCodeSql = (alias, param) => `EXISTS (SELECT 1 FROM ${enumRefTable} en WHERE en.AR_Ref = ${alias}.AR_Ref AND (
@@ -226,6 +237,7 @@ export function createInventoryRouter({
         applications: effectiveApplications(u),
         permissions: [...u.permissions].filter((p) => can(req, p)).filter((p) => p.startsWith('inventory.') || p === 'sales.create' || p === 'admin' || p === 'labels.print'),
         depots: (await depots()).map((d) => d.name), addDatabases: databasesFor(req), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
+        printer: (({ name, paper } = {}) => (name ? { name, paper } : null))(printers.forUser(u.username) || {}),
       });
     } catch (e) { fail(res, e, 'Lecture des dépôts Sage impossible'); }
   });
@@ -357,6 +369,7 @@ export function createInventoryRouter({
           return {
             ref: r.ref, name: r.name, barcode: r.barcode || '', family: r.family || '', priceTtc, priceIsTtc: Number(r.priceIsTtc) === 1,
             remisePct, discountedTtc: remisePct ? Math.round(priceTtc * (1 - remisePct / 100)) : priceTtc,
+            clearance: promos.clearance?.has(String(r.ref).toUpperCase()) || false,
             stocks: Object.fromEntries(dep.map((d) => [d.name, stocks.get(r.ref)?.[d.name] ?? 0])),
             gamme: num(r.gamme1) > 0,
             gammes: [...(coloris.get(r.ref)?.values() || [])],
@@ -367,8 +380,37 @@ export function createInventoryRouter({
     } catch (e) { fail(res, e, 'Recherche impossible'); }
   });
 
+  // Imprimantes par compte (administrateur) : { printers: [{ id, name, host, port, paper }], assignments: { compte: id } }.
+  router.get('/printers', need('admin', 'Réservé à l’administrateur.'), (_req, res) => res.json(printers.get()));
+  router.put('/printers', need('admin', 'Réservé à l’administrateur.'), async (req, res) => {
+    try {
+      const out = await printers.save(req.body || {});
+      if (out.errors) return res.status(400).json({ error: out.errors.join(' ') });
+      log({ user: userOf(req), action: 'Étiquettes · imprimantes', campaignName: '', detail: `${out.config.printers.length} imprimante(s), ${Object.keys(out.config.assignments).length} compte(s) reliés` });
+      res.json(out.config);
+    } catch (e) { fail(res, e, 'Enregistrement des imprimantes impossible'); }
+  });
+  // Planche d'étiquettes (aperçu du téléphone, images intégrées) imprimée par le serveur sur l'imprimante du compte.
+  router.post('/labels/print-sheet', need('labels.print', 'Votre compte ne peut pas imprimer d’étiquettes.'), async (req, res) => {
+    const printer = printers.forUser(req.invUser.username);
+    if (!printer) return res.status(409).json({ error: 'Aucune imprimante n’est reliée à votre compte. Demandez-la à l’administrateur.' });
+    if (sheetBusy >= 2) return res.status(429).json({ error: 'Impression en cours, réessayez dans quelques secondes.' });
+    const labels = Math.max(0, Math.min(500, Math.round(Number(req.body?.labels) || 0)));
+    let html;
+    try { html = sanitizeSheetHtml(req.body?.html); } catch (e) { return res.status(400).json({ error: e.message }); }
+    sheetBusy += 1;
+    try {
+      const pdf = await renderPdf(html);
+      await printPdf({ host: printer.host, port: printer.port, paper: printer.paper, pdf, user: req.invUser.username, jobName: `Etiquettes ${req.invUser.username}` });
+      log({ user: userOf(req), action: 'Étiquettes · impression A4', campaignName: '', detail: `${labels || '?'} étiquette(s) sur ${printer.name} (${printer.host})` });
+      res.json({ ok: true, printer: printer.name, labels });
+    } catch (e) {
+      res.status(502).json({ error: `Impression sur ${printer.name} impossible : ${e.message}` });
+    } finally { sheetBusy -= 1; }
+  });
+
   // Étiquettes code-barres 42,5 × 18 imprimées par le serveur sur la Godex réseau (le téléphone n'imprime pas).
-  // Corps : { lines: [{ ref, qty }], roll: { labelHeightMm, gapMm, offsetXMm, offsetYMm } }. Nom et prix relus dans Sage.
+  // Corps : { lines: [{ ref, qty, noPrice?, standard? }], roll: { labelHeightMm, gapMm, offsetXMm, offsetYMm } }. Nom et prix relus dans Sage.
   router.get('/labels/printer', need('labels.print', 'Votre compte ne peut pas imprimer d’étiquettes.'), (_req, res) => {
     res.json({ available: !!labelPrinter?.host, name: labelPrinter?.name || 'Godex G300', host: labelPrinter?.host || '' });
   });
@@ -391,13 +433,17 @@ export function createInventoryRouter({
       const promos = await activePromos();
       const items = rows.map((r) => {
         const a = found.get(r.ref);
-        const remise = promos.get(r.ref) || 0;
+        const remise = r.standard ? 0 : promos.get(r.ref) || 0;
         const price = num(a.price);
-        return { ref: r.ref, name: a.name, price: remise ? Math.round(price * (1 - remise / 100)) : price, copies: r.qty };
+        if (r.noPrice) return { ref: r.ref, name: a.name, price, copies: r.qty, showPrice: false };
+        // Dégriffé : remise de l'exemplaire sur le prix de base (remplace la promotion Sage).
+        if (r.degriffe) return { ref: r.ref, name: a.name, price: degriffePrice(price, r.degriffe), oldPrice: price, copies: r.qty, mention: 'Dégriffé' };
+        const mention = r.standard ? '' : promos.clearance?.has(r.ref) ? 'Déstockage' : remise ? 'Promo' : '';
+        return { ref: r.ref, name: a.name, price: remise ? Math.round(price * (1 - remise / 100)) : price, oldPrice: price, copies: r.qty, mention };
       });
       const roll = req.body?.roll && typeof req.body.roll === 'object' ? req.body.roll : {};
       await sendToPrinter({ host: labelPrinter.host, port: labelPrinter.port || 9100, data: buildGodexJob(items, roll) });
-      log({ user: userOf(req), action: 'Étiquettes · impression Godex', campaignName: '', detail: `${total} étiquette(s) : ${rows.map((r) => `${r.ref}×${r.qty}`).join(', ')}`.slice(0, 500) });
+      log({ user: userOf(req), action: 'Étiquettes · impression Godex', campaignName: '', detail: `${total} étiquette(s) : ${rows.map((r) => `${r.ref}×${r.qty}${r.noPrice ? ' sans prix' : ''}`).join(', ')}`.slice(0, 500) });
       res.json({ ok: true, printed: total, printer: labelPrinter.name || 'Godex G300' });
     } catch (e) { fail(res, e, 'Impression impossible'); }
   });

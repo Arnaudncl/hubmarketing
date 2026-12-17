@@ -1,10 +1,10 @@
-# House Insight - deploiement sur le serveur central (PCARNAUD2 / 192.168.21.90)
+# House Insight - deploiement sur le serveur central (PCARNAUD3 / 192.168.21.90)
 #
 #   npm run deploy:64              -> genere l'installeur puis le deploie
 #   npm run deploy:64 -- -SkipBuild -> deploie l'installeur deja genere (version de package.json)
 #   npm run deploy:64 -- -NoProgressPage -> sans ouvrir la page de suivi
 #
-# Depose l'installeur + deploy-request.json dans \\PCARNAUD2\Server-H01\house-insight\incoming,
+# Depose l'installeur + deploy-request.json dans \\PCARNAUD3\Server-H01\house-insight\incoming,
 # attend que l'agent de la .64 (tache HouseInsightDeployAgent) l'installe, puis verifie que le
 # serveur sert bien la nouvelle interface. Les postes l'ont au prochain lancement / Ctrl+R.
 #
@@ -15,8 +15,8 @@
 param(
   [switch]$SkipBuild,
   [switch]$NoProgressPage,
-  [string]$ShareRoot = '\\PCARNAUD2\Server-H01\house-insight',
-  [string]$ServerUrl = 'http://PCARNAUD2:4000',
+  [string]$ShareRoot = '\\PCARNAUD3\Server-H01\house-insight',
+  [string]$ServerUrl = 'http://PCARNAUD3:4000',
   [int]$TimeoutMinutes = 10
 )
 

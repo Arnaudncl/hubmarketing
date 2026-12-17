@@ -733,6 +733,32 @@ test('rôles : équipe de vente toujours présente, admin avec les étiquettes',
   assert.ok(!isStoreRole(resolveAccess(custom, '', { serverLocal: true })));
 });
 
+test('déstockage : promotion Sage sans date de fin (avec ou sans date de début)', async () => {
+  const { clearanceRefs } = await import('./sage-promos.js');
+  const promos = [
+    { startDate: '2026-11-01', endDate: null, refs: ['A1', 'b2'] },
+    { startDate: '2026-11-01', endDate: '2026-12-31', refs: ['C3'] },
+    { startDate: null, endDate: null, refs: ['D4'] }, // ex. « DESTOCKAGE -40% » : ni début ni fin dans Sage
+    { startDate: '2027-01-10', endDate: null, refs: ['E5'] },
+  ];
+  assert.deepEqual([...clearanceRefs(promos, '2026-12-15')].sort(), ['A1', 'B2', 'D4']);
+});
+
+test('étiquettes : réglette 9 × 3 et format choisi par article (une suite de pages par format)', async () => {
+  const { buildPrintDocument, LABEL_FORMATS } = await import('../../../public/campagnes/labels.js');
+  assert.deepEqual([LABEL_FORMATS.shelf.widthMm, LABEL_FORMATS.shelf.heightMm, LABEL_FORMATS.shelf.sheet.cols * LABEL_FORMATS.shelf.sheet.rows], [90, 30, 18]);
+  const plant = { ref: '952679', name: 'Plante artificielle fiole verre 13cm M18', priceTtc: 1190, remisePct: 0, discountedTtc: 1190 };
+  const shelf = buildPrintDocument({ formatId: 'shelf', mode: 'sheet', rows: Array(20).fill(plant), campaign: { name: 'Rayon' }, barcode: () => '<svg></svg>' });
+  assert.equal((shelf.match(/<section class="page f-shelf">/g) || []).length, 2); // 18 par planche A4
+  assert.ok(shelf.includes('PLANTE ARTIFICIELLE FIOLE VERRE 13CM M18') && shelf.includes('1 190 F') && shelf.includes('>952679<'));
+  const plat = { ref: '950234', name: 'Plat en porcelaine', priceTtc: 2490, remisePct: 40, discountedTtc: 1494, labelFormat: 'big' };
+  const mixed = buildPrintDocument({ formatId: 'shelf', mode: 'sheet', rows: [plant, plat, plant], campaign: { name: 'Mix' } });
+  assert.equal((mixed.match(/<section class="page f-shelf">/g) || []).length, 1);
+  assert.equal((mixed.match(/<section class="page f-big">/g) || []).length, 1);
+  assert.ok(mixed.includes('@page f-shelf{size:A4 portrait;margin:13.5mm 15mm}') && mixed.includes('.page.f-big{page:f-big;'));
+  assert.ok(mixed.includes('réglette 9×3 + 7×20') && mixed.includes('1 étiquette en promotion ou en déstockage'));
+});
+
 test('étiquettes : formats 7 × 20 et gondole 8 × 4, planche A4 ou une par page', async () => {
   const { buildPrintDocument, expandCopies, isPromo, dimensions, LABEL_FORMATS } = await import('../../../public/campagnes/labels.js');
   assert.deepEqual([LABEL_FORMATS.big.widthMm, LABEL_FORMATS.big.heightMm, LABEL_FORMATS.gondole.widthMm, LABEL_FORMATS.gondole.heightMm], [70, 200, 80, 40]);
@@ -744,16 +770,46 @@ test('étiquettes : formats 7 × 20 et gondole 8 × 4, planche A4 ou une par pag
   assert.equal(rows.length, 4);
   const campaign = { name: 'Soldes', startDate: '2026-11-01', endDate: '2026-11-30' };
   const big = buildPrintDocument({ formatId: 'big', mode: 'sheet', rows, campaign, barcode: () => '<svg></svg>' });
-  assert.equal((big.match(/<section class="page">/g) || []).length, 2); // 3 par planche A4
-  assert.ok(big.includes('size:A4 landscape'));
-  assert.ok(big.includes('189 900 F') && big.includes('151 920 F') && big.includes('-20 %') && big.includes('ÉCONOMISEZ 37 980 F'));
-  assert.ok(big.includes('Offre valable du 01/11/2026 au 30/11/2026'));
+  assert.equal((big.match(/<section class="page f-/g) || []).length, 2); // 2 par planche A4
+  assert.ok(big.includes('size:A4 portrait') && big.includes('name="viewport"'));
+  assert.ok(big.includes('189 900 F') && big.includes('151 920 F') && big.includes('-20 %') && big.includes('PROMOTION'));
+    // Caractéristiques de la fiche boutique (5 lignes au plus) et photo.
+  const withShop = buildPrintDocument({
+    formatId: 'big', mode: 'roll', campaign, image: (r) => r.image,
+    rows: [{ ...row, image: '/api/prestashop/product-cover/7', features: [
+      { name: 'Soutien', value: 'Ferme' }, { name: 'Garantie', value: '5 ans' }, { name: 'Tissu', value: 'Tissu respirant' }, { name: 'Coloris', value: 'Gris' },
+      { name: 'Pieds', value: 'Bois' }, { name: 'Origine', value: 'Europe' },
+    ] }],
+  });
+  assert.ok(withShop.includes('Soutien ferme') && withShop.includes('Garantie 5 ans') && withShop.includes('>Tissu respirant<'));
+  const { featureText } = await import('../../../public/campagnes/labels.js');
+  assert.equal(featureText({ name: 'Hauteur [cm]', value: '23 cm' }), 'Hauteur 23 cm');
+  assert.ok(withShop.includes('Pieds bois') && !withShop.includes('Origine europe')); // 5 au plus
+  assert.ok(withShop.includes('>210 × 95,5 cm<'));
+  assert.ok(withShop.includes('src="/api/prestashop/product-cover/7"'));
+  const noPhoto = buildPrintDocument({ formatId: 'big', mode: 'roll', campaign, image: (r) => r.image, photo: false, rows: [{ ...row, image: '/api/prestashop/product-cover/7' }] });
+  assert.ok(!noPhoto.includes('product-cover/7') && !noPhoto.includes('<div class="photo">'));
+  const plain = buildPrintDocument({ formatId: 'big', mode: 'roll', campaign, rows: [{ ...row, remisePct: 0, family: 'Literie' }] });
+  assert.ok(plain.includes('lbl big standard') && plain.includes('>Literie<') && !plain.includes('PROMOTION'));
+  // Déstockage (marqué par le serveur) : bandeau jaune « DÉSTOCKAGE », remise exacte.
+  const clear = buildPrintDocument({ formatId: 'big', mode: 'roll', campaign, rows: [{ ...row, remisePct: 40.1, clearance: true }] });
+  assert.ok(clear.includes('lbl big clearance') && clear.includes('>DÉSTOCKAGE<') && clear.includes('-40,1 %'));
   assert.ok(big.includes('Canapé &lt;3 places&gt;') && !big.includes('<3 places>'));
+  // Promo ou déstockage : les deux versions sont préparées, l'aperçu demande laquelle imprimer.
+  const { standardVersion } = await import('../../../public/campagnes/labels.js');
+  const std = standardVersion(row);
+  assert.deepEqual([std.priceTtc, std.discountedTtc, std.remisePct, std.clearance], [189900, 189900, 0, false]); // prix de base, pas le prix promo
+  const stdHtml = buildPrintDocument({ formatId: 'big', mode: 'sheet', campaign, rows: [row] }).split('class="v-std"')[1];
+  assert.ok(stdHtml.includes('189 900 F') && !stdHtml.includes('151 920 F'));
+  const both = buildPrintDocument({ formatId: 'big', mode: 'sheet', campaign, rows: [row, { ...row, remisePct: 0 }] });
+  assert.equal((both.match(/class="slot"/g) || []).length, 1);
+  assert.ok(both.includes('1 étiquette en promotion ou en déstockage') && both.includes('data-all="std"'));
+  assert.ok(!buildPrintDocument({ formatId: 'big', mode: 'sheet', campaign, rows: [{ ...row, remisePct: 0 }] }).includes('id="versions"'));
   const gon = buildPrintDocument({ formatId: 'gondole', mode: 'sheet', rows: expandCopies([row], () => 15), campaign });
-  assert.equal((gon.match(/<section class="page">/g) || []).length, 2); // 14 par planche A4
+  assert.equal((gon.match(/<section class="page f-/g) || []).length, 2); // 14 par planche A4
   const roll = buildPrintDocument({ formatId: 'gondole', mode: 'roll', rows: expandCopies([row], () => 3), campaign });
   assert.ok(roll.includes('size:80mm 40mm'));
-  assert.equal((roll.match(/<section class="page">/g) || []).length, 3);
+  assert.equal((roll.match(/<section class="page f-/g) || []).length, 3);
 });
 
 test('reporting : périodes (campagne, fin plafonnée, N-1) et assemblage CMUP pondéré', async () => {
@@ -1047,4 +1103,47 @@ test('administration : connexion requise, rôles chargés, création puis connex
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('étiquettes : dégriffé (% ou F sur le prix de base) et modèles promo / déstockage / dégriffé pour tous les formats', async () => {
+  const { applyDegriffe, isDegriffe, isSpecial, labelKind, buildPrintDocument } = await import('../../../public/campagnes/labels.js');
+  const eros = { ref: '320009', name: 'Matelas Eros 140x190cm', priceTtc: 42900, remisePct: 20, discountedTtc: 34320 };
+  const pct = applyDegriffe({ ...eros, degriffe: { mode: 'pct', value: 30 } });
+  assert.deepEqual([pct.discountedTtc, pct.remisePct], [30030, 30]); // sur 42 900, promo Sage non cumulée
+  const amount = applyDegriffe({ ...eros, degriffe: { mode: 'amount', value: 10000 } });
+  assert.deepEqual([amount.discountedTtc, amount.remisePct], [32900, 23.31]);
+  assert.ok(!isDegriffe({ ...eros, degriffe: { mode: 'pct', value: 100 } }) && !isDegriffe({ ...eros, degriffe: { mode: 'pct', value: 0 } }));
+  const deg = { ...eros, degriffe: { mode: 'amount', value: 10000 } };
+  assert.ok(!isSpecial(deg) && isSpecial(eros)); // pas de bascule promo ⇄ standard pour un dégriffé
+  assert.deepEqual([labelKind(deg), labelKind({ ...eros, clearance: true }), labelKind(eros), labelKind({ ...eros, remisePct: 0, discountedTtc: 42900 })], ['deg', 'clearance', 'promo', '']);
+  for (const formatId of ['big', 'gondole', 'shelf', 'barcode']) {
+    const html = buildPrintDocument({ formatId, mode: 'sheet', campaign: { name: 'T' }, rows: [deg] });
+    assert.ok(html.includes('DÉGRIFFÉ') && !html.includes('class="slot"'), formatId);
+    assert.ok(html.includes(formatId === 'barcode' ? '32 900' : '32 900 F'), formatId);
+    const clear = buildPrintDocument({ formatId, mode: 'sheet', campaign: { name: 'T' }, rows: [{ ...eros, clearance: true }] });
+    assert.ok(clear.includes('DÉSTOCKAGE') && clear.includes('class="slot"'), formatId); // promo / déstockage : version standard au choix
+  }
+  const shelf = buildPrintDocument({ formatId: 'shelf', mode: 'sheet', campaign: { name: 'T' }, rows: [eros] });
+  assert.ok(shelf.includes('lbl sh k-promo') && shelf.includes('>PROMO<') && shelf.includes('lbl sh"'));
+});
+
+test('étiquettes : avec ou sans prix, choisi dans l’aperçu ou fixé par la ligne', async () => {
+  const { buildPrintDocument } = await import('../../../public/campagnes/labels.js');
+  const eros = { ref: '320009', name: 'Matelas Eros', priceTtc: 42900, remisePct: 20, discountedTtc: 34320 };
+  const barcode = (ref) => `<svg data-ref="${ref}"></svg>`;
+  const body = (html) => html.slice(html.indexOf('<section'), html.lastIndexOf('</section>'));
+  const noPrice = { noPrice: true };
+  const rows = [{ ...eros, ...noPrice }, { ...eros, ...noPrice, clearance: true }, { ...eros, ...noPrice, degriffe: { mode: 'amount', value: 10000 } }];
+  for (const formatId of ['big', 'gondole', 'shelf', 'barcode']) {
+    const fixed = body(buildPrintDocument({ formatId, mode: 'sheet', campaign: { name: 'T' }, rows, barcode }));
+    assert.equal((fixed.match(/<svg data-ref="320009">/g) || []).length, 3, formatId);
+    assert.ok(!/42.900|34.320|32.900|PROMO|DÉSTOCKAGE|DÉGRIFFÉ|-20 %|class="slot"/.test(fixed), formatId);
+    // Aperçu : pastille par étiquette et choix global, prix affiché au départ.
+    const html = buildPrintDocument({ formatId, mode: 'sheet', campaign: { name: 'T' }, rows: [eros, { ...eros, remisePct: 0, discountedTtc: 42900 }], barcode, priceChoice: true });
+    assert.equal((html.match(/data-p="1"><div class="slot-tools">/g) || []).length, 2, formatId);
+    assert.equal((html.match(/<button type="button" class="slot-toggle" data-toggle="p"/g) || []).length, 2, formatId);
+    assert.equal((html.match(/data-toggle="v" aria/g) || []).length, 1, formatId); // promo seulement
+    assert.ok(html.includes('data-price="0">Sans prix') && html.includes('function syncAll'), formatId);
+  }
+  assert.ok(!buildPrintDocument({ formatId: 'big', mode: 'sheet', campaign: { name: 'T' }, rows: [eros] }).includes('<div id="prices">'));
 });

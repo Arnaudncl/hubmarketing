@@ -1039,6 +1039,8 @@ const corsOptions = (req, callback) => {
 app.use('/api', cors(corsOptions));
 // Limite étendue pour les routes nécessitant des images en base64 (analyse IA, détourage, QR…)
 app.use('/api/template-gen', express.json({ limit: '25mb' }));
+// Planche d'étiquettes envoyée à l'imprimante du compte : photos intégrées à la page.
+app.use('/api/inventaire/labels/print-sheet', express.json({ limit: '40mb' }));
 app.use(express.json({ limit: '3mb' }));
 const resolveOperationScope = (route = '') => {
   if (route.startsWith('/api/prestashop/')) return 'prestashop';
@@ -12646,8 +12648,8 @@ async function buildEncaissementReportWithMonth(dayValue = '') {
       SUM(ISNULL(TRY_CONVERT(float, c.${SAGE_PAYMENTS_AMOUNT_SQL}), 0)) AS Amount,
       COUNT(*) AS RegCount
     FROM ${TABLE_PAYMENTS} c
-    WHERE c.${SAGE_PAYMENTS_DATE_SQL} >= @monthStart
-      AND c.${SAGE_PAYMENTS_DATE_SQL} < DATEADD(day, 1, @daySql)
+    WHERE c.${SAGE_PAYMENTS_DATE_SQL} >= CONVERT(date, @monthStart, 23)
+      AND c.${SAGE_PAYMENTS_DATE_SQL} < DATEADD(day, 1, CONVERT(date, @daySql, 23))
       AND c.RG_TypeReg IN (0, 1)
       AND ISNULL(c.CA_No, 0) > 0
     GROUP BY TRY_CONVERT(date, c.${SAGE_PAYMENTS_DATE_SQL})
@@ -12922,8 +12924,8 @@ app.get('/api/sage/day-cash', async (req, res) => {
           FROM ${TABLE_PAYMENTS} c
           LEFT JOIN P_REGLEMENT p ON p.cbIndice = c.N_Reglement
           -- Plage directe sur la colonne (index utilisable) ; on ne garde ensuite que J et J-7.
-          WHERE c.${SAGE_PAYMENTS_DATE_SQL} >= @weekAgoSql
-            AND c.${SAGE_PAYMENTS_DATE_SQL} < DATEADD(day, 1, @daySql)
+          WHERE c.${SAGE_PAYMENTS_DATE_SQL} >= CONVERT(date, @weekAgoSql, 23)
+            AND c.${SAGE_PAYMENTS_DATE_SQL} < DATEADD(day, 1, CONVERT(date, @daySql, 23))
             AND ${cashPaymentScope('c')}
         `, { daySql, weekAgoSql });
 
@@ -15847,6 +15849,49 @@ app.get('/api/sage/product-documents', async (req, res) => {
   }
 });
 
+// Stock Sage d'un article (et de ses déclinaisons) ventilé par dépôt — modale "Stock Sage" de la fiche rapide.
+app.get('/api/sage/product-stock-depots', async (req, res) => {
+  try {
+    const refs = [...new Set(String(req.query.refs || req.query.ref || '')
+      .split(/[,;\s]+/)
+      .map(r => r.trim().toUpperCase())
+      .filter(Boolean))].slice(0, 60);
+    if (!refs.length) return res.status(400).json({ ok: false, source: 'sage', message: 'Paramètre ref requis.' });
+    const params = {};
+    const placeholders = refs.map((ref, i) => { params[`r${i}`] = ref; return `@r${i}`; });
+    const [rows, labels] = await Promise.all([
+      runQuery(`
+        SELECT
+          UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref,
+          LTRIM(RTRIM(CAST(DE_No AS NVARCHAR(64)))) AS depot,
+          TRY_CONVERT(float, AS_QteSto) AS qty,
+          TRY_CONVERT(float, AS_QteRes) AS reserved,
+          TRY_CONVERT(float, AS_QteCom) AS ordered
+        FROM ${TABLE_STOCK}
+        WHERE UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) IN (${placeholders.join(',')})
+      `, params),
+      loadSageDepotLabelMap().catch(() => new Map()),
+    ]);
+    const num = (v) => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
+    const byDepot = new Map();
+    (rows || []).forEach((row) => {
+      const code = normalizeSageDepotCode(row?.depot || '');
+      const cur = byDepot.get(code) || { code, label: labels.get(code) || (code ? `Dépôt ${code}` : 'Sans dépôt'), qty: 0, reserved: 0, ordered: 0, refs: [] };
+      const qty = num(row?.qty);
+      cur.qty += qty; cur.reserved += num(row?.reserved); cur.ordered += num(row?.ordered);
+      if (qty) cur.refs.push({ ref: row?.ref || '', qty });
+      byDepot.set(code, cur);
+    });
+    const depots = [...byDepot.values()]
+      .filter(d => d.qty || d.reserved || d.ordered)
+      .sort((a, b) => b.qty - a.qty || a.label.localeCompare(b.label, 'fr'));
+    const total = depots.reduce((s, d) => s + d.qty, 0);
+    return res.json({ ok: true, source: 'sage', refs, total, depots });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+
 // Recherche globale (barre du haut) : clients et documents de vente / achat, lus sur HOUSE_REPORTING.
 // Les articles et fournisseurs sont cherchés côté interface dans le catalogue déjà chargé.
 const sageDocumentTypeLabel = (domain, docType) => {
@@ -18084,6 +18129,51 @@ app.get('/api/prestashop/product-text', async (req, res) => {
     const description = readLocalizedValue(row?.description || '');
     const descriptionShort = readLocalizedValue(row?.description_short || '');
     res.json({ ok: true, productId, description, descriptionShort });
+  } catch (error) {
+    res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
+  }
+});
+
+// Caractéristiques boutique d'un produit (« Soutien : Ferme », « Garantie : 5 ans »…), dans l'ordre
+// de la fiche : utilisées par les étiquettes 7 × 20 cm. Noms et valeurs en cache (listes complètes).
+app.get('/api/prestashop/product-label-features', async (req, res) => {
+  try {
+    const productId = Math.max(0, Number(req.query?.productId || 0));
+    if (!productId) return res.status(400).json({ ok: false, message: 'Invalid productId' });
+    const [product, names, values] = await Promise.all([
+      cachedFetch({
+        key: makeCacheKey('ps/product-label-features', String(productId)),
+        fetcher: async () => {
+          const data = await psGet('products', { output_format: 'JSON', display: 'full', 'filter[id]': `[${productId}]`, limit: '0,1' });
+          return toArray(data?.prestashop?.products?.product || data?.products || [])[0] || null;
+        },
+      }),
+      cachedFetch({
+        key: makeCacheKey('ps/label-feature-names', 'all'),
+        fetcher: async () => {
+          const data = await psGet('product_features', { output_format: 'JSON', display: '[id,name,position]', limit: '0,5000' });
+          return toArray(data?.prestashop?.product_features?.product_feature || data?.product_features || []);
+        },
+      }),
+      cachedFetch({
+        key: makeCacheKey('ps/label-feature-values', 'all'),
+        fetcher: async () => {
+          const data = await psGet('product_feature_values', { output_format: 'JSON', display: '[id,id_feature,value]', limit: '0,50000' });
+          return toArray(data?.prestashop?.product_feature_values?.product_feature_value || data?.product_feature_values || []);
+        },
+      }),
+    ]);
+    if (!product) return res.status(404).json({ ok: false, message: 'Produit introuvable.' });
+    const nameById = new Map((names || []).map((f) => [String(f.id), { name: readLocalizedValue(f.name), position: Number(f.position) || 0 }]));
+    const valueById = new Map((values || []).map((v) => [String(v.id), readLocalizedValue(v.value)]));
+    const links = toArray(product?.associations?.product_features?.product_feature || product?.associations?.product_features || []);
+    const features = links
+      .map((l) => ({ feature: nameById.get(String(l.id)), value: String(valueById.get(String(l.id_feature_value)) || '').trim() }))
+      .filter((f) => f.feature?.name && f.value)
+      .sort((a, b) => a.feature.position - b.feature.position)
+      .map((f) => ({ name: String(f.feature.name).trim(), value: f.value }));
+    const descriptionShort = String(readLocalizedValue(product?.description_short || '')).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+    res.json({ ok: true, productId, features, descriptionShort });
   } catch (error) {
     res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
   }

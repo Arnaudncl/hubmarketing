@@ -1,4 +1,4 @@
-# House Insight - deploiement RAPIDE sur la .64 (PCARNAUD2 / 192.168.21.90), sans installeur
+# House Insight - deploiement RAPIDE sur la .64 (PCARNAUD3 / 192.168.21.90), sans installeur
 #
 #   npm run deploy:64:fast                  -> interface + serveur (seulement s'il a change)
 #   npm run deploy:64:fast -- -SkipBuild    -> sans recompiler l'interface (dist/ deja genere)
@@ -18,10 +18,10 @@ param(
   [switch]$SkipBuild,
   [switch]$NoUi,
   [switch]$NoServer,
-  [string]$ShareRoot = '\\PCARNAUD2\Server-H01\house-insight',
-  [string]$ServerUrl = 'http://PCARNAUD2:4000',
-  [string]$InstallShare = '\\PCARNAUD2\C$\Program Files\House Insight\resources\app.asar.unpacked',
-  [string]$AgentShare = '\\PCARNAUD2\C$\ProgramData\HouseInsight\deploy-agent',
+  [string]$ShareRoot = '\\PCARNAUD3\Server-H01\house-insight',
+  [string]$ServerUrl = 'http://PCARNAUD3:4000',
+  [string]$InstallShare = '\\PCARNAUD3\C$\Program Files\House Insight\resources\app.asar.unpacked',
+  [string]$AgentShare = '\\PCARNAUD3\C$\ProgramData\HouseInsight\deploy-agent',
   [int]$TimeoutMinutes = 4
 )
 

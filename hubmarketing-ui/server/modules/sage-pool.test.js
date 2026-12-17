@@ -7,6 +7,7 @@ import {
   quoteSqlIdent,
   quoteSqlMultipartIdent,
   createSagePools,
+  withEnglishSession,
 } from './sage-pool.js';
 import { runInSageDbScope } from './sage-db-scope.js';
 
@@ -79,4 +80,10 @@ test('reporting sync is refused while an admin session database is in scope', as
 
 test('closing the main pool before it was opened is a no-op', async () => {
   await pools().closeSqlPool();
+});
+
+test('reporting sessions are always us_english, whatever the configured string says', () => {
+  assert.equal(withEnglishSession('Server=a;Database=R'), 'Server=a;Database=R;Language=us_english;');
+  assert.equal(withEnglishSession('Server=a;Language=French;Database=R;'), 'Server=a;Database=R;Language=us_english;');
+  assert.equal(withEnglishSession(''), '');
 });

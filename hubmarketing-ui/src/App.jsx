@@ -1,4 +1,5 @@
 import AccessRolesEditor from './AccessRolesEditor.jsx';
+import PrintersAdmin from './PrintersAdmin.jsx';
 import { ADM, AdmTabs, AdmCard, AdmPill, AdmBtn, AdmSaveBar, AdmCheck, AdmField, admInput, AdmStat, AdmTableHead, AdmRow, AdmMetric, AdmStrong, AdmTable, AdmNotice, AdmTextBtn, AdmLog, AdmDialog } from './AdminUI.jsx';
 import React, { useState, useRef, useEffect, useCallback, useMemo, lazy } from "react";
 import AssistantReportTable from "./AssistantReportTable.jsx";
@@ -40815,6 +40816,8 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
   const [accTab, setAccTab] = useState("roles");
   const [accDetail, setAccDetail] = useState(false);
   const [pin, setPin] = useState("");
+  // Comptes bloqués après trop d'essais : { identifiant: heure de fin (ms) }.
+  const [locks, setLocks] = useState({});
   const [hflowImport, setHflowImport] = useState({ loading: false, applying: false, open: false, error: "", file: "", report: [] });
 
   const applyAccess = useCallback((j) => {
@@ -40824,6 +40827,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
     setAccessMetadata({applications:j?.applications || [],permissions:j?.permissions || []});
     setSavedNames(new Set(list.map(u => u.username)));
     setMinLength(Number(j?.passwordMinLength) || 8);
+    setLocks(j?.locks && typeof j.locks === "object" ? j.locks : {});
     setDirty(false);
     setSelected(prev => (list.some(u => u.username === prev) ? prev : (list[0]?.username || "")));
   }, []);
@@ -40954,6 +40958,19 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
       setState(s => ({ ...s, error: "", message: "Code retiré." }));
     } catch (e) { setState(s => ({ ...s, error: e?.message || "Retrait du code impossible." })); }
   };
+  // Blocage « Trop d'essais » : minutes restantes (0 = pas bloqué).
+  const lockMinutes = (u) => {
+    const until = Number(locks[String(u?.username || "").toLowerCase()] || 0);
+    return until > Date.now() ? Math.ceil((until - Date.now()) / 60000) : 0;
+  };
+  const unlockAccount = async (u) => {
+    if (!u?.username) return;
+    try {
+      await accountsFetch(`/admin/users/${encodeURIComponent(u.username.toLowerCase())}/unlock`, { method: "POST", body: "{}" });
+      setLocks(prev => { const next = { ...prev }; delete next[u.username.toLowerCase()]; return next; });
+      setState(s => ({ ...s, error: "", message: `Compte « ${u.displayName || u.username} » débloqué.` }));
+    } catch (e) { setState(s => ({ ...s, error: e?.message || "Déblocage impossible." })); }
+  };
   const HFLOW_PROFILES = { vendeur: "Vendeur", dock: "Quai / préparation", admin: "Administrateur H-Flow" };
   const roleHflow = (roleId) => (roleIsAdmin(roleId) ? "admin" : (roles[roleId]?.hflowRole || "vendeur"));
   const hasHflowApp = (u) => roleIsAdmin(u?.role) || (typeof u?.applicationOverrides?.hflow === "boolean" ? u.applicationOverrides.hflow : !!roles[u?.role]?.applications?.hflow);
@@ -40980,7 +40997,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
   const ACC_COLS = [["Compte","minmax(0,1.4fr)"],["Rôle attribué","minmax(0,1fr)"],["Action","120px"]];
   return (
     <div style={{display:"grid",gap:18,fontFamily:ADM.font}}>
-      <AdmTabs tabs={[["roles","Rôles et droits"],["comptes","Comptes"],...(myAccount ? [["moi","Mon compte"]] : [])]} value={accTab} onChange={setAccTab} />
+      <AdmTabs tabs={[["roles","Rôles et droits"],["comptes","Comptes"],["imprimantes","Imprimantes"],...(myAccount ? [["moi","Mon compte"]] : [])]} value={accTab} onChange={setAccTab} />
       {!!state.error && <div style={{fontSize:13,color:ADM.red,background:ADM.redSoft,border:`1px solid ${ADM.redLine}`,borderRadius:10,padding:"10px 14px"}}>{state.error}</div>}
       {!!state.message && !dirty && <div style={{fontSize:13,color:ADM.green}}>{state.message}</div>}
       {accTab === "moi" ? myAccount : state.loading ? (
@@ -40998,6 +41015,8 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
         ) : (
           <div><AdmBtn onClick={load}>Recharger les comptes et les rôles</AdmBtn></div>
         )
+      ) : accTab === "imprimantes" ? (
+        <PrintersAdmin apiBase={API_BASE} users={users} roles={roles} />
       ) : accTab === "roles" ? (
         <AccessRolesEditor roles={roles} users={users} applications={accessMetadata.applications} permissions={accessMetadata.permissions} onChange={next=>{setRoles(next);setDirty(true);}} />
       ) : (accDetail && current) ? (
@@ -41053,6 +41072,10 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
             <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:12}}>
               <AdmPill tone={hasPwd ? "ok" : "neutral"}>{hasPwd ? "Mot de passe défini" : "Sans mot de passe"}</AdmPill>
               <AdmPill tone={current.hasPin ? "ok" : "neutral"}>{current.hasPin ? "Code défini" : "Sans code"}</AdmPill>
+              {lockMinutes(current) > 0 && <>
+                <AdmPill tone="bad">Bloqué · {lockMinutes(current)} min</AdmPill>
+                <AdmBtn onClick={() => unlockAccount(current)}>Débloquer</AdmBtn>
+              </>}
             </div>
             <p style={{margin:"10px 0 0",fontSize:12.5,color:ADM.muted}}>Le code permet de se connecter avec l’identifiant au pavé numérique (House Insight, portail) et, seul, au pavé du quai H-Flow. Il est unique : deux comptes ne peuvent pas avoir le même. Après 5 essais faux, le compte est bloqué 5 min et les administrateurs sont prévenus.</p>
             {!hasPwd && !current.hasPin && !password && !pin && <div style={{fontSize:12.5,color:ADM.amber,marginTop:12}}>Ce compte ne peut pas se connecter tant qu’aucun mot de passe ni code n’est défini.</div>}
@@ -41140,6 +41163,8 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
                   {u.auth === "local" && u.hasPassword && <AdmPill tone="neutral">Mot de passe</AdmPill>}
                   {u.hasPin && <AdmPill tone="neutral">Code</AdmPill>}
                   {!(u.auth === "local" && u.hasPassword) && !u.hasPin && <AdmPill tone="warn">Aucune</AdmPill>}
+                  {lockMinutes(u) > 0 && <AdmPill tone="bad">Bloqué · {lockMinutes(u)} min</AdmPill>}
+                  {lockMinutes(u) > 0 && <AdmTextBtn onClick={() => unlockAccount(u)}>Débloquer</AdmTextBtn>}
                 </span>,
                 hasHflowApp(u) ? <span style={{color:ADM.ink}}>{HFLOW_PROFILES[roleIsAdmin(u.role) ? "admin" : (u.hflowRole || roleHflow(u.role))]}</span> : <span style={{color:ADM.muted}}>—</span>,
                 <AdmTextBtn onClick={() => { setSelected(accKey(u)); setPassword(""); setPin(""); setAccDetail(true); }}>Ouvrir</AdmTextBtn>,
@@ -44857,7 +44882,9 @@ export default function App() {
   }, [refreshAccessControl, refreshAuthSession]);
   const logoutWebSession = useCallback(async () => {
     try {
-      await fetch(`${API_BASE}/system/auth/logout`, { method: "POST", credentials: "include" });
+      // Deux sessions possibles : House Insight (hi_auth) et portail / campagnes.
+      await Promise.all([`${API_BASE}/system/auth/logout`, `${API_BASE}/campaigns/auth/logout`].map((u) =>
+        fetch(u, { method: "POST", credentials: "include" }).catch(() => {})));
     } catch {}
     try { sessionStorage.removeItem(WEB_LOGIN_SESSION_KEY); } catch {}
     setLoginValidatedForTab(false);

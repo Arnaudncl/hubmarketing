@@ -8,7 +8,7 @@ import {
 import { planImport } from './house-import.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
 import { CHANNELS, OBJECTIVES, allocate, defaultPhases, strategyTotals, buildStrategyPrompt, parseAiStrategy } from './strategy.js';
-import { LABEL_FORMATS, PRINT_MODES, isPromo, expandCopies, buildPrintDocument } from './labels.js';
+import { LABEL_FORMATS, PRINT_MODES, isPromo, expandCopies, buildPrintDocument, openPrintPreview } from './labels.js';
 import {
   REPORT_GROUPS, REPORT_COLUMNS, DEFAULT_REPORT_COLUMNS, buildReportRows, reportTotals, reportColumn, sanitizeColumnKeys, moveColumn,
   CUSTOM_GROUP, NUMERIC_COLUMNS, customKey, formulaRefName, buildCustomColumns, applyCustomColumns, customTotals,
@@ -31,6 +31,7 @@ const ROT = {
 const ACTIVE_KEY = 'campagnes:active:v1';
 const VIEW_KEY = 'campagnes:view:v1';
 const LABEL_MODE_KEY = 'campagnes:labels-mode:v1';
+const LABEL_PHOTO_KEY = 'campagnes:labels-photo:v1';
 const REPORT_COLS_KEY = 'campagnes:report-cols:v1';
 const FREE_KEY = 'campagnes:free-mode:v1'; // « Choisir les produits d'abord » : pas de campagne présélectionnée au chargement
 const PRESEL_KEY = 'campagnes:preselection:v1'; // sélection libre (produits choisis avant la campagne), par poste
@@ -88,7 +89,7 @@ const state = {
     custom: { columns: [], values: {}, canEdit: false, built: null }, // colonnes personnalisées partagées
   },
   depotByNo: {}, // DE_No Sage -> clé DEPOTS (ventes par magasin)
-  labels: { campaignId: '', campaign: null, list: null, loading: false, error: '', q: '', onlyPromo: true, mode: store.get(LABEL_MODE_KEY) === 'roll' ? 'roll' : 'sheet', sel: {} },
+  labels: { campaignId: '', campaign: null, list: null, loading: false, error: '', q: '', onlyPromo: true, mode: store.get(LABEL_MODE_KEY) === 'roll' ? 'roll' : 'sheet', photo: store.get(LABEL_PHOTO_KEY) !== '0', sel: {} },
 };
 const can = (perm) => !!state.me?.permissions?.includes(perm);
 // Équipe de vente : remises validées en consultation (sans marge) et étiquettes, rien d'autre.
@@ -1469,7 +1470,8 @@ function renderLabels() {
     <div class="card head-card">
       <div><label class="lbl" for="labelsMode">Impression</label>
         <select id="labelsMode" class="field sm" data-input="labels-mode">${Object.entries(PRINT_MODES).map(([k, l]) => `<option value="${k}" ${L.mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <p class="small muted" style="margin-top:6px">${L.mode === 'roll' ? 'Une étiquette par page, au format exact de l’étiquette.' : 'Planche A4 : 3 étiquettes 7 × 20 par page (paysage), 14 étiquettes gondole par page. Imprimez à 100 % puis découpez le long des bordures.'}</p></div>
+        <p class="small muted" style="margin-top:6px">${L.mode === 'roll' ? 'Une étiquette par page, au format exact de l’étiquette.' : 'Planche A4 : 2 étiquettes 7 × 20 par page (portrait), 14 étiquettes gondole par page. Imprimez à 100 % puis découpez le long des bordures.'}</p>
+        <label class="small" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" class="chk" data-input="labels-photo" ${L.photo ? 'checked' : ''}> Photo du produit sur l’étiquette 7 × 20</label></div>
       <div class="actions">
         <button class="btn primary" data-action="labels-print" data-format="big" ${nBig ? '' : 'disabled'}><i class="fa-solid fa-print"></i> ${int(nBig)} étiquette(s) 7 × 20 cm</button>
         <button class="btn primary" data-action="labels-print" data-format="gondole" ${nGon ? '' : 'disabled'}><i class="fa-solid fa-print"></i> ${int(nGon)} étiquette(s) gondole 8 × 4 cm</button>
@@ -1505,28 +1507,11 @@ function printLabels(formatId) {
   const rows = expandCopies(shownLabels(), (r) => labelQty(r, formatId));
   if (!rows.length) { notify('warn', 'Aucune étiquette à imprimer : indiquez au moins une quantité.'); return; }
   const html = buildPrintDocument({
-    formatId, mode: L.mode, rows, campaign: L.campaign, logoUrl: `${window.location.origin}/campagnes/logo-house.png`, barcode: barcodeSvg,
+    formatId, mode: L.mode, rows, campaign: L.campaign, logoUrl: `${window.location.origin}/campagnes/logo-house-noir.png`, barcode: barcodeSvg, photo: L.photo,
+    image: (r) => { const c = state.covers.get(r.ref); const u = r.image || (c?.status === 'ok' ? c.url : ''); return u ? new URL(u, window.location.origin).href : ''; },
   });
-  const w = window.open('', '_blank');
-  if (w) {
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-    w.document.getElementById('printBtn')?.addEventListener('click', () => w.print());
-  } else {
-    // Fenêtres bloquées : impression directe depuis un cadre invisible de la page.
-    document.getElementById('labelsPrintFrame')?.remove();
-    const frame = document.createElement('iframe');
-    frame.id = 'labelsPrintFrame';
-    frame.setAttribute('aria-hidden', 'true');
-    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
-    document.body.appendChild(frame);
-    frame.contentDocument.open();
-    frame.contentDocument.write(html);
-    frame.contentDocument.close();
-    // Laisse le logo et les QR codes se charger avant d'ouvrir la boîte d'impression.
-    setTimeout(() => frame.contentWindow.print(), 600);
-  }
+  const preview = openPrintPreview(html);
+  preview.document.getElementById('printBtn')?.addEventListener('click', () => preview.window.print());
   api(`/api/campaigns/${encodeURIComponent(L.campaign.id)}/labels/printed`, { method: 'POST', body: { format: formatId, count: rows.length } }).catch(() => {});
 }
 
@@ -3351,6 +3336,7 @@ document.addEventListener('change', (ev) => {
     return;
   }
   if (kind === 'labels-promo') { state.labels.onlyPromo = el.checked; renderLabels(); return; }
+  if (kind === 'labels-photo') { state.labels.photo = !!el.checked; store.set(LABEL_PHOTO_KEY, el.checked ? '1' : '0'); return; }
   if (kind === 'labels-mode') { state.labels.mode = el.value === 'roll' ? 'roll' : 'sheet'; store.set(LABEL_MODE_KEY, state.labels.mode); renderLabels(); return; }
   if (kind === 'import-opt') { readImportForm(); renderImport(); return; }
   if (kind === 'cov-default' || kind === 'cov-cat') {

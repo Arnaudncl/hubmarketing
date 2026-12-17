@@ -1,4 +1,4 @@
-# House Insight - agent de deploiement (serveur central 192.168.21.90 / PCARNAUD2)
+# House Insight - agent de deploiement (serveur central 192.168.21.90 / PCARNAUD3)
 #
 # Lance chaque minute par la tache planifiee "HouseInsightDeployAgent" (compte SYSTEM).
 # Pendant ~55 s, regarde toutes les 2 s si le poste de developpement a depose une demande dans

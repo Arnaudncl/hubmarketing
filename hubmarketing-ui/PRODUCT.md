@@ -33,7 +33,7 @@ C'est un outil maison, construit sur les données réelles de House Store : base
 
 ## Operating Context
 
-- Serveur central PCARNAUD2 (192.168.21.90), API sur :4000, HTTPS sur :4443 (`outils.house-store.com`, certificat de l'autorité locale House Store).
+- Serveur central PCARNAUD3 (192.168.21.90), API sur :4000, HTTPS sur :4443 (`outils.house-store.com`, certificat de l'autorité locale House Store).
 - Connexion par code, mot de passe Windows ou passkey (empreinte).
 - Postes en magasin et au bureau, Wi-Fi magasin (VLAN UniFi). Le réseau peut être lent : les chiffres arrivent par étapes.
 - La planification marketing vit dans le calendrier Outlook / Microsoft 365.

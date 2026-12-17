@@ -58,6 +58,14 @@ export const replaceConnectionStringDatabase = (connectionString = '', databaseN
   return `${parts.join(';')};`;
 };
 
+// Les requêtes reporting passent des dates 'AAAA-MM-JJ' en texte : en session française, SQL Server les lit
+// année-jour-mois (erreur après le 12 du mois, jour et mois inversés sans erreur avant). Langue imposée ici.
+export const withEnglishSession = (connectionString = '') => {
+  const parts = String(connectionString || '').split(';').map((p) => p.trim())
+    .filter((p) => p && !/^language\s*=/i.test(p));
+  return parts.length ? `${parts.join(';')};Language=us_english;` : '';
+};
+
 // ===== Identifiants SQL =====
 export const quoteSqlIdent = (v) => `[${String(v || '').replace(/]/g, ']]')}]`;
 export const quoteSqlMultipartIdent = (value = '') => String(value || '')
@@ -118,7 +126,9 @@ export function createSagePools({
   // dates 'AAAA-MM-JJ' en texte, soient lues pareil (la connexion Windows à Sage est en français, format jma).
   const buildScopedDbConfig = (database, { reporting = false } = {}) => ({
     ...getDbConfig(),
-    connectionString: `${replaceConnectionStringDatabase(defaultConnectionString, database)}${reporting ? 'Language=us_english;' : ''}`,
+    connectionString: reporting
+      ? withEnglishSession(replaceConnectionStringDatabase(defaultConnectionString, database))
+      : replaceConnectionStringDatabase(defaultConnectionString, database),
   });
   async function getScopedSagePool(database, { reporting = false } = {}) {
     const key = `${database.toLowerCase()}|${reporting ? 'reporting' : 'sage'}`;
@@ -158,7 +168,7 @@ export function createSagePools({
   const reportingConnectionString = env.SAGE_REPORTING_CONNECTION_STRING || '';
   const reportingEnabled = !!reportingConnectionString;
   const reportingDbConfig = {
-    connectionString: reportingConnectionString,
+    connectionString: withEnglishSession(reportingConnectionString),
     connectionTimeout: connectTimeoutMs,
     requestTimeout: requestTimeoutMs,
     pool: {

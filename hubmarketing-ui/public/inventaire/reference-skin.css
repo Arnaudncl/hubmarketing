@@ -297,3 +297,102 @@ input, select, textarea, .field, select.field, .quick-search input {font-size:16
   .bo-actions {flex-direction:column;}
   .line-actions {flex-wrap:wrap;}
 }
+
+/* Filtre « En stock » (page Stock magasin). */
+.stock-only {display:flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600;color:#1e293b;cursor:pointer;}
+.stock-only input {width:18px;height:18px;accent-color:#231f20;margin:0;}
+
+/* Étiquettes (téléphone) : segments pleine largeur, formats sur deux lignes nettes (nom, taille). */
+.seg.fill {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);width:100%;box-sizing:border-box;}
+.seg.fill button {min-width:0;white-space:normal;text-wrap:balance;line-height:1.2;overflow-wrap:anywhere;}
+.seg.fill .seg-format {display:flex;flex-direction:column;align-items:center;gap:1px;line-height:1.15;padding:8px 4px;}
+.seg.fill .seg-format b {font-weight:700;font-size:13px;}
+.seg.fill .seg-format small {font-size:11px;font-weight:500;color:#64748b;font-variant-numeric:tabular-nums;}
+.seg.fill .seg-format.on small {color:#334155;}
+/* Barre d'impression : l'action principale sur toute la largeur, les actions secondaires dessous. */
+.print-bar {display:grid;gap:10px;}
+.print-bar .print-main {width:100%;min-height:48px;font-size:15px;}
+.print-secondary {display:flex;gap:8px;justify-content:center;flex-wrap:wrap;}
+.print-secondary .btn {background:transparent;color:#e2e8f0;border:1px solid rgb(255 255 255 / .22);}
+.print-secondary .btn:hover {background:rgb(255 255 255 / .08);}
+/* Laisse la barre d'impression défiler au-dessus de la loupe et de la bulle de discussion. */
+.content:has(.print-bar) {padding-bottom:calc(220px + env(safe-area-inset-bottom));}
+/* Barre du bas : 6 onglets tiennent sur 360 px (texte 11 px, coupé proprement au besoin). */
+@media (max-width: 1023px) {
+  .bottomnav button, .bottomnav a {font-size:11px;padding:8px 1px;}
+  .bottomnav button span:not(.badge-dot), .bottomnav a span:not(.badge-dot) {max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+}
+
+/* Panier d'impression (barre du haut) : liste des articles à étiqueter, comme un panier d'achat. */
+.labels-tray {position:fixed;z-index:45;top:calc(env(safe-area-inset-top) + 72px);right:12px;width:min(380px,calc(100vw - 24px));max-height:calc(100dvh - 180px);display:flex;flex-direction:column;background:#fff;color:#0f172a;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 16px 42px rgb(15 23 42 / .24);overflow:hidden;}
+.labels-tray[hidden] {display:none;}
+.tray-head {display:flex;align-items:center;gap:8px;padding:12px 8px 12px 16px;border-bottom:1px solid #e2e8f0;}
+.tray-head h2 {margin:0;font-size:15px;font-weight:700;flex:1;}
+.tray-head .icon-btn, .tray-del {color:#475569;width:40px;height:40px;}
+.tray-head .icon-btn:hover {background:#f1f5f9;color:#0f172a;}
+.tray-list {list-style:none;margin:0;padding:4px 8px;overflow-y:auto;overscroll-behavior:contain;}
+.tray-list li {display:flex;align-items:center;gap:10px;padding:10px 8px;border-bottom:1px solid #f1f5f9;}
+.tray-list li:last-child {border-bottom:0;}
+.tray-list p {margin:4px 0 0;font-size:13px;font-weight:600;line-height:1.3;overflow-wrap:anywhere;}
+.tray-qty {font:700 14px ui-monospace,Consolas,monospace;color:#334155;white-space:nowrap;}
+.tray-del:hover {background:#fff1f2;color:#be123c;}
+.tray-foot {display:flex;justify-content:space-between;gap:8px;padding:12px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;}
+.tray-foot .btn {min-height:40px;}
+.tray-empty {margin:0;padding:24px 16px;color:#475569;font-size:13px;line-height:1.5;display:flex;gap:10px;align-items:flex-start;}
+@media (min-width: 1024px) { .labels-tray {top:68px;right:24px;} }
+/* Barre du haut sur téléphone : 5 boutons laissent lisible « House Store ». */
+@media (max-width: 420px) { .header-actions .icon-btn, .header-actions .logout-btn {width:38px;} .header-actions {gap:0;} }
+
+/* « Plus » : sur téléphone, la barre du bas garde 5 places ; les onglets en trop s'ouvrent au-dessus. */
+@media (max-width: 1023px) {
+  .bottomnav .in-more {display:none;}
+  .bottomnav .nav-more[aria-expanded="true"] {color:#0f172a;}
+}
+@media (min-width: 1024px) { .bottomnav .nav-more, .more-sheet {display:none !important;} }
+.more-sheet {position:fixed;z-index:44;right:8px;bottom:calc(80px + env(safe-area-inset-bottom));min-width:220px;max-width:calc(100vw - 16px);display:flex;flex-direction:column;padding:6px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 16px 42px rgb(15 23 42 / .24);transform-origin:bottom right;}
+.more-sheet[hidden] {display:none;}
+.more-sheet button {display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border:0;border-radius:10px;background:none;color:#334155;font:600 14px/1.2 inherit;text-align:left;}
+.more-sheet button span:first-of-type {flex:1;}
+.more-sheet button:hover, .more-sheet button:focus-visible {background:#f1f5f9;color:#0f172a;outline:none;}
+.more-sheet button.on {background:#f2f9f4;color:#00733d;}
+.more-sheet .reference-icon {width:20px;height:20px;flex:none;}
+.more-sheet .count {min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:#c2410c;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;}
+@media (prefers-reduced-motion: no-preference) {
+  .more-sheet:not([hidden]) {animation:hiMoreIn .16s cubic-bezier(.16,1,.3,1);}
+  @keyframes hiMoreIn {from {opacity:0;transform:translateY(6px) scale(.97);} to {opacity:1;transform:none;}}
+}
+/* Menu « Plus » ouvert : la loupe et la bulle de discussion s'effacent pour ne pas le couvrir. */
+body:is(:has(#moreSheet:not([hidden])), :has(.overlay .modal)) :is(#hi-chat-btn, #fabSearch) {opacity:0;pointer-events:none;}
+
+/* Étiquettes : résultats de recherche (réf., désignation, code-barres) sous le champ d'ajout. */
+.lq-results {display:flex;flex-direction:column;margin-top:-4px;max-height:min(420px,55dvh);overflow-y:auto;overscroll-behavior:contain;background:#fff;border:1px solid #e2e8f0;border-radius:14px;box-shadow:0 10px 28px rgb(15 23 42 / .12);}
+.lq-results[hidden] {display:none;}
+.lq-results button {display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border:0;border-bottom:1px solid #f1f5f9;background:none;text-align:left;color:#0f172a;font:inherit;cursor:pointer;}
+.lq-results button:last-child {border-bottom:0;}
+.lq-results button:hover, .lq-results button:focus-visible {background:#f2f9f4;outline:none;}
+.lq-results .grow {display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;}
+.lq-results b {font-size:13px;font-weight:600;line-height:1.3;overflow-wrap:anywhere;}
+.lq-results small {font-size:11px;color:#00733d;font-weight:600;}
+.lq-results .price {flex:none;text-align:right;font-size:13px;}
+.lq-results .reference-glyph {flex:none;color:#00733d;}
+.lq-note {margin:0;padding:14px;font-size:13px;color:#475569;}
+.lq-note.err {color:#b91c1c;}
+
+.printer-note {margin:10px 0 0;display:flex;gap:8px;align-items:flex-start;color:#00733d;line-height:1.4;}
+/* Formats d'étiquette : 4 choix, sur deux rangées si l'écran est étroit. */
+@media (max-width: 480px) { .seg.fill.seg-formats {grid-auto-flow:row;grid-template-columns:1fr 1fr;} }
+.item-format {display:flex;align-items:center;gap:10px;margin-top:10px;font-size:13px;color:#475569;font-weight:600;}
+.item-format .field {flex:1;min-width:0;min-height:40px;font-size:14px;}
+.print-split {margin:0;text-align:center;font-size:12px;color:#e2e8f0;}
+/* Articles dégriffés (remise propre à l'exemplaire) : violet de la charte, repérables dans la liste. */
+.item.item-deg {border-left:4px solid #6859A3;}
+.deg-badge {display:inline-block;margin-left:6px;padding:2px 8px;border-radius:999px;background:#6859A3;color:#fff;font-size:11px;font-weight:700;letter-spacing:.02em;vertical-align:middle;}
+.deg-price {color:#4d4180;font-weight:800;}
+.btn.deg-on {background:#6859A3;color:#fff;border-color:#6859A3;}
+.deg-input {display:flex;align-items:center;gap:8px;margin-top:10px;}
+.deg-input .field {flex:1;font-size:20px;font-weight:700;min-height:48px;}
+.deg-input span {font-weight:700;font-size:18px;min-width:20px;}
+.deg-preview {margin-top:12px;font-size:16px;min-height:22px;}
+.deg-preview s {color:#5B6670;}
+.deg-preview b {color:#4d4180;font-size:20px;}
+.deg-err {color:#C4050F;font-size:14px;}

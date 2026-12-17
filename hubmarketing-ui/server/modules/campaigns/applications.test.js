@@ -57,6 +57,10 @@ test('API : retrait Campagnes appliqué immédiatement ; rôle personnalisé et 
   const revoked={...store.get()};revoked.roles.vendeur.applications.campaigns=false;store.save(revoked,'test');
   assert.equal((await fetch(base+'/',{headers:{'x-user':'jean'}})).status,403);
   assert.equal((await fetch(base+'/me',{headers:{'x-user':'jean'}})).status,200);
+  // Vendeur sans Campagnes : photo et caractéristiques des étiquettes restent accessibles (droit labels.print).
+  const extras=await fetch(base+'/labels/extras?refs=320009',{headers:{'x-user':'jean'}});
+  assert.equal(extras.status,200);assert.ok('items' in await extras.json());
+  assert.equal((await fetch(base+'/labels',{headers:{'x-user':'jean'}})).status,403);
 });
 
 test('API Magasin et Inventaire : les accès sont indépendants des droits détaillés',async t=>{

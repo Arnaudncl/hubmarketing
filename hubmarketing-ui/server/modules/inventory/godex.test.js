@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGodexLabel, buildGodexJob, code128Modules, sanitizeLabelLines, titleLayout, formatPriceF } from './godex.js';
+import { buildGodexLabel, buildGodexJob, code128Modules, sanitizeLabelLines, titleLayout, formatPriceF, degriffePrice } from './godex.js';
 
 test('étiquette EZPL : format, texte, code-barres, prix', () => {
   const ez = buildGodexLabel({ ref: '110002', name: 'Canapé Monaco', price: 299900, copies: 2 });
@@ -9,10 +9,38 @@ test('étiquette EZPL : format, texte, code-barres, prix', () => {
   assert.ok(lines.includes('^P2'));
   assert.ok(lines.includes('^L'));
   assert.equal(lines.at(-1), 'E');
-  assert.ok(lines.some((l) => /^AT,12,\d+,\d+,\d+,0,0,E,0,CANAPÉ MONACO$/.test(l)));
-  assert.ok(lines.some((l) => /^BQ,12,58,2,2,54,0,0,110002$/.test(l)), 'Code 128, barres de 2 points');
+  assert.ok(lines.some((l) => /^AT,24,\d+,\d+,\d+,0,0,E,0,CANAPÉ MONACO$/.test(l)));
+  assert.ok(lines.some((l) => /^BQ,20,58,2,2,54,0,0,110002$/.test(l)), 'Code 128, barres de 2 points');
   assert.ok(lines.some((l) => l.endsWith(',299 900')));
   assert.ok(lines.some((l) => /^R\d+,56,328,108,3,3$/.test(l)));
+});
+
+test('étiquette sans prix : code-barres élargi et centré, ni prix ni mention', () => {
+  const ez = buildGodexLabel({ ref: '110002', name: 'Canapé Monaco', price: 299900, mention: 'Promo -20 %', showPrice: false });
+  const lines = ez.split('\r\n');
+  assert.ok(lines.includes('BQ,68,58,3,3,54,0,0,110002'));
+  assert.ok(lines.some((l) => l.startsWith('AT,24,116,') && l.endsWith(',110002')) && ez.includes(',House.'));
+  assert.ok(!ez.includes('299 900') && !ez.includes('PROMO') && !lines.some((l) => /^R\d+,\d+,/.test(l)));
+  assert.equal(lines.at(-1), 'E');
+  assert.deepEqual(sanitizeLabelLines([{ ref: 'A', qty: 1, standard: true }, { ref: 'A', qty: 1 }]).rows, [{ ref: 'A', qty: 1, standard: true }, { ref: 'A', qty: 1 }]);
+  // Même article avec et sans prix : deux lignes distinctes.
+  assert.deepEqual(sanitizeLabelLines([{ ref: 'a', qty: 1 }, { ref: 'A', qty: 2, noPrice: true, degriffe: { mode: 'pct', value: 10 } }]).rows, [{ ref: 'A', qty: 1 }, { ref: 'A', qty: 2, noPrice: true }]);
+});
+
+test('promotion, déstockage, dégriffé : bandeau noir et prix en blanc', () => {
+  const ez = buildGodexLabel({ ref: '953127', name: 'FAUTEUIL 1P DILI', price: 15920, oldPrice: 19900, mention: 'Promo' });
+  for (const t of [',PROMO -20%', ',15 920', ',House.', 'Le,0,0,339,35', 'Le,180,62,330,110']) assert.ok(ez.includes(t), t);
+  // Déstockage sans remise : mention seule.
+  assert.ok(!buildGodexLabel({ ref: '953127', name: 'X', price: 500, oldPrice: 500, mention: 'Déstockage' }).includes('%'));
+  // Rien ne déborde, même avec un prix à sept chiffres et un nom long.
+  const big = buildGodexLabel({ ref: 'ABCDEFGHIJ', name: 'BUFFET 3 PORTES CHENE MASSIF NATUREL GRAND MODELE', price: 1249900, oldPrice: 1499900, mention: 'Déstockage' }).split('\r\n');
+  for (const a of big.filter((x) => x.startsWith('AT,')).map((x) => x.split(','))) {
+    const end = Number(a[1]) + a[9].length * Number(a[3]) * 0.43;
+    assert.ok(Number(a[1]) >= 24 && end <= 330, a.join(','));
+  }
+  // Référence trop longue : ancienne présentation avec la mention.
+  const long = buildGodexLabel({ ref: 'ABCDEFGHIJKLMNOPQR', name: 'X', price: 10, oldPrice: 20, mention: 'Promo' });
+  assert.ok(!long.includes('Le,') && long.includes(',PROMO'));
 });
 
 test('réglages rouleau bornés (décalages, noircissement)', () => {
@@ -31,7 +59,7 @@ test('nom long sur deux lignes, petit code-barres pour une réf. longue', () => 
   assert.equal(t.lines.length, 2);
   assert.ok(t.h >= 14 && t.h <= 24);
   assert.ok(code128Modules('ABCDEFGHIJ') * 1 <= 168);
-  assert.ok(/BQ,12,58,1,1,/.test(buildGodexJob([{ ref: 'ABCDEFGHIJ', name: 'x', price: 5 }])));
+  assert.ok(/BQ,20,58,1,1,/.test(buildGodexJob([{ ref: 'ABCDEFGHIJ', name: 'x', price: 5 }])));
 });
 
 test('lignes : regroupe, borne, ignore les quantités nulles', () => {
@@ -40,4 +68,14 @@ test('lignes : regroupe, borne, ignore les quantités nulles', () => {
   assert.equal(total, 5);
   assert.equal(sanitizeLabelLines(Array.from({ length: 6 }, (_, i) => ({ ref: `R${i}`, qty: 99 }))).tooMany, true);
   assert.equal(formatPriceF(18200), '18 200');
+});
+
+test('Godex : lignes dégriffées séparées, prix sur la base Sage et mention à la place du slogan', () => {
+  const { rows } = sanitizeLabelLines([{ ref: '320009', qty: 2 }, { ref: '320009', qty: 1, degriffe: { mode: 'amount', value: 10000 } }, { ref: '320009', qty: 1, degriffe: { mode: 'pct', value: 150 } }]);
+  assert.deepEqual(rows, [{ ref: '320009', qty: 3 }, { ref: '320009', qty: 1, degriffe: { mode: 'amount', value: 10000 } }]);
+  assert.equal(degriffePrice(42900, { mode: 'pct', value: 30 }), 30030);
+  assert.equal(degriffePrice(42900, { mode: 'amount', value: 50000 }), 0);
+  const job = buildGodexLabel({ ref: '320009', name: 'MATELAS EROS', price: 32900, mention: 'Dégriffé' });
+  assert.ok(job.includes(',DÉGRIFFÉ') && !job.includes('Bien chez nous'));
+  assert.ok(buildGodexLabel({ ref: '320009', name: 'MATELAS EROS', price: 42900 }).includes('Bien chez nous'));
 });
