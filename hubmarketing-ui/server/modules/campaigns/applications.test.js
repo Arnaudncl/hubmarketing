@@ -61,6 +61,11 @@ test('API : retrait Campagnes appliqué immédiatement ; rôle personnalisé et 
   const extras=await fetch(base+'/labels/extras?refs=320009',{headers:{'x-user':'jean'}});
   assert.equal(extras.status,200);assert.ok('items' in await extras.json());
   assert.equal((await fetch(base+'/labels',{headers:{'x-user':'jean'}})).status,403);
+  // L'adresse de photo rendue par /labels/extras doit s'ouvrir avec le même compte (contrôle de server/index.js).
+  const photos=user=>router.canReadProductPhotos({headers:user?{'x-user':user}:{}});
+  assert.equal(photos('jean'),true);assert.equal(photos('inconnu'),false);assert.equal(photos(''),false);
+  const noLabels=store.get();noLabels.roles.vendeur.permissions=noLabels.roles.vendeur.permissions.filter(p=>p!=='labels.print');store.save(noLabels,'test');
+  assert.equal(photos('jean'),false);
 });
 
 test('API Magasin et Inventaire : les accès sont indépendants des droits détaillés',async t=>{

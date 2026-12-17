@@ -1,23 +1,28 @@
 // Envoi des emails d'alerte par Microsoft 365 (Microsoft Graph), avec le jeton de l'application Entra ID déjà
 // utilisée par le calendrier Outlook (MS_GRAPH_*). Permission applicative requise : Mail.Send.
 //   MS_GRAPH_MAIL_USER : boîte d'envoi (défaut : MS_GRAPH_CALENDAR_USER).
+//   MS_GRAPH_MAIL_REPLIES=1 : réponses par email publiées dans la messagerie (replies.js) ; permission Mail.Read en plus.
 import process from 'node:process';
+import { ALERT_HEADER } from './replies.js';
 import { readOutlookConfig, createGraphClient } from '../campaigns/outlook-sync.js';
 
 export function readGraphMailConfig(env = process.env) {
   const cfg = readOutlookConfig(env);
   const user = String(env.MS_GRAPH_MAIL_USER || '').trim() || cfg.user;
-  return { ...cfg, user, enabled: !!(cfg.tenantId && cfg.clientId && cfg.clientSecret && user) };
+  return { ...cfg, user, enabled: !!(cfg.tenantId && cfg.clientId && cfg.clientSecret && user), replies: env.MS_GRAPH_MAIL_REPLIES === '1', prefer: 'outlook.body-content-type="text"' };
 }
 
 // -> send({ to, subject, html }) ou null si Microsoft 365 n'est pas configuré.
 export function createGraphMailSender(cfg, fetchImpl = fetch) {
   if (!cfg.enabled) return null;
   let graph = createGraphClient(cfg, fetchImpl);
-  return async ({ to, subject, html }) => {
+  return async ({ to, subject, html, replyTo }) => {
     try {
       await graph.call('POST', `/users/${encodeURIComponent(cfg.user)}/sendMail`, {
-        message: { subject, body: { contentType: 'HTML', content: html }, toRecipients: [{ emailAddress: { address: to } }] },
+        message: { subject, body: { contentType: 'HTML', content: html }, toRecipients: [{ emailAddress: { address: to } }],
+          ...(replyTo ? { replyTo: [{ emailAddress: { address: replyTo } }] } : {}),
+          // Reconnaît nos propres alertes et évite les réponses d'absence.
+          internetMessageHeaders: [{ name: ALERT_HEADER, value: '1' }, { name: 'X-Auto-Response-Suppress', value: 'All' }] },
         // Les messages privés des autres ne doivent pas s'accumuler dans « Éléments envoyés » de cette boîte.
         saveToSentItems: false,
       });

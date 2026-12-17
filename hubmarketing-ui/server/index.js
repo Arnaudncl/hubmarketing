@@ -38,6 +38,8 @@ import { createInventoryRouter } from './modules/inventory/router.js';
 import { createAskSageRouter } from './modules/ask-sage/router.js';
 import { createPushService } from './modules/push/service.js';
 import { createAlertMailer, buildTestMail } from './modules/mail/alerts.js';
+import { createReplyStore, createReplyReader } from './modules/mail/replies.js';
+import { createGraphClient } from './modules/campaigns/outlook-sync.js';
 import { readGraphMailConfig, createGraphMailSender, createMailTransport } from './modules/mail/graph-mail.js';
 import { createPasskeys } from './modules/passkeys.js';
 import {
@@ -1886,12 +1888,14 @@ const authPublicPaths = new Set([
 
 // Session de la page Campagnes (comptes House Insight) : renseigné quand le routeur est monté plus bas.
 let campaignsSessionUser = () => '';
+// Photos produits : page Campagnes et impression des étiquettes (droit labels.print). Renseigné au même endroit.
+let canReadProductPhotos = () => false;
 // Comptes House Insight (identifiant + mot de passe, profil de menus) : renseigné au montage du routeur Campagnes.
 let campaignsAccounts = null;
 // Lectures dont la page Campagnes a besoin, ouvertes aux utilisateurs connectés à la page.
 const CAMPAIGNS_PAGE_READS = new Set(['/sage/products', '/sage/stock', '/sage/taxes', '/sage/promotions', '/sage/promotions/refs-in-window', '/prestashop/url-by-reference']);
-// Photos produits (étape 4) : /prestashop/product-cover/:id et /prestashop/image/:id/:imageId.
-const CAMPAIGNS_PAGE_READ_PREFIXES = ['/prestashop/product-cover/', '/prestashop/image/'];
+// Photos produits (Campagnes étape 4, étiquettes 7 × 20) : /prestashop/product-cover/:id et /prestashop/image/:id/:imageId.
+const PRODUCT_PHOTO_PREFIXES = ['/prestashop/product-cover/', '/prestashop/image/'];
 
 app.use('/api', (req, res, next) => {
   if (req.method === 'OPTIONS') return next();
@@ -1917,8 +1921,9 @@ app.use('/api', (req, res, next) => {
   if (req.path.startsWith('/ask-sage/')) return next(); // questions Sage : même contrôle que Campagnes (administrateurs)
   if (req.path.startsWith('/encaissement/')) return next(); // caisse : même contrôle que Magasin
   if (req.path.startsWith('/portal/')) return next(); // portail http://house/ : même contrôle que Campagnes
+  if (req.method === 'GET' && PRODUCT_PHOTO_PREFIXES.some((p) => req.path.startsWith(p)) && canReadProductPhotos(req)) return next();
   if (req.method === 'GET'
-    && (CAMPAIGNS_PAGE_READS.has(req.path) || CAMPAIGNS_PAGE_READ_PREFIXES.some((p) => req.path.startsWith(p)))
+    && CAMPAIGNS_PAGE_READS.has(req.path)
     // Données Sage brutes (prix d'achat) : jamais pour l'équipe de vente.
     && campaignsSessionUser(req, { catalog: req.path.startsWith('/sage/') })) return next();
 
@@ -2399,24 +2404,38 @@ campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
 // du rapport d'encaissement (email-report-config.json), même si l'envoi du rapport est désactivé. Seuls les comptes avec une adresse email en reçoivent.
 // APP_PUBLIC_URL : adresse des liens ; CHAT_MAIL_DELAY_MIN : minutes avant l'email d'un message non lu (0 = pas d'email).
 const APP_PUBLIC_URL = String(process.env.APP_PUBLIC_URL || 'https://outils.house-store.com:4443').trim().replace(/\/+$/, '');
-const sendSmtpAlert = async ({ to, subject, text, html }) => {
+const sendSmtpAlert = async ({ to, subject, text, html, replyTo }) => {
   const cfg = sanitizeEmailReportConfig(emailReportConfigRuntime);
   const address = String(cfg.from || cfg.smtp.user || '').trim();
   if (!address) throw new Error('Adresse expéditeur manquante (réglages email).');
   const transporter = createEmailTransporter(cfg);
   try {
-    await awaitWithTimeout(transporter.sendMail({ from: { name: 'House Insight', address }, to, subject, text, html }), EMAIL_REPORT_SEND_TIMEOUT_MS, 'Délai d’envoi SMTP dépassé');
+    await awaitWithTimeout(transporter.sendMail({ from: { name: 'House Insight', address }, to, subject, text, html, ...(replyTo ? { replyTo } : {}) }), EMAIL_REPORT_SEND_TIMEOUT_MS, 'Délai d’envoi SMTP dépassé');
   } finally { try { transporter.close(); } catch { /* déjà fermé */ } }
 };
+const graphMailConfig = readGraphMailConfig();
 const sendAlertMail = createMailTransport({
-  graphSend: createGraphMailSender(readGraphMailConfig()),
+  graphSend: createGraphMailSender(graphMailConfig),
   smtpSend: sendSmtpAlert,
   smtpReady: () => !!String(emailReportConfigRuntime?.smtp?.host || '').trim(),
 });
 campaignsRouter.sendTestMail = ({ to }) => sendAlertMail({ to, ...buildTestMail({ appUrl: APP_PUBLIC_URL }) });
 const alertMailer = createAlertMailer({ send: sendAlertMail, recipients: campaignsRouter.mailRecipients, appUrl: APP_PUBLIC_URL, log: (entry) => campaignsRouter.log(entry) });
 const CHAT_MAIL_DELAY_MIN = Number(process.env.CHAT_MAIL_DELAY_MIN ?? 5);
-if (CHAT_MAIL_DELAY_MIN > 0) campaignsRouter.createChatMailer({ send: sendAlertMail, appUrl: APP_PUBLIC_URL, delayMs: CHAT_MAIL_DELAY_MIN * 60_000 }).start();
+// Réponses par email publiées dans la messagerie (MS_GRAPH_MAIL_REPLIES=1) : lues dans la boîte d'envoi.
+const mailReplies = graphMailConfig.enabled && graphMailConfig.replies ? createReplyStore({ dataDir: OFFLINE_CACHE_DIR }) : null;
+if (CHAT_MAIL_DELAY_MIN > 0) campaignsRouter.createChatMailer({
+  send: sendAlertMail, appUrl: APP_PUBLIC_URL, delayMs: CHAT_MAIL_DELAY_MIN * 60_000,
+  ...(mailReplies ? { replyRef: mailReplies.issue, replyTo: graphMailConfig.user } : {}),
+}).start();
+if (mailReplies) createReplyReader({
+  makeGraph: () => createGraphClient(graphMailConfig), mailbox: graphMailConfig.user, store: mailReplies,
+  account: (username) => campaignsRouter.mailRecipients().find((r) => r.who.username === username) || null,
+  post: (who, conv, text) => campaignsRouter.postChatAs(who, conv, text),
+  notice: (to, why) => sendAlertMail({ to, subject: 'Messagerie House Store · réponse non transmise', text: `Votre réponse n’a pas été publiée : ${why}.\n${APP_PUBLIC_URL}/chat/`, html: `<p>Votre réponse n’a pas été publiée : ${why}.</p><p><a href="${APP_PUBLIC_URL}/chat/">Ouvrir la messagerie</a></p>` }),
+  log: (entry) => campaignsRouter.log(entry),
+}).start();
+canReadProductPhotos = (req) => campaignsRouter.canReadProductPhotos(req);
 
 // Inventaires magasin (pages /inventaire et /inventaire/direction) : mêmes comptes et droits que Campagnes.
 // L'ajustement du stock passe par SageStockApi (Objets Métiers) : SAGE_STOCK_API_URL dans server.env.

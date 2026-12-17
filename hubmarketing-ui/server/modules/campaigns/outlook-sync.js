@@ -126,7 +126,7 @@ export function createGraphClient(cfg, fetchImpl = fetch) {
       headers: {
         Authorization: `Bearer ${await getToken()}`,
         'Content-Type': 'application/json',
-        Prefer: `outlook.timezone="${cfg.timeZone}"`,
+        Prefer: cfg.prefer || `outlook.timezone="${cfg.timeZone}"`,
       },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30_000),

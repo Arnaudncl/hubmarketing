@@ -1,10 +1,11 @@
 // Emails d'alerte aux comptes House Insight qui ont une adresse (réglage administrateur, fiche du compte) :
 //  - demande d'ajout de stock : envoyée tout de suite à la direction, avec le détail des lignes ;
-//  - messagerie : message resté non lu pendant delayMs, regroupé en un seul email par personne.
+//  - messagerie : message resté non lu pendant delayMs, un email par conversation ; on peut y répondre (replies.js).
 // Chaque email contient le contenu et un lien qui ouvre la demande ou la conversation dans l'application.
 // Un message n'est envoyé qu'une fois (<dataDir>/chat/mailed.json) et jamais s'il a été lu ou supprimé entre-temps.
 import fs from 'node:fs';
 import path from 'node:path';
+import { REPLY_MARKER, subjectRef } from './replies.js';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MINUTE = 60_000;
@@ -13,7 +14,7 @@ const RETRY_MS = 10 * MINUTE;
 const MAX_PER_CONV = 20;
 
 const button = (url, label) => `<p style="margin:18px 0"><a href="${esc(url)}" style="background:#231F20;color:#FBBA00;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">${esc(label)}</a></p>`;
-const layout = (title, inner) => `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#231F20;max-width:640px"><h2 style="font-size:18px">${esc(title)}</h2>${inner}<p style="color:#64748b;font-size:12px">Email automatique de House Insight, ne pas y répondre : utilisez le lien.</p></div>`;
+const layout = (title, inner, footer = 'Email automatique de House Insight, ne pas y répondre : utilisez le lien.') => `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#231F20;max-width:640px"><h2 style="font-size:18px">${esc(title)}</h2>${inner}<p style="color:#64748b;font-size:12px">${esc(footer)}</p></div>`;
 
 export function buildAdditionMail(add, { appUrl }) {
   const url = `${appUrl}/inventaire/?addition=${encodeURIComponent(add.id)}`;
@@ -31,17 +32,17 @@ export function buildAdditionMail(add, { appUrl }) {
     html: layout(title, `<p>${esc(intro)}</p>${add.comment ? `<p><b>Commentaire :</b> ${esc(add.comment)}</p>` : ''}
       <table style="border-collapse:collapse;width:100%"><tr><th ${cell}>Référence</th><th ${cell}>Article</th><th ${cell}>Quantité</th><th ${cell}>Note</th></tr>
       ${add.lines.map((l) => `<tr><td ${cell}>${esc(l.ref)}</td><td ${cell}>${esc(label(l))}</td><td ${cell}><b>+${esc(l.qty)}</b></td><td ${cell}>${esc(extra(l))}</td></tr>`).join('')}</table>
-      ${button(url, 'Ouvrir la demande')}`),
+      ${button(url, 'Ouvrir la demande dans l’espace Direction')}`),
   };
 }
 
 export function buildTestMail({ appUrl }) {
-  const body = 'Les emails d’alerte fonctionnent pour ce compte.';
-  return { subject: 'House Insight · email de test', text: `${body}\n\nOuvrir l’application : ${appUrl}/portail/`, html: layout('Email de test', `<p>${body}</p>${button(`${appUrl}/portail/`, 'Ouvrir l’application')}`) };
+  const body = 'Les emails d’alerte fonctionnent pour ce compte. Une vraie alerte ouvre directement la conversation ou la demande d’ajout de stock concernée.';
+  return { subject: 'House Insight · email de test', text: `${body}\n\nOuvrir la messagerie : ${appUrl}/chat/`, html: layout('Email de test', `<p>${body}</p>${button(`${appUrl}/chat/`, 'Ouvrir la messagerie')}`) };
 }
 
-// groups : [{ id, title, messages }]
-export function buildChatMail(groups, { appUrl, timeZone = 'Pacific/Noumea' }) {
+// groups : [{ id, title, messages }] ; replyRef : référence de réponse ('' = réponse par email indisponible)
+export function buildChatMail(groups, { appUrl, replyRef = '', timeZone = 'Pacific/Noumea' }) {
   const count = groups.reduce((n, g) => n + g.messages.length, 0);
   const senders = [...new Set(groups.flatMap((g) => g.messages.map((m) => m.fromName || m.from)))];
   const title = count === 1 ? `Message non lu de ${senders[0]}` : `${count} messages non lus (${senders.slice(0, 3).join(', ')}${senders.length > 3 ? '…' : ''})`;
@@ -50,14 +51,14 @@ export function buildChatMail(groups, { appUrl, timeZone = 'Pacific/Noumea' }) {
   const parts = groups.map((g) => ({ ...g, url: `${appUrl}/chat/?conv=${encodeURIComponent(g.id)}`, shown: g.messages.slice(-MAX_PER_CONV), hidden: Math.max(0, g.messages.length - MAX_PER_CONV) }));
   const older = (n) => `${n} message(s) plus ancien(s) à lire dans l'application.`;
   return {
-    subject: `Messagerie House Store · ${title}`,
-    text: parts.map((g) => [`== ${g.title} ==`, ...(g.hidden ? [older(g.hidden)] : []),
+    subject: `Messagerie House Store · ${title}${replyRef ? ` ${subjectRef(replyRef)}` : ''}`,
+    text: (replyRef ? `${REPLY_MARKER}\n\n` : '') + parts.map((g) => [`== ${g.title} ==`, ...(g.hidden ? [older(g.hidden)] : []),
       ...g.shown.map((m) => `${m.fromName || m.from} (${when(m.at)}) :\n${[m.text, files(m)].filter(Boolean).join('\n')}`),
       `Ouvrir la conversation : ${g.url}`].join('\n\n')).join('\n\n'),
-    html: layout(title, parts.map((g) => `<h3 style="font-size:15px;margin:18px 0 6px">${esc(g.title)}</h3>${g.hidden ? `<p>${esc(older(g.hidden))}</p>` : ''}
+    html: (replyRef ? `<p style="color:#64748b;font-size:12px">${REPLY_MARKER}</p>` : '') + layout(title, parts.map((g) => `<h3 style="font-size:15px;margin:18px 0 6px">${esc(g.title)}</h3>${g.hidden ? `<p>${esc(older(g.hidden))}</p>` : ''}
       ${g.shown.map((m) => `<div style="border-left:3px solid #FBBA00;padding:4px 12px;margin:8px 0"><b>${esc(m.fromName || m.from)}</b> <span style="color:#64748b">${esc(when(m.at))}</span>
         ${m.text ? `<div style="white-space:pre-wrap">${esc(m.text)}</div>` : ''}${files(m) ? `<div><i>${esc(files(m))}</i></div>` : ''}</div>`).join('')}
-      ${button(g.url, 'Ouvrir la conversation')}`).join('')),
+      ${button(g.url, 'Ouvrir la conversation')}`).join(''), replyRef ? 'Répondez à cet email : votre texte sera publié dans la conversation.' : undefined),
   };
 }
 
@@ -81,7 +82,7 @@ export function createAlertMailer({ send, recipients, appUrl, log = () => {} }) 
 }
 
 // conversationsFor(who) -> [{ id, kind, title }] : conversations auxquelles la personne a accès.
-export function createChatMailer({ dataDir, store, recipients, conversationsFor, send, appUrl, delayMs = 5 * MINUTE, now = () => Date.now() }) {
+export function createChatMailer({ dataDir, store, recipients, conversationsFor, send, appUrl, replyRef = () => '', replyTo = '', delayMs = 5 * MINUTE, now = () => Date.now() }) {
   const file = path.join(dataDir, 'chat', 'mailed.json');
   let mailed = {}; // { utilisateur: { conversation: date du dernier message envoyé par email } }
   try { mailed = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { if (e?.code !== 'ENOENT') console.warn(`[mail] ${file} illisible : ${e.message}`); }
@@ -111,19 +112,21 @@ export function createChatMailer({ dataDir, store, recipients, conversationsFor,
             .filter((m) => m.at > since && m.at > oldest && (c.kind !== 'general' || m.mentions?.includes(me)));
           return { ...c, messages };
         }).filter((g) => g.messages.length);
-        // Dès qu'un message a dépassé le délai, l'email reprend tous les non-lus (évite un second email juste après).
-        if (!groups.some((g) => g.messages[0].at <= due)) continue;
-        try {
-          await send({ to: email, ...buildChatMail(groups, { appUrl }) });
-        } catch (e) {
-          retryAt.set(me, t + RETRY_MS);
-          console.warn(`[mail] messagerie -> ${me} : ${e?.message || e}`);
-          continue;
+        // Un email par conversation (une réponse va ainsi au bon endroit). Dès qu'un message a dépassé le délai,
+        // l'email reprend tous les non-lus de la conversation (évite un second email juste après).
+        for (const g of groups.filter((x) => x.messages[0].at <= due)) {
+          try {
+            await send({ to: email, ...(replyTo ? { replyTo } : {}), ...buildChatMail([g], { appUrl, replyRef: replyRef(me, g.id) }) });
+          } catch (e) {
+            retryAt.set(me, t + RETRY_MS);
+            console.warn(`[mail] messagerie -> ${me} : ${e?.message || e}`);
+            break;
+          }
+          retryAt.delete(me);
+          mailed[me] = { ...(mailed[me] || {}), [g.id]: g.messages.at(-1).at };
+          save();
+          sent += 1;
         }
-        retryAt.delete(me);
-        mailed[me] = { ...(mailed[me] || {}), ...Object.fromEntries(groups.map((g) => [g.id, g.messages.at(-1).at])) };
-        save();
-        sent += 1;
       }
     } finally { running = false; }
     return sent;

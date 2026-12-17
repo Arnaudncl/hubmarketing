@@ -1123,6 +1123,13 @@ test('étiquettes : dégriffé (% ou F sur le prix de base) et modèles promo / 
     const clear = buildPrintDocument({ formatId, mode: 'sheet', campaign: { name: 'T' }, rows: [{ ...eros, clearance: true }] });
     assert.ok(clear.includes('DÉSTOCKAGE') && clear.includes('class="slot"'), formatId); // promo / déstockage : version standard au choix
   }
+  // Modèle d'expo : même remise que le dégriffé, mention et affiche dédiées.
+  const expo = { ...eros, degriffe: { mode: 'pct', value: 30, expo: true } };
+  assert.equal(labelKind(expo), 'expo');
+  for (const formatId of ['big', 'gondole', 'shelf', 'barcode']) {
+    const html = buildPrintDocument({ formatId, mode: 'sheet', campaign: { name: 'T' }, rows: [expo] });
+    assert.ok(html.includes(formatId === 'big' ? 'Exemplaire unique' : 'MODÈLE EXPO') && html.includes('30 030') && !html.includes('DÉGRIFFÉ'), formatId);
+  }
   const shelf = buildPrintDocument({ formatId: 'shelf', mode: 'sheet', campaign: { name: 'T' }, rows: [eros] });
   assert.ok(shelf.includes('lbl sh k-promo') && shelf.includes('>PROMO<') && shelf.includes('lbl sh"'));
 });

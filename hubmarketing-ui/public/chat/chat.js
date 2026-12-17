@@ -606,6 +606,6 @@ async function start() {
   connect();
   // En bulle on s'ouvre sur la liste (sauf conversation demandée) ; en pleine page, sur la dernière conversation.
   const wanted = params.get('conv');
-  if (wanted || !embed) await openConv(wanted || local.get(LAST_KEY) || 'general', { focus: false });
+  if (wanted || !embed) await openConv(wanted || local.get(LAST_KEY) || 'general', { focus: !!wanted });
 }
 start();

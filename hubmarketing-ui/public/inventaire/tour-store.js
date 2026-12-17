@@ -111,7 +111,7 @@
         target: '.content .item, .content .empty',
         before: tab('etiquettes'),
         title: 'La liste d’étiquettes',
-        text: 'Chaque article ajouté apparaît ici : réglez le nombre d’étiquettes avec <b>−</b> / <b>+</b>.\n<b>Dégriffé</b> applique une remise en % ou en francs sur l’étiquette. Les promotions Sage en cours sont appliquées automatiquement.',
+        text: 'Chaque article ajouté apparaît ici : réglez le nombre d’étiquettes avec <b>−</b> / <b>+</b>.\n<b>Dégriffé / Expo</b> applique une remise en % ou en francs et affiche « Dégriffé » ou « Modèle d’expo » sur l’étiquette. Les promotions Sage en cours sont appliquées automatiquement.',
       },
       {
         target: '.print-bar, .content .empty',

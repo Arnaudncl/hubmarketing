@@ -38,6 +38,10 @@ test('promotion, déstockage, dégriffé : bandeau noir et prix en blanc', () =>
     const end = Number(a[1]) + a[9].length * Number(a[3]) * 0.43;
     assert.ok(Number(a[1]) >= 24 && end <= 330, a.join(','));
   }
+  // Modèle d'expo : mention propre, ligne distincte d'un dégriffé de même remise.
+  assert.ok(buildGodexLabel({ ref: '953127', name: 'X', price: 700, oldPrice: 1000, mention: 'Modèle expo' }).includes(',MODÈLE EXPO -30%'));
+  const d = { mode: 'pct', value: 30 };
+  assert.deepEqual(sanitizeLabelLines([{ ref: 'A', qty: 1, degriffe: d }, { ref: 'A', qty: 2, degriffe: { ...d, expo: true } }]).rows, [{ ref: 'A', qty: 1, degriffe: d }, { ref: 'A', qty: 2, degriffe: { ...d, expo: true } }]);
   // Référence trop longue : ancienne présentation avec la mention.
   const long = buildGodexLabel({ ref: 'ABCDEFGHIJKLMNOPQR', name: 'X', price: 10, oldPrice: 20, mention: 'Promo' });
   assert.ok(!long.includes('Le,') && long.includes(',PROMO'));

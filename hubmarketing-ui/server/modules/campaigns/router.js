@@ -262,14 +262,16 @@ export function createCampaignsRouter({
     ],
     ...options,
   });
-  router.use('/chat', createChatRouter({
+  const chatRouter = createChatRouter({
     store: chatStore,
     listMembers,
     listCampaigns,
     isAdmin: (req) => req.campaignUser.permissions.has('admin'),
     log,
     logChat: (req, action, detail) => accessStore.log({ user: userFrom(req), action, detail }),
-  }));
+  });
+  router.use('/chat', chatRouter);
+  router.postChatAs = chatRouter.postAs;
 
   router.get('/me', (req, res) => {
     const u = req.campaignUser;
@@ -1143,6 +1145,12 @@ export function createCampaignsRouter({
     const who = resolveAccess(accessStore.get(), s.u, { envAdmins });
     if (!who?.permissions.has('view') || !canAccessApp(who, 'campaigns') || (catalog && isStoreRole(who))) return '';
     return who.username;
+  };
+  // Photos produits du site : page Campagnes, et comptes qui impriment des étiquettes (caisses, vendeurs) même
+  // sans l'application Campagnes. Même identification et même droit que /labels/extras, qui donne l'adresse de la photo.
+  router.canReadProductPhotos = (req) => {
+    const { who } = identify(req);
+    return !!who && (who.permissions.has('labels.print') || (who.permissions.has('view') && canAccessApp(who, 'campaigns')));
   };
   // Administrateur House Insight connecté avec un mot de passe (compte House Insight ou Windows), sinon null.
   // Le poste serveur sans session n'est pas retenu : les appels internes en 127.0.0.1 passent aussi par là.

@@ -249,16 +249,14 @@ export function createChatRouter({ store, listMembers, listCampaigns, isAdmin = 
     res.json({ messages: store.messages(id, { before: String(req.query.before || ''), limit: req.query.limit }) });
   });
 
-  router.post('/messages', (req, res) => {
+  // Enregistre et diffuse un message (page de messagerie ou réponse par email). -> { message } | { error }
+  const publish = (req, id, conv, rawText, rawAttachments = []) => {
     const user = me(req);
-    const id = String(req.body?.conv || '');
-    const conv = convFromReq(req, res, id);
-    if (!conv) return;
-    const text = String(req.body?.text || '').replace(/\r/g, '').trim().slice(0, CHAT_TEXT_MAX);
-    const attachments = (Array.isArray(req.body?.attachments) ? req.body.attachments : []).slice(0, 10)
+    const text = String(rawText || '').replace(/\r/g, '').trim().slice(0, CHAT_TEXT_MAX);
+    const attachments = (Array.isArray(rawAttachments) ? rawAttachments : []).slice(0, 10)
       .map((a) => store.fileMeta(a?.id)).filter((f) => f && f.conv === id && f.user === user.username)
       .map(({ id: fid, name, type, size }) => ({ id: fid, name, type, size }));
-    if (!text && !attachments.length) return res.status(400).json({ error: 'Message vide.' });
+    if (!text && !attachments.length) return { error: 'Message vide.' };
     const message = store.append(id, {
       id: crypto.randomUUID(), conv: id, at: new Date().toISOString(),
       from: user.username, fromName: user.displayName, text, attachments,
@@ -269,8 +267,26 @@ export function createChatRouter({ store, listMembers, listCampaigns, isAdmin = 
     const audience = audienceOf(conv);
     broadcast('message', { message, convTitle: conv.kind === 'general' ? 'Général' : campaign?.name || '' }, audience);
     if (campaign) log(req, 'Message', campaign, text.slice(0, 80) || 'Pièce jointe');
-    res.status(201).json({ message });
+    return { message };
+  };
+  router.post('/messages', (req, res) => {
+    const id = String(req.body?.conv || '');
+    const conv = convFromReq(req, res, id);
+    if (!conv) return;
+    const result = publish(req, id, conv, req.body?.text, req.body?.attachments);
+    if (result.error) return res.status(400).json({ error: result.error });
+    res.status(201).json(result);
   });
+  // Réponse par email : mêmes contrôles d'accès que la page, avec les droits actuels du compte.
+  router.postAs = (who, id, text) => {
+    const req = { campaignUser: who };
+    const refused = { status: () => refused, json: () => refused };
+    const conv = convFromReq(req, refused, id);
+    if (!conv) return { error: 'conversation introuvable ou accès retiré' };
+    const result = publish(req, id, conv, text);
+    if (result.message) broadcast('read', { conv: id, at: result.message.at }, (u) => u === who.username);
+    return result;
+  };
 
   // Suppression d'un message : son auteur, ou un administrateur.
   router.delete('/messages/:id', (req, res) => {

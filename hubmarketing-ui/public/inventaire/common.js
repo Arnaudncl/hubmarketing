@@ -15,14 +15,24 @@ export class ApiError extends Error {
   constructor(message, status, body) { super(message); this.status = status; this.body = body; }
 }
 
-export async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch(`/api/inventaire${path}`, {
-    method,
-    credentials: 'same-origin',
-    headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    cache: 'no-store',
-  });
+// timeout (ms) : au-delà, la requête est abandonnée comme sans réseau (Wi-Fi faible en réserve).
+// Serveur injoignable : Error avec offline = true (jamais ApiError), message lisible par le vendeur.
+export async function api(path, { method = 'GET', body, timeout = 0 } = {}) {
+  const ctrl = timeout ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeout) : null;
+  let res;
+  try {
+    res = await fetch(`/api/inventaire${path}`, {
+      method,
+      credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+      signal: ctrl?.signal,
+    });
+  } catch {
+    throw Object.assign(new Error('Serveur injoignable : vérifiez le Wi-Fi du magasin.'), { offline: true });
+  } finally { if (timer) clearTimeout(timer); }
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(json.error || `Erreur ${res.status}`, res.status, json);
   return json;
@@ -57,12 +67,26 @@ export function beep(ok = true) {
 
 // Connexion : comptes House Insight (même session que la page Campagnes).
 // Renvoie le profil /me ; affiche le formulaire tant que la session n'est pas valide.
+// Hors réseau : dernier profil connu de cet appareil (me.offline = true), pour chercher dans le catalogue local.
+// Effacé à la déconnexion et dès que le serveur refuse la session.
+const ME_KEY = 'inventaire:me:v1';
+const rememberMe = (me) => { try { localStorage.setItem(ME_KEY, JSON.stringify(me)); } catch { /* stockage indisponible */ } return me; };
+const forgetMe = () => { try { localStorage.removeItem(ME_KEY); } catch { /* stockage indisponible */ } };
 export async function ensureSession({ title = 'Inventaires', subtitle = '' } = {}) {
   try {
-    return await api('/me');
+    return rememberMe(await api('/me'));
   } catch (e) {
+    // Serveur injoignable, ou joignable mais Sage arrêté (/me lit les dépôts Sage) : profil connu de l'appareil.
+    if (!(e instanceof ApiError) || e.status >= 500) {
+      let known = null;
+      try { known = JSON.parse(localStorage.getItem(ME_KEY)); } catch { /* profil illisible */ }
+      if (known?.username) return { ...known, offline: true };
+      if (e instanceof ApiError) throw e;
+      throw new Error('Serveur injoignable : vérifiez que l’appareil est connecté au Wi-Fi du magasin.');
+    }
     if (e.status !== 401 && e.status !== 403) throw e;
-    return showLogin({ title, subtitle, forbidden: e.status === 403 ? e.message : '' });
+    forgetMe();
+    return rememberMe(await showLogin({ title, subtitle, forbidden: e.status === 403 ? e.message : '' }));
   }
 }
 
@@ -108,6 +132,7 @@ function showLogin({ title, subtitle, forbidden }) {
 }
 
 export async function logout() {
+  forgetMe();
   // Deux sessions possibles : portail / campagnes et House Insight (hi_auth).
   await Promise.all(['/api/campaigns/auth/logout', '/api/system/auth/logout'].map((u) =>
     fetch(u, { method: 'POST', credentials: 'same-origin' }).catch(() => {})));

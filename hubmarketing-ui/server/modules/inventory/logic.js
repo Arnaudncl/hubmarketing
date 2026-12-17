@@ -233,7 +233,7 @@ export function summary(inv) {
   const lines = inv.lines || [];
   return {
     id: inv.id, number: inv.number, depot: inv.depot, scope: inv.scope, status: inv.status, statusLabel: STATUS[inv.status] || inv.status,
-    note: inv.note, dueDate: inv.dueDate, blind: inv.blind, createdAt: inv.createdAt, createdBy: inv.createdBy,
+    note: inv.note, dueDate: inv.dueDate, blind: inv.blind, createdAt: inv.createdAt, createdBy: inv.createdBy, updatedAt: inv.updatedAt || null,
     submittedAt: inv.submittedAt || null, submittedBy: inv.submittedBy || '', validatedAt: inv.validatedAt || null, validatedBy: inv.validatedBy || '',
     lines: lines.length, counted: lines.filter((l) => l.counted !== null).length, recount: lines.filter((l) => l.recount).length,
   };

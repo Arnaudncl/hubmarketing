@@ -12,6 +12,11 @@ import {
   api, esc, fmtF, fmtQty, frDate, frDateTime, toast, beep, ensureSession, logout, modal, confirmBox, openScanner, printLabels, mountLabelThumbs, $,
 } from './common.js';
 import { applyDegriffe, isDegriffe } from '/campagnes/labels.js';
+import { findArticles, startCatalog, catalogInfo, onCatalogChange, searchCatalog, catalogArticle } from './catalog.js';
+import { ApiError } from './common.js';
+import {
+  newOpId, applyLocal, rebase, createQueue, flushOps, saveInventory, loadInventory, dropInventory, saveList, loadList,
+} from './count-queue.js';
 
 const LABELS_KEY = 'inventaire:labels:v1';
 const LABELS_OPT_KEY = 'inventaire:labels-opt:v1';
@@ -27,7 +32,7 @@ const state = {
   stockFamily: 'ALL',
   // « En stock » : masque les articles sans stock dans le dépôt actif (tous les dépôts : aucun stock nulle part).
   stockOnly: (() => { try { return localStorage.getItem('inv.stockOnly') === '1'; } catch { return false; } })(),
-  search: { q: '', rows: [], loading: false, error: '' },
+  search: { q: '', rows: [], loading: false, error: '', offlineAt: 0 }, // offlineAt : résultats lus dans le catalogue de l'appareil
   list: { rows: [], loading: false, error: '' },
   current: null, // inventaire ouvert au comptage
   filter: 'todo',
@@ -38,6 +43,12 @@ const state = {
   labelOpt: { formatId: 'gondole', mode: 'sheet', ...load(LABELS_OPT_KEY, {}) },
 };
 const view = $('#view');
+// Comptages faits sans réseau, envoyés dans l'ordre au retour du réseau (count-queue.js).
+const countQueue = createQueue();
+const COUNT_TIMEOUT_MS = 8000;
+// Erreur qui ne vient pas d'un refus du serveur : réseau coupé, délai dépassé, serveur ou Sage arrêté.
+const isOffline = (e) => !(e instanceof ApiError) || e.status >= 500;
+const myPending = (invId) => (state.me ? countQueue.pending({ invId, user: state.me.username }) : []);
 let salesTab;
 let directionTab;
 let dockTab;
@@ -185,13 +196,29 @@ function renderStock() {
   view.innerHTML = '<section class="stack"><div class="row between"><h2 class="title">' + icon('boxes',20) + 'Stock magasin</h2><div class="row"><button class="btn soft sm" data-act="logout" aria-label="Se déconnecter" title="Se déconnecter">' + icon('log-in',14) + '</button><button class="btn soft sm" data-act="open-labels">' + icon('file-text',14) + 'Étiquettes</button></div></div>' +
     '<div class="row"><div class="search">' + icon('search',19) + '<input id="q" class="field" type="search" inputmode="search" enterkeyhint="search" placeholder="Réf, désignation, code barre…" value="' + esc(state.search.q) + '" autocomplete="off" aria-label="Rechercher un article"></div><button class="btn primary square" data-act="scan-stock" aria-label="Scanner un code-barres">' + icon('qr-code',24) + '</button></div>' +
     '<div id="stockFamilies" class="stock-filters"></div><div class="stock-tools"><label class="row" for="stockDepot">' + icon('warehouse',16) + '<span>Dépôt actif :</span><select id="stockDepot"><option value="ALL">Tous les dépôts</option>' +
-    state.me.depots.map(d => '<option value="' + esc(d) + '"' + (state.stockDepot === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('') + '</select></label><label class="stock-only"><input type="checkbox" id="stockOnly"' + (state.stockOnly ? ' checked' : '') + '><span>En stock</span></label><span id="product-count" style="white-space:nowrap">0 article</span></div><div id="results" class="stock-results"></div></section>';
+    state.me.depots.map(d => '<option value="' + esc(d) + '"' + (state.stockDepot === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('') + '</select></label><label class="stock-only"><input type="checkbox" id="stockOnly"' + (state.stockOnly ? ' checked' : '') + '><span>En stock</span></label><span id="product-count" style="white-space:nowrap">0 article</span></div><p id="catalogState" class="catalog-state" aria-live="polite"></p><div id="results" class="stock-results"></div></section>';
+  renderCatalogState();
   const input = $('#q');
   input.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(input.value), 300); });
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(input.value); } });
   if (!state.search.q && !state.search.rows.length && !state.search.loading) runSearch('');
   else renderResults();
   if (!state.search.q && !matchMedia('(pointer:coarse)').matches) input.focus();
+}
+
+// État du catalogue gardé sur l'appareil (recherche hors ligne), sous les filtres de l'onglet Stock.
+function renderCatalogState() {
+  const box = $('#catalogState');
+  if (!box) return;
+  const c = catalogInfo();
+  const at = c.fetchedAt ? new Date(c.fetchedAt) : null;
+  const when = !at ? '' : at.toDateString() === new Date().toDateString()
+    ? at.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : frDateTime(at.toISOString());
+  box.classList.toggle('warn', !!c.error && !c.count);
+  box.textContent = c.count
+    ? `Disponible hors ligne : ${c.count.toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ')} articles · à jour ${when.includes('/') ? 'le' : 'à'} ${when}${c.refreshing ? ' · mise à jour…' : ''}`
+    : c.refreshing ? 'Téléchargement du catalogue pour le hors ligne…'
+      : c.error ? `Catalogue hors ligne non téléchargé (${c.error}).` : '';
 }
 
 async function runSearch(q) {
@@ -201,8 +228,11 @@ async function runSearch(q) {
   state.search.loading = true;
   renderResults();
   try {
-    const { rows } = await api(browse ? '/articles?browse=1' : `/articles?q=${encodeURIComponent(state.search.q)}`);
-    state.search.rows = rows;
+    const asked = state.search.q;
+    const out = await findArticles(asked, { browse });
+    if (asked !== state.search.q) return; // une recherche plus récente a été lancée
+    state.search.rows = out.rows;
+    state.search.offlineAt = out.offline ? out.at : 0;
     state.search.error = '';
   } catch (e) { state.search.error = e.message; }
   state.search.loading = false;
@@ -242,8 +272,10 @@ function renderResults() {
   const inStock = (a) => (state.stockDepot !== 'ALL' ? [state.stockDepot] : Object.keys(a.stocks || {})).some((d) => Number(a.stocks?.[d]) > 0);
   const rows = s.rows.filter(a => (state.stockFamily === 'ALL' || a.family === state.stockFamily) && (!state.stockOnly || inStock(a)));
   const count = $('#product-count'); if (count) count.textContent = rows.length + ' article(s)';
-  if (!rows.length) { box.innerHTML = '<div class="empty">' + icon('boxes',32) + '<p style="margin-top:10px">' + (state.stockOnly && s.rows.length ? 'Aucun article en stock (décochez « En stock » pour tout voir).' : 'Aucun article trouvé.') + '</p></div>'; return; }
-  box.innerHTML = rows.map(a => {
+  const offline = s.offlineAt ? '<div class="card warn small offline-note" role="status">' + icon('alert-triangle', 16) +
+    '<span>Hors ligne : stock enregistré sur l’appareil le ' + esc(frDateTime(new Date(s.offlineAt).toISOString())) + '. Vérifiez en rayon avant de vendre.</span></div>' : '';
+  if (!rows.length) { box.innerHTML = offline + '<div class="empty">' + icon('boxes',32) + '<p style="margin-top:10px">' + (state.stockOnly && s.rows.length ? 'Aucun article en stock (décochez « En stock » pour tout voir).' : 'Aucun article trouvé.') + '</p></div>'; return; }
+  box.innerHTML = offline + rows.map(a => {
     const selectedDepot = state.stockDepot !== 'ALL' ? state.stockDepot : (state.me.depots.find(d => Number(a.stocks[d]) > 0) || state.me.depots[0]);
     return '<article class="item"><div class="row between" style="align-items:flex-start"><div class="grow"><div class="row wrap" style="gap:5px"><span class="tag">' + esc(a.ref) + '</span>' + (a.family ? '<span class="chip green">' + esc(a.family) + '</span>' : '') + '</div><h3>' + esc(a.name) + '</h3></div><div class="price">' + priceHtml(a) + '<span class="muted small" style="display:block;font-weight:400;font-size:12px">' + (a.priceIsTtc ? 'TTC' : 'HT') + '</span></div></div>' +
       '<div class="stocks">' + Object.entries(a.stocks).map(([depot,qty]) => '<div><span>' + esc(depot) + '</span><b class="' + (qty > 0 ? '' : 'zero') + '">' + fmtQty(qty) + '</b></div>').join('') + '</div>' + colorisHtml(a) + '<div class="stock-actions">' +
@@ -260,22 +292,51 @@ async function refreshList() {
   if (state.me?.applications?.inventory === false) return;
   state.list.loading = true;
   try {
-    const [{ rows }, additions] = await Promise.all([api('/'), api('/additions').catch(() => ({ rows: state.additions }))]);
+    const [{ rows }, additions] = await Promise.all([api('/', { timeout: COUNT_TIMEOUT_MS }), api('/additions').catch(() => ({ rows: state.additions }))]);
     state.list.rows = rows;
+    state.list.offlineAt = 0;
     state.additions = additions.rows;
     state.list.error = '';
-  } catch (e) { state.list.error = e.message; }
+    saveList(rows);
+    keepOpenInventories(rows);
+  } catch (e) {
+    // Sans réseau : dernière liste connue de l'appareil (les demandes ouvertes restent comptables).
+    const kept = isOffline(e) ? await loadList() : null;
+    if (kept?.rows) { state.list.rows = kept.rows; state.list.offlineAt = kept.savedAt; state.list.error = ''; }
+    else state.list.error = e.message;
+  }
   state.list.loading = false;
   if ((state.tab === 'inventaires' && !state.current && !state.adding) || state.tab === 'suivi') render();
   else updateBadges();
 }
+// Copie sur l'appareil de chaque demande ouverte (relue seulement si elle a changé), pour pouvoir la compter
+// sans réseau même sans l'avoir ouverte avant. Copies des demandes closes effacées.
+async function keepOpenInventories(rows) {
+  if (!state.me?.permissions.includes('inventory.count')) return;
+  for (const r of rows) {
+    if (r.status !== 'open') { if (!myPending(r.id).length) dropInventory(r.id); continue; }
+    if (state.current?.id === r.id) continue;
+    const kept = await loadInventory(r.id);
+    if (kept && kept.serverUpdatedAt === r.updatedAt) continue;
+    try {
+      const inv = await api(`/${r.id}`, { timeout: COUNT_TIMEOUT_MS });
+      await saveInventory({ ...rebase(inv, myPending(r.id)), serverUpdatedAt: inv.updatedAt });
+    } catch { return; } // réseau perdu : nouvel essai au prochain rafraîchissement
+  }
+}
+// Comptage en cours enregistré sur l'appareil (après chaque comptage, en ligne ou non).
+const keepCurrent = () => { if (state.current) saveInventory(state.current); };
+
 // En-tête « Saisie d'Inventaire » de la maquette (badge : la direction valide avant Sage).
 const inventoryHeader = () => `<div class="row between"><h2 class="title">${icon('clipboard-check', 20)}Saisie d'Inventaire</h2><span class="req-badge">Validation Direction requise</span></div>`;
 function renderInventories() {
   const open = state.list.rows.filter((r) => r.status === 'open');
   const today = new Date().toISOString().slice(0, 10);
+  const waiting = state.me ? countQueue.pending({ user: state.me.username }).length : 0;
   view.innerHTML = `<section class="stack">
     ${inventoryHeader()}
+    ${state.list.offlineAt ? `<div class="card warn small offline-note" role="status">${icon('alert-triangle', 16)}<span>Hors ligne : demandes connues le ${esc(frDateTime(new Date(state.list.offlineAt).toISOString()))}. Le comptage reste possible, il sera envoyé au retour du réseau.</span></div>` : ''}
+    ${waiting ? `<div class="card small offline-note pending-note" role="status">${icon('clock', 16)}<span><b>${waiting} comptage(s) en attente d’envoi</b> : envoyés automatiquement dès que le serveur répond.</span></div>` : ''}
     ${state.list.error ? `<div class="empty">${icon('alert-triangle', 26)}<p>${esc(state.list.error)}</p></div>` : ''}
     ${!state.list.error && !open.length ? `<div class="empty">${icon('check-circle-2', 30)}<p>${state.list.loading ? 'Chargement…' : 'Aucune demande d’inventaire de la direction pour le moment.'}</p></div>` : ''}
     ${open.map((inv) => {
@@ -495,7 +556,19 @@ async function submitAddition() {
 }
 async function openInventory(id) {
   try {
-    state.current = await api(`/${id}`);
+    await flushCounts();
+    try {
+      const inv = await api(`/${id}`, { timeout: COUNT_TIMEOUT_MS });
+      // Comptages pas encore partis (serveur coupé pendant l'envoi) : réappliqués à la lecture du serveur.
+      state.current = { ...rebase(inv, myPending(id)), serverUpdatedAt: inv.updatedAt };
+      keepCurrent();
+    } catch (e) {
+      if (!isOffline(e)) throw e;
+      const kept = await loadInventory(id);
+      if (!kept) throw new Error('Hors ligne : cette demande n’est pas encore enregistrée sur l’appareil. Ouvrez-la une fois avec le réseau.');
+      state.current = kept;
+      toast('Hors ligne : comptez normalement, les quantités seront envoyées au retour du réseau.');
+    }
     state.filter = state.current.lines.some((l) => l.counted === null) ? 'todo' : 'all';
     state.lineQuery = '';
     Object.assign(invSearch, { q: '', rows: [], loading: false, error: '' });
@@ -550,6 +623,7 @@ function renderCount() {
     </div>
     <div id="invResults" class="stack" style="gap:8px"></div>` : '<div class="inv-alert">Inventaire envoyé à la direction : il n’est plus modifiable.</div>'}
     <div class="depot-card"><span>Dépôt à inventorier :</span><b>${esc(inv.depot)}</b></div>
+    <div id="pendingCount" role="status" aria-live="polite"></div>
     <div class="stock-filters">${[['todo', 'À compter'], ['done', 'Comptés'], ['all', 'Tous']].map(([k, l]) => `<button data-act="filter" data-f="${k}" class="${state.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="lines"></div>
     ${editable ? `<div class="dark-footer">
@@ -592,9 +666,16 @@ async function runInvSearch(q) {
   renderInvResults();
   const asked = invSearch.q;
   try {
-    const out = await api(`/additions/search?q=${encodeURIComponent(asked)}&depot=${encodeURIComponent(state.current.depot)}`);
+    let rows;
+    try {
+      rows = (await api(`/additions/search?q=${encodeURIComponent(asked)}&depot=${encodeURIComponent(state.current.depot)}`, { timeout: COUNT_TIMEOUT_MS })).rows;
+    } catch (e) {
+      // Sans réseau : catalogue de l'appareil.
+      rows = isOffline(e) ? await searchCatalog(asked) : null;
+      if (!rows) throw e;
+    }
     if (asked !== invSearch.q) return;
-    invSearch.rows = out.rows;
+    invSearch.rows = rows;
     invSearch.error = '';
   } catch (e) { invSearch.error = e.message; }
   invSearch.loading = false;
@@ -627,10 +708,18 @@ function renderInvResults() {
     </div>
   </article>`).join('');
 }
+// Comptages de cet inventaire pas encore reçus par le serveur.
+function renderPendingCount() {
+  const box = $('#pendingCount');
+  if (!box || !state.current) return;
+  const n = myPending(state.current.id).length;
+  box.innerHTML = n ? `<div class="card warn small offline-note">${icon('clock', 16)}<span><b>${n} comptage(s) en attente d’envoi</b> : enregistrés sur l’appareil, envoyés automatiquement dès que le serveur répond.</span></div>` : '';
+}
 function renderLines() {
   const inv = state.current;
   const box = $('#lines');
   if (!box || !inv) return;
+  renderPendingCount();
   const q = state.lineQuery.trim().toUpperCase();
   const counted = inv.lines.filter((l) => l.counted !== null).length;
   const pct = inv.lines.length ? Math.round((counted / inv.lines.length) * 100) : 0;
@@ -652,7 +741,7 @@ function renderLines() {
     return `<article class="item count-line${l.counted !== null ? ' done' : ''}${l.recount ? ' recount' : ''}" data-ref="${esc(l.ref)}">
       <div class="row between" style="align-items:flex-start;gap:8px">
         <div class="grow">
-          <div class="row wrap" style="gap:5px"><span class="tag">${esc(l.ref)}</span>${l.recount ? '<span class="chip amber">À recompter</span>' : ''}${l.extra ? '<span class="chip blue">Ajouté</span>' : ''}</div>
+          <div class="row wrap" style="gap:5px"><span class="tag">${esc(l.ref)}</span>${l.recount ? '<span class="chip amber">À recompter</span>' : ''}${l.extra ? '<span class="chip blue">Ajouté</span>' : ''}${l.pending ? '<span class="chip amber">En attente d’envoi</span>' : ''}</div>
           <h3>${esc(l.name)}</h3>
         </div>
         ${inv.blind ? '' : gapBadge(l)}
@@ -673,29 +762,103 @@ function renderLines() {
     </article>`;
   }).join('') + (lines.length > MAX_LINES_SHOWN ? `<p class="muted small" style="text-align:center">${lines.length - MAX_LINES_SHOWN} autres lignes : filtrez ou scannez.</p>` : '');
 }
+// Comptage envoyé au serveur ; sans réseau (ou si des comptages attendent déjà, pour garder l'ordre),
+// appliqué sur l'appareil et mis en file d'attente avec le même identifiant : jamais compté deux fois.
 async function countCode(code, change) {
   const inv = state.current;
   if (!inv || inv.status !== 'open') return;
+  const opId = newOpId();
+  const countedAt = new Date().toISOString();
+  let line;
   try {
-    const out = await api(`/${inv.id}/count`, { method: 'POST', body: { code, ...change } });
-    const idx = inv.lines.findIndex((l) => l.ref === out.line.ref);
-    if (idx >= 0) inv.lines[idx] = out.line;
-    else inv.lines.push(out.line);
-    beep(true);
-    if (change.delta > 0 && state.filter === 'todo') {
-      // Le scan affiche la ligne comptée même si le filtre « À compter » la masquerait.
-      state.filter = 'all';
-      document.querySelectorAll('[data-act="filter"]').forEach((b) => b.classList.toggle('on', b.dataset.f === state.filter));
-    }
-    renderLines();
-    const el = document.querySelector(`#lines [data-ref="${CSS.escape(out.line.ref)}"]`);
-    if (el) { el.classList.add('flash'); if (change.delta > 0) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
-    if (change.delta > 0) toast(`${out.line.ref} · ${fmtQty(out.line.counted)} compté(s)`);
+    if (myPending(inv.id).length || navigator.onLine === false) throw Object.assign(new Error('file'), { offline: true });
+    const out = await api(`/${inv.id}/count`, { method: 'POST', body: { code, ...change, opId, countedAt }, timeout: COUNT_TIMEOUT_MS });
+    line = out.line;
+    const idx = inv.lines.findIndex((l) => l.ref === line.ref);
+    if (idx >= 0) inv.lines[idx] = line;
+    else inv.lines.push(line);
   } catch (e) {
-    beep(false);
-    toast(e.message, 'err');
-    renderLines();
+    if (!isOffline(e)) { beep(false); toast(e.message, 'err'); renderLines(); return; }
+    line = await countOffline(inv, code, change, { opId, countedAt });
+    if (!line) { renderLines(); return; }
   }
+  keepCurrent();
+  beep(true);
+  if (change.delta > 0 && state.filter === 'todo') {
+    // Le scan affiche la ligne comptée même si le filtre « À compter » la masquerait.
+    state.filter = 'all';
+    document.querySelectorAll('[data-act="filter"]').forEach((b) => b.classList.toggle('on', b.dataset.f === state.filter));
+  }
+  renderLines();
+  const el = document.querySelector(`#lines [data-ref="${CSS.escape(line.ref)}"]`);
+  if (el) { el.classList.add('flash'); if (change.delta > 0) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  if (change.delta > 0) toast(`${line.ref} · ${fmtQty(line.counted)} compté(s)${line.pending ? ' · en attente d’envoi' : ''}`);
+}
+// Comptage sur l'appareil : article de l'inventaire, sinon article du catalogue local (ajouté à l'inventaire).
+async function countOffline(inv, code, change, { opId, countedAt }) {
+  const c = String(code || '').trim().toUpperCase();
+  const known = inv.lines.some((l) => l.ref === c || (l.barcode && l.barcode.toUpperCase() === c));
+  const found = known ? null : await catalogArticle(c);
+  const article = found ? { ref: found.ref, name: found.name, barcode: found.barcode || '', family: found.family || '' } : null;
+  const by = state.me.displayName || state.me.username;
+  const r = applyLocal(inv, c, change, { article, by, at: countedAt });
+  if (r.error) { beep(false); toast(r.error, 'err'); return null; }
+  countQueue.push({ opId, invId: inv.id, user: state.me.username, by, code: r.line.ref, ...change, countedAt, ...(r.line.localOnly ? { article } : {}) });
+  scheduleFlush();
+  return r.line;
+}
+
+// ── Envoi des comptages en attente ──────────────────────────────────────────
+// Au démarrage, au retour du réseau, toutes les 20 s tant qu'il en reste, et à l'ouverture d'un inventaire.
+let flushing = null;
+let flushTimer = null;
+function scheduleFlush(ms = 1500) { clearTimeout(flushTimer); flushTimer = setTimeout(() => flushCounts(), ms); }
+function flushCounts() {
+  if (flushing) return flushing;
+  if (!state.me || !countQueue.pending({ user: state.me.username }).length) return Promise.resolve();
+  flushing = (async () => {
+    const touched = new Set();
+    const out = await flushOps(countQueue, {
+      user: state.me.username,
+      send: (op) => api(`/${op.invId}/count`, { method: 'POST', timeout: COUNT_TIMEOUT_MS,
+        body: { code: op.code, delta: op.delta, set: op.set, opId: op.opId, countedAt: op.countedAt } }),
+      onApplied: (op, res) => {
+        touched.add(op.invId);
+        // Ligne du serveur (stock théorique relevé, etc.) dès qu'il ne reste plus de comptage en attente pour elle.
+        const inv = state.current;
+        if (inv?.id !== op.invId || !res?.line || myPending(op.invId).some((o) => o.code === op.code)) return;
+        const idx = inv.lines.findIndex((l) => l.ref === res.line.ref);
+        if (idx >= 0) inv.lines[idx] = res.line; else inv.lines.push(res.line);
+      },
+    });
+    if (out.sent) toast(`${out.sent} comptage(s) hors ligne envoyé(s) au serveur.`);
+    // Refus (inventaire envoyé entre-temps, article inconnu de Sage…) : un seul message, articles nommés.
+    if (out.rejected.length) {
+      const refs = [...new Set(out.rejected.map((r) => r.op.code))];
+      toast(`${out.rejected.length} comptage(s) hors ligne refusé(s) (${refs.slice(0, 4).join(', ')}${refs.length > 4 ? '…' : ''}) : ${out.rejected[0].error.message}`, 'err');
+    }
+    // Inventaire ouvert : relu sur le serveur, avec ce qui attend encore (comptages refusés retirés).
+    if (state.current && (touched.has(state.current.id) || out.rejected.length)) {
+      try {
+        const inv = await api(`/${state.current.id}`, { timeout: COUNT_TIMEOUT_MS });
+        if (state.current?.id === inv.id) state.current = { ...rebase(inv, myPending(inv.id)), serverUpdatedAt: inv.updatedAt };
+      } catch { /* relu au prochain envoi */ }
+      keepCurrent();
+    }
+    if (state.current) renderLines(); else if (state.tab === 'inventaires' && !state.adding) render();
+    if (myPending().length) scheduleFlush(20_000);
+  })().finally(() => { flushing = null; });
+  return flushing;
+}
+addEventListener('online', () => scheduleFlush(500));
+async function offlineLookup(inv, code) {
+  const c = String(code || '').trim().toUpperCase();
+  const line = inv.lines.find((l) => l.ref === c || (l.barcode && l.barcode.toUpperCase() === c));
+  const article = line ? null : await catalogArticle(c);
+  const ref = line?.ref || article?.ref;
+  if (!ref) return null;
+  const inInv = line || inv.lines.find((l) => l.ref === ref);
+  return { ref, name: inInv?.name || article?.name || ref, inScope: !!inInv, counted: inInv?.counted ?? null, unitsPerPack: inInv?.unitsPerPack ?? null, offline: true };
 }
 // Fenêtre de quantité au scan : unités ou cartons (information libre Sage « unités par colis »).
 // Unités par colis vides : le vendeur peut les renseigner (enregistrées dans Sage) ; une valeur déjà
@@ -705,9 +868,14 @@ async function askQuantity(code, { fromCamera = false, quiet = false } = {}) {
   const inv = state.current;
   if (!inv || inv.status !== 'open') return true;
   let info;
-  try { info = await api(`/${inv.id}/lookup?code=${encodeURIComponent(code)}`); } catch (e) {
-    if (!(quiet && e.status === 404)) { beep(false); toast(e.message, 'err'); }
-    return e.status !== 404;
+  try { info = await api(`/${inv.id}/lookup?code=${encodeURIComponent(code)}`, { timeout: COUNT_TIMEOUT_MS }); } catch (e) {
+    // Sans réseau : ligne de l'inventaire ou article du catalogue de l'appareil.
+    if (isOffline(e)) info = await offlineLookup(inv, code);
+    if (!info) {
+      const notFound = e.status === 404 || isOffline(e);
+      if (!(quiet && notFound)) { beep(false); toast(isOffline(e) ? `« ${code} » introuvable sur l’appareil (hors ligne).` : e.message, 'err'); }
+      return !notFound;
+    }
   }
   beep(true);
   // Article choisi : recherche et filtre effacés, il ne reste derrière la fenêtre que les lignes de l'inventaire.
@@ -781,10 +949,15 @@ async function askQuantity(code, { fromCamera = false, quiet = false } = {}) {
   });
   m.el.querySelector('[data-ok]').addEventListener('click', submit);
   draw();
+  return true; // article trouvé : pas de recherche Sage en plus derrière la fenêtre
 }
 
 async function submitInventory() {
+  // Les comptages en attente partent d'abord : la direction doit recevoir tout ce qui a été compté.
+  if (myPending(state.current.id).length) await flushCounts();
   const inv = state.current;
+  const waiting = myPending(inv.id).length;
+  if (waiting) { toast(`${waiting} comptage(s) pas encore reçus par le serveur : envoyez à la direction quand le réseau sera revenu.`, 'err'); return; }
   const missing = inv.lines.filter((l) => l.counted === null).length;
   const ok = await confirmBox({
     title: 'Envoyer à la direction',
@@ -799,6 +972,7 @@ async function submitInventory() {
   try {
     const comment = document.getElementById('subComment')?.value || '';
     await api(`/${inv.id}/submit`, { method: 'POST', body: { comment } });
+    dropInventory(inv.id);
     toast('Inventaire envoyé à la direction.');
     state.current = null;
     setTab('suivi');
@@ -833,7 +1007,7 @@ function pickColoris(a) {
 async function addLabel(ref, qty = 1, { set = false, gammeNo = null } = {}) {
   let a = state.search.rows.find((r) => r.ref === ref);
   if (!a) {
-    try { a = (await api(`/articles?q=${encodeURIComponent(ref)}`)).rows.find((r) => r.ref === ref); } catch (e) { toast(e.message, 'err'); return; }
+    try { a = (await findArticles(ref)).rows.find((r) => r.ref === ref); } catch (e) { toast(e.message, 'err'); return; }
   }
   if (!a) { toast(`${ref} introuvable.`, 'err'); return; }
   let g = null;
@@ -856,6 +1030,7 @@ async function addLabel(ref, qty = 1, { set = false, gammeNo = null } = {}) {
   toast(`${title} : ${qty} étiquette(s) ajoutée(s)${noCode}`, noCode ? 'err' : 'ok');
 }
 // ── Dégriffé : remise propre à un ou plusieurs exemplaires (abîmé, exposition…), en % ou en F ──
+const degriffeName = (d) => (d?.expo ? 'Modèle d’expo' : 'Dégriffé');
 const degriffeText = (d) => (d.mode === 'pct' ? `-${fmtQty(d.value)} %` : `-${fmtF(d.value)}`);
 function degriffePriceHtml(l) {
   const r = applyDegriffe(l);
@@ -866,21 +1041,27 @@ function openDegriffe(i) {
   if (!l) return;
   if (!(l.priceTtc > 0)) { toast('Prix de base non renseigné : impossible de dégriffer.', 'err'); return; }
   let mode = l.degriffe?.mode || 'pct';
+  let expo = l.degriffe?.expo === true;
   const qtyMax = Math.max(1, Number(l.qty) || 1);
   const m = modal({
-    title: 'Article dégriffé',
+    title: 'Dégriffé ou modèle d’expo',
     body: `<p style="margin:0 0 4px"><b>${esc(l.name)}</b></p>
       <p class="muted small" style="margin:0 0 12px">Réf. ${esc(l.ref)}${l.gammeLabel ? ` · ${esc(l.gammeLabel)}` : ''} · prix de base ${fmtF(l.priceTtc)}${l.remisePct > 0 ? ` (la promotion Sage n’est pas cumulée)` : ''}</p>
+      <label class="lbl">Mention sur l’étiquette</label>
+      <div class="seg fill" role="group" aria-label="Mention sur l’étiquette" style="margin-bottom:12px">
+        <button type="button" data-expo="0" aria-pressed="${!expo}" class="${expo ? '' : 'on'}">Dégriffé</button>
+        <button type="button" data-expo="1" aria-pressed="${expo}" class="${expo ? 'on' : ''}">Modèle d’expo</button>
+      </div>
       <label class="lbl">Remise</label>
       <div class="seg fill" role="group" aria-label="Type de remise">
         <button type="button" data-mode="pct" aria-pressed="${mode === 'pct'}" class="${mode === 'pct' ? 'on' : ''}">En %</button>
         <button type="button" data-mode="amount" aria-pressed="${mode === 'amount'}" class="${mode === 'amount' ? 'on' : ''}">En francs (F)</button>
       </div>
       <div class="deg-input"><input class="field" type="number" inputmode="decimal" min="0" step="any" id="degValue" value="${l.degriffe ? esc(l.degriffe.value) : ''}" placeholder="0" aria-label="Valeur de la remise"><span id="degUnit">${mode === 'pct' ? '%' : 'F'}</span></div>
-      ${qtyMax > 1 && !l.degriffe ? `<label class="lbl" style="margin-top:12px" for="degQty">Exemplaires dégriffés (sur ${qtyMax})</label>
+      ${qtyMax > 1 && !l.degriffe ? `<label class="lbl" style="margin-top:12px" for="degQty">Exemplaires concernés (sur ${qtyMax})</label>
       <input class="field" type="number" inputmode="numeric" min="1" max="${qtyMax}" id="degQty" value="1">` : ''}
       <div class="deg-preview" id="degPreview"></div>`,
-    foot: `${l.degriffe ? '<button class="btn soft" data-remove>Retirer le dégriffé</button>' : '<button class="btn soft" data-close>Annuler</button>'}<button class="btn primary" data-ok>Appliquer</button>`,
+    foot: `${l.degriffe ? '<button class="btn soft" data-remove>Retirer la remise</button>' : '<button class="btn soft" data-close>Annuler</button>'}<button class="btn primary" data-ok>Appliquer</button>`,
   });
   const el = m.el;
   const valueOf = () => Number(String(el.querySelector('#degValue').value).replace(',', '.'));
@@ -894,6 +1075,10 @@ function openDegriffe(i) {
     const r = applyDegriffe({ ...l, degriffe: { mode, value: v } });
     box.innerHTML = `<s>${fmtF(l.priceTtc)}</s> <b>${fmtF(r.discountedTtc)}</b> <span class="muted small">(-${fmtQty(r.remisePct)} %)</span>`;
   };
+  el.querySelectorAll('[data-expo]').forEach((b) => b.addEventListener('click', () => {
+    expo = b.dataset.expo === '1';
+    el.querySelectorAll('[data-expo]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+  }));
   el.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
     mode = b.dataset.mode;
     el.querySelectorAll('[data-mode]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
@@ -910,7 +1095,7 @@ function openDegriffe(i) {
   el.querySelector('[data-ok]').addEventListener('click', () => {
     const v = valueOf();
     if (!valid(v)) { preview(); el.querySelector('#degValue').focus(); return; }
-    const degriffe = { mode, value: mode === 'pct' ? Math.round(v * 100) / 100 : Math.round(v) };
+    const degriffe = { mode, value: mode === 'pct' ? Math.round(v * 100) / 100 : Math.round(v), ...(expo ? { expo: true } : {}) };
     const n = Math.min(qtyMax, Math.max(1, Math.round(Number(el.querySelector('#degQty')?.value) || qtyMax)));
     if (!l.degriffe && n < qtyMax) {
       // Une partie seulement est dégriffée : nouvelle ligne juste en dessous, le reste garde son prix.
@@ -918,7 +1103,7 @@ function openDegriffe(i) {
       state.labels.splice(i + 1, 0, { ...l, qty: n, degriffe });
     } else l.degriffe = degriffe;
     saveLabels(); m.close(); renderLabels();
-    toast(`${l.ref} : dégriffé ${degriffeText(degriffe)}`);
+    toast(`${l.ref} : ${degriffeName(degriffe).toLowerCase()} ${degriffeText(degriffe)}`);
   });
   preview();
   setTimeout(() => el.querySelector('#degValue')?.focus(), 50);
@@ -927,7 +1112,7 @@ function openDegriffe(i) {
 async function refreshLabelPrices(rows) {
   const fresh = await Promise.all(rows.map(async (l) => {
     try {
-      const a = (await api(`/articles?q=${encodeURIComponent(l.ref)}`)).rows.find((r) => r.ref === l.ref);
+      const a = (await findArticles(l.ref)).rows.find((r) => r.ref === l.ref);
       return a ? { ...l, ...colorisFields(l.gammeNo && a.gammes?.find((g) => g.no === l.gammeNo)), name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true } : l;
     } catch { return l; }
   }));
@@ -1073,9 +1258,9 @@ function renderLabels() {
       <p class="muted small" style="margin:10px 0 0">Prix TTC Sage ; promotion Sage en cours appliquée automatiquement.</p>
     </div>
     ${state.labels.length ? state.labels.map((l, i) => `
-      <article class="item${l.degriffe ? ' item-deg' : ''}">
+      <article class="item${l.degriffe ? ` item-deg${l.degriffe.expo ? ' item-expo' : ''}` : ''}">
         <div class="row between" style="align-items:flex-start">
-          <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.gammeLabel ? `<span class="chip blue" style="margin-left:6px">${esc(l.gammeLabel)}</span>` : ''}${l.gammeNo && !l.code ? '<span class="chip red" style="margin-left:6px">Coloris sans code-barres</span>' : ''}${l.degriffe ? `<span class="deg-badge">Dégriffé ${esc(degriffeText(l.degriffe))}</span>` : ''}${labelFmtOf(l) === 'barcode' && choicesText(l) ? `<span class="tag" style="margin-left:6px">${esc(choicesText(l))}</span>` : ''}<h3>${esc(l.name)}</h3></div>
+          <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.gammeLabel ? `<span class="chip blue" style="margin-left:6px">${esc(l.gammeLabel)}</span>` : ''}${l.gammeNo && !l.code ? '<span class="chip red" style="margin-left:6px">Coloris sans code-barres</span>' : ''}${l.degriffe ? `<span class="deg-badge">${degriffeName(l.degriffe)} ${esc(degriffeText(l.degriffe))}</span>` : ''}${labelFmtOf(l) === 'barcode' && choicesText(l) ? `<span class="tag" style="margin-left:6px">${esc(choicesText(l))}</span>` : ''}<h3>${esc(l.name)}</h3></div>
           <div class="price">${l.degriffe ? degriffePriceHtml(l) : priceHtml(l)}</div>
         </div>
         ${o.mode === 'sheet' ? `<label class="item-format"><span>Format</span>
@@ -1085,7 +1270,7 @@ function renderLabels() {
           </select></label>` : ''}
         <div class="row between" style="margin-top:10px">
           <div class="row" style="gap:8px"><button class="btn soft sm" data-act="ldel" data-i="${i}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>
-          <button class="btn sm ${l.degriffe ? 'deg-on' : 'soft'}" data-act="ldeg" data-i="${i}" aria-label="Dégriffé : remise sur cet article">${l.degriffe ? 'Dégriffé ✓' : 'Dégriffé'}</button></div>
+          <button class="btn sm ${l.degriffe ? 'deg-on' : 'soft'}" data-act="ldeg" data-i="${i}" aria-label="Dégriffé ou modèle d’expo : remise sur cet article">${l.degriffe ? `${degriffeName(l.degriffe)} ✓` : 'Dégriffé / Expo'}</button></div>
           <div class="qty"><button data-act="lminus" data-i="${i}" aria-label="Moins">−</button><input type="number" min="0" inputmode="numeric" value="${l.qty}" data-act="lqty" data-i="${i}" aria-label="Nombre d'étiquettes"><button data-act="lplus" data-i="${i}" aria-label="Plus">+</button></div>
         </div>
       </article>`).join('') : '<div class="empty"><i class="fa-solid fa-tag"></i>Cherchez un article ci-dessus (réf., désignation ou code-barres), scannez-le, ou ajoutez-le depuis Stock.</div>'}
@@ -1140,7 +1325,7 @@ async function searchLabelArticles(q) {
   const seq = ++lqSeq;
   showLabelResults('loading');
   try {
-    const { rows } = await api(`/articles?q=${encodeURIComponent(q)}`);
+    const { rows } = await findArticles(q);
     if (seq !== lqSeq || $('#lq')?.value.trim() !== q) return;
     showLabelResults(rows);
   } catch (e) { if (seq === lqSeq) showLabelResults({ error: e.message }); }
@@ -1163,7 +1348,7 @@ function showLabelResults(rows) {
 }
 async function addLabelFromCode(code) {
   try {
-    const { rows } = await api(`/articles?q=${encodeURIComponent(code)}`);
+    const { rows } = await findArticles(code);
     const up = code.toUpperCase();
     const a = rows.find((r) => r.ref === up || r.barcode === code || r.scan) || (rows.length === 1 ? rows[0] : null);
     // Plusieurs articles (recherche par désignation) : on les montre pour choisir.
@@ -1264,7 +1449,12 @@ view.addEventListener('click', (e) => {
       if (input) input.value = 1;
     }
   }
-  else if (act === 'logout') logout();
+  else if (act === 'logout') {
+    const n = countQueue.pending({ user: state.me.username }).length;
+    if (!n) logout();
+    else confirmBox({ title: 'Comptages en attente', html: `<p style="margin-top:0">${n} comptage(s) n’ont pas encore été envoyés au serveur. Ils restent sur l’appareil et partiront à votre prochaine connexion sur ce téléphone.</p>`, okLabel: 'Se déconnecter quand même', okClass: 'danger' })
+      .then((ok) => { if (ok) logout(); });
+  }
   else if (act === 'open-labels') setTab('etiquettes');
   else if (act === 'stock-family') { state.stockFamily = b.dataset.v; renderResults(); }
   else if (act === 'sale-open') salesTab?.openDocument(b.dataset.id).then(() => setTab('vente')).catch(e => toast(e.message, 'err'));
@@ -1293,9 +1483,13 @@ view.addEventListener('click', (e) => {
     if (line && line.counted > 0) countCode(ref, { delta: -1 });
     else if (line && line.counted === null) countCode(ref, { set: 0 }); // « − » sur une ligne vide = article absent du rayon
   } else if (act === 'remove') {
-    api(`/${state.current.id}/lines/${encodeURIComponent(ref)}`, { method: 'DELETE' })
-      .then(() => { state.current.lines = state.current.lines.filter((l) => l.ref !== ref); renderLines(); })
-      .catch((err) => toast(err.message, 'err'));
+    const inv = state.current;
+    const line = inv.lines.find((l) => l.ref === ref);
+    const dropLocal = () => { inv.lines = inv.lines.filter((l) => l.ref !== ref); keepCurrent(); renderLines(); };
+    // Ligne ajoutée hors ligne, inconnue du serveur : on retire la ligne et ses comptages en attente.
+    if (line?.localOnly) { countQueue.drop((o) => o.invId === inv.id && o.code === ref && o.user === state.me.username); dropLocal(); }
+    else if (myPending(inv.id).some((o) => o.code === ref)) toast('Comptages en attente d’envoi pour cet article : retirez-le quand le réseau sera revenu.', 'err');
+    else api(`/${inv.id}/lines/${encodeURIComponent(ref)}`, { method: 'DELETE', timeout: COUNT_TIMEOUT_MS }).then(dropLocal).catch((err) => toast(err.message, 'err'));
   } else if (act === 'submit') submitInventory();
   else if (act === 'scan-label') openScanner({ title: 'Étiquettes', continuous: true, onCode: (code) => addLabelFromCode(code.toUpperCase()) });
   else if (act === 'lfmt') { state.labelOpt.formatId = b.dataset.v; save(LABELS_OPT_KEY, state.labelOpt); renderLabels(); }
@@ -1440,6 +1634,9 @@ document.addEventListener('keydown', (e) => {
   if (isDirection) directionTab = createDirectionTab({ view, me: state.me, scopeLabel, onChange: () => refreshList() });
   // DOCK : transferts entre dépôts, pour tous les comptes Magasin.
   if (hasStore) { dockTab = createDockTab({ view }); $('#navDock').hidden = false; }
+  // Catalogue des articles sur l'appareil : recherche possible sans réseau, mis à jour automatiquement.
+  if (hasStore) { onCatalogChange(renderCatalogState); startCatalog(); }
+  if (state.me.offline) toast('Hors ligne : recherche dans le stock enregistré sur l’appareil.', 'err');
   layoutNav();
   const query = new URLSearchParams(location.search);
   const requested = query.get('tab');
@@ -1453,5 +1650,7 @@ document.addEventListener('keydown', (e) => {
     if (isDirection) { directionTab.openAdditionNext(additionId); setTab('direction'); } else showAddition(additionId);
   }
   refreshList();
+  // Comptages restés sur l'appareil (réseau coupé, appli fermée) : envoyés dès l'ouverture.
+  if (hasInventory) scheduleFlush(500);
   setInterval(() => { if (!document.hidden && !state.current) refreshList(); }, 60000);
 })();

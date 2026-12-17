@@ -176,12 +176,12 @@ export function buildGodexJob(items, roll = {}) {
   return `${items.map((it) => buildGodexLabel(it, roll)).join('\r\n')}\r\n`;
 }
 
-// Remise d'un article dégriffé : { mode: 'pct' | 'amount', value } (pourcentage ou montant en F).
+// Remise d'un article dégriffé : { mode: 'pct' | 'amount', value } (pourcentage ou montant en F) ; expo : modèle d'expo.
 export const sanitizeDegriffe = (d) => {
   const mode = d?.mode === 'amount' ? 'amount' : d?.mode === 'pct' ? 'pct' : '';
   const value = num(d?.value);
   if (!mode || !(value > 0) || (mode === 'pct' && value >= 100)) return null;
-  return { mode, value: mode === 'pct' ? Math.round(value * 100) / 100 : Math.round(value) };
+  return { mode, value: mode === 'pct' ? Math.round(value * 100) / 100 : Math.round(value), ...(d.expo === true ? { expo: true } : {}) };
 };
 // Prix dégriffé calculé sur le prix de base Sage (sans la promotion), jamais en dessous de 0.
 export const degriffePrice = (base, d) => {
@@ -207,7 +207,7 @@ export const sanitizeLabelLines = (lines) => {
     const degriffe = noPrice ? null : sanitizeDegriffe(l?.degriffe);
     const standard = !noPrice && !degriffe && l?.standard === true; // prix de base, hors promotion
     const gammeNo = Math.max(0, Math.trunc(num(l?.gammeNo))); // coloris d'un article à gamme
-    const key = `${gammeNo}|${noPrice ? `${ref}|np` : degriffe ? `${ref}|${degriffe.mode}|${degriffe.value}` : standard ? `${ref}|std` : ref}`;
+    const key = `${gammeNo}|${noPrice ? `${ref}|np` : degriffe ? `${ref}|${degriffe.mode}|${degriffe.value}${degriffe.expo ? '|expo' : ''}` : standard ? `${ref}|std` : ref}`;
     const prev = out.get(key);
     out.set(key, { ref, gammeNo, degriffe, noPrice, standard, qty: clamp((prev?.qty || 0) + qty, 0, MAX_PER_REF) });
   }

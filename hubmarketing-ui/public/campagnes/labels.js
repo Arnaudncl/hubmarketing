@@ -93,14 +93,16 @@ export function shortDimensions(row) {
 // Déstockage : marqué par le serveur (promotion Sage commencée, sans date de fin).
 export const isClearance = (row) => row?.clearance === true;
 // Dégriffé : remise propre à un exemplaire (abîmé, exposition…), en % ou en F, sur le prix de base.
-// row.degriffe = { mode: 'pct' | 'amount', value } ; remplace la promotion Sage et le déstockage.
+// row.degriffe = { mode: 'pct' | 'amount', value, expo? } ; remplace la promotion Sage et le déstockage.
+// expo : l'exemplaire est un modèle d'expo (même remise, autre mention et affiche 7 × 20 dédiée).
 export const degriffeOf = (row) => {
   const d = row?.degriffe;
   const value = Number(d?.value);
   if (!d || !['pct', 'amount'].includes(d.mode) || !(value > 0) || (d.mode === 'pct' && value >= 100)) return null;
-  return { mode: d.mode, value };
+  return { mode: d.mode, value, ...(d.expo === true ? { expo: true } : {}) };
 };
 export const isDegriffe = (row) => !!degriffeOf(row) && Number(row?.priceTtc) > 0;
+export const isExpo = (row) => isDegriffe(row) && degriffeOf(row).expo === true;
 export function applyDegriffe(row) {
   const d = degriffeOf(row);
   const base = Number(row?.priceTtc);
@@ -114,15 +116,16 @@ const MAX_FEATURES = 5;
 // Désignation sur deux lignes au plus : police réduite pour les noms longs.
 const bigNameSize = (text) => { const n = String(text || '').length; return n > 34 ? ' xlong' : n > 22 ? ' long' : ''; };
 
-// Type d'étiquette, par priorité : dégriffé (violet), déstockage (jaune), promotion (magenta), standard.
-const KIND_TAG = { deg: 'DÉGRIFFÉ', clearance: 'DÉSTOCKAGE', promo: 'PROMO' };
-export const labelKind = (row) => (isDegriffe(row) ? 'deg' : isClearance(row) ? 'clearance' : isPromo(row) ? 'promo' : '');
+// Type d'étiquette, par priorité : modèle d'expo (bleu canard), dégriffé (violet), déstockage (jaune), promotion (magenta), standard.
+const KIND_TAG = { expo: 'MODÈLE EXPO', deg: 'DÉGRIFFÉ', clearance: 'DÉSTOCKAGE', promo: 'PROMO' };
+export const labelKind = (row) => (isExpo(row) ? 'expo' : isDegriffe(row) ? 'deg' : isClearance(row) ? 'clearance' : isPromo(row) ? 'promo' : '');
 
 function bigLabel(row, { barcode, logoUrl, campaign, image, photo: withPhoto = true, price: withPrice = true }) {
   const promo = isPromo(row);
   const deg = isDegriffe(row);
   const clearance = !deg && isClearance(row);
-  const type = deg ? 'degriffe' : clearance ? 'clearance' : promo ? 'promotion' : 'standard';
+  const expo = isExpo(row);
+  const type = expo ? 'expo' : deg ? 'degriffe' : clearance ? 'clearance' : promo ? 'promotion' : 'standard';
   const price = promo ? row.discountedTtc : row.priceTtc;
   const dims = [hasColoris(row) ? row.gammeLabel : '', shortDimensions(row)].filter(Boolean).join(' · ');
   const photo = withPhoto ? image(row) : '';
@@ -132,12 +135,13 @@ function bigLabel(row, { barcode, logoUrl, campaign, image, photo: withPhoto = t
   const features = (shop.length ? shop.map(featureText) : [row.material].filter(Boolean)).slice(0, MAX_FEATURES);
   const band = deg ? 'DÉGRIFFÉ' : clearance ? 'DÉSTOCKAGE' : promo ? 'PROMOTION' : (family || 'HOUSE');
   return `<article class="lbl big ${type}${withPrice ? '' : ' np'}">
+    ${expo ? '<div class="hero"><small>MODÈLE</small><strong>D’EXPO</strong></div>' : ''}
     <div class="logo">${logoUrl ? `<img src="${esc(logoUrl)}" alt="House.">` : '<b>House.</b>'}</div>
-    <div class="category">${esc(band)}</div>
+    ${expo ? '' : `<div class="category">${esc(band)}</div>`}
     ${withPhoto ? `<div class="photo">${photo ? `<img src="${esc(photo)}" alt="" onerror="this.remove()">` : ''}</div>` : ''}
     <div class="name${bigNameSize(row.name)}">${esc(row.name)}</div>
     ${dims ? `<div class="dims">${esc(dims)}</div>` : ''}
-    ${features.length ? `<div class="features">${features.map((t) => `<div>${esc(t)}</div>`).join('')}</div>` : ''}
+    ${expo ? '<div class="pills"><span>Exemplaire unique</span><span>Vendu en l’état</span></div>' : features.length ? `<div class="features">${features.map((t) => `<div>${esc(t)}</div>`).join('')}</div>` : ''}
     ${withPrice ? `<div class="pricing">
       ${promo ? `<div class="discount-row"><span class="old-price">${formatPriceF(row.priceTtc)}</span><span class="discount">${pctExact(row.remisePct)}</span></div>` : ''}
       <div class="final-price${priceSize(price)}">${Number.isFinite(price) ? formatPriceF(price) : ''}</div>
@@ -216,7 +220,7 @@ function barcodeMiniLabel(row, { barcode, logoUrl, price: withPrice = true }) {
     const tag = KIND_TAG[kind];
     const band = isPromo(row) ? `${tag} -${Math.max(1, Math.round((1 - price / row.priceTtc) * 100))}%` : tag;
     return `<article class="lbl bc special k-${kind}">
-    <div class="band">${esc(band)}</div>
+    <div class="band" style="font-size:${Math.min(3.7, 40 / (band.length * 0.72)).toFixed(2)}mm">${esc(band)}</div>
     <div class="name" style="font-size:${Math.max(1.1, Math.min(2.8, 38 / (name.length * 0.72))).toFixed(2)}mm">${esc(name)}</div>
     <div class="bot">
       <div class="code"><div class="barcode">${barcode(codeOf(row), { mini: true })}</div><b>${esc(codeOf(row))}</b></div>
@@ -267,21 +271,37 @@ const LABEL_CSS = `
   .big.promotion{--accent:#C30063}
   .big.clearance{--accent:#FFD500;--ink:#191617}
   .big.degriffe{--accent:#6859A3}
+  /* Modèle d'expo : grand bandeau en haut, mentions à la place des caractéristiques. */
+  .big.expo{--accent:#007A8A}
+  .big.expo .hero{flex:none;background:var(--accent);color:#fff;margin:-3mm -3mm 0;padding:4.5mm 2mm 4mm;text-align:center;line-height:.95;font-weight:900}
+  .big.expo .hero small{display:block;font-size:22pt;letter-spacing:.5mm}
+  .big.expo .hero strong{display:block;font-size:43pt;font-weight:900;white-space:nowrap}
+  .big.expo .logo{height:13mm;border:0;margin:0}
+  .big.expo .logo img{width:34mm;max-height:10mm}
+  .big.expo .photo{margin-top:0;height:42mm}
+  .big.expo .pills{display:flex;flex-direction:column;gap:1.5mm;align-items:center;margin-top:1.5mm}
+  .big.expo .pills span{border:.4mm solid var(--accent);color:var(--accent);border-radius:9mm;padding:1mm 4mm;font-size:10.5pt;font-weight:700}
+  .big.expo .pricing{border-color:var(--accent)}
+  .big.expo .old-price{text-decoration-color:var(--accent)}
   /* Promotion (magenta), déstockage (jaune, texte noir), dégriffé (violet) : mêmes couleurs que l'affiche 7 × 20. */
   .gon.k-promo .r{background:#C30063}
   .gon.k-clearance .r{background:#FFD500;color:#191617}
   .gon.k-deg .r{background:#6859A3}
+  .gon.k-expo .r{background:#007A8A}
   .gon .tag{font-size:3mm;font-weight:900;letter-spacing:.2mm;margin-bottom:1mm}
   .sh .top{display:flex;align-items:center;justify-content:space-between;gap:1.5mm;min-width:0}
   .sh .tag{flex:none;font-size:2.5mm;font-weight:900;letter-spacing:.15mm;line-height:1;padding:.7mm 1.4mm;border-radius:1mm;background:#C30063;color:#fff}
   .sh.k-clearance .tag{background:#FFD500;color:#191617}
   .sh.k-deg .tag{background:#6859A3}
+  .sh.k-expo .tag{background:#007A8A}
   .sh.k-promo .price{border-color:#C30063;color:#C30063}
   .sh.k-promo .was{color:#C30063}
   .sh.k-clearance .price{background:#FFD500;border-color:#191617;color:#191617}
   .sh.k-clearance .was{color:#191617}
   .sh.k-deg .price{border-color:#6859A3;color:#6859A3}
   .sh.k-deg .was{color:#6859A3}
+  .sh.k-expo .price{border-color:#007A8A;color:#007A8A}
+  .sh.k-expo .was{color:#007A8A}
   .big .logo{height:19mm;flex-shrink:0;display:flex;align-items:center;justify-content:center;border-bottom:.8mm solid #C30063;margin-bottom:2mm}
   .big .logo img{width:48mm;height:auto;max-height:15mm;object-fit:contain}
   .big .logo b{font:900 10mm Rockwell,Georgia,serif}

@@ -6,6 +6,8 @@
 //  - Stock et articles lus dans la base Sage (HOUSE) ; ventes et achats dans HOUSE_REPORTING.
 //  - Ajustement Sage : service SageStockApi (Objets Métiers), un mouvement d'entrée ou de sortie par article.
 import crypto from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import zlib from 'node:zlib';
 import express from 'express';
 import { canAccessApp, effectiveApplications } from '../campaigns/applications.js';
 import { createSalesRouter } from '../sales/router.js';
@@ -30,6 +32,16 @@ const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const dayOf = (v) => { if (!v) return null; const d = v instanceof Date ? v : new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10); };
 const REF_SQL = 'UPPER(LTRIM(RTRIM(CAST(p.AR_Ref AS NVARCHAR(64)))))';
 const STOCK_REF_SQL = 'UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64)))))';
+// Champs d'un article affiché aux vendeurs (recherche et catalogue hors ligne), sans coût d'achat.
+const ARTICLE_SELECT = `
+  ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
+    NULLIF(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64)))), '') AS barcode,
+    LTRIM(RTRIM(CAST(fam.FA_Intitule AS NVARCHAR(255)))) AS family,
+    TRY_CONVERT(float, p.AR_PrixVen) AS price, TRY_CONVERT(int, p.AR_PrixTTC) AS priceIsTtc,
+    TRY_CONVERT(int, p.AR_Gamme1) AS gamme1
+  FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille`;
+// Catalogue hors ligne des vendeurs : reconstruit au plus toutes les 2 minutes (stock assez frais, Sage peu sollicité).
+const CATALOG_MS = 2 * 60 * 1000;
 
 export function createInventoryRouter({
   dataDir,
@@ -227,6 +239,50 @@ export function createInventoryRouter({
     return out;
   };
 
+  // Articles à gamme : stock de chaque coloris (gamme 1) par dépôt magasin, coloris sans stock compris.
+  // Map ref -> Map(n° de coloris -> { no, label, stocks, code }).
+  const colorisOf = async (gammeRefs, dep) => {
+    const coloris = new Map();
+    if (!gammeRefs.length || !dep.length) return coloris;
+    for (const part of chunks([...new Set(gammeRefs)], 400)) {
+      const gp = {};
+      const grows = await runQuery(`
+        SELECT UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, ag.AG_No) AS no,
+          LTRIM(RTRIM(CAST(ag.EG_Enumere AS NVARCHAR(60)))) AS label, gs.DE_No, SUM(TRY_CONVERT(float, gs.GS_QteSto)) AS qty
+        FROM ${gammeTable} ag
+        LEFT JOIN ${gamStockTable} gs ON gs.AR_Ref = ag.AR_Ref AND gs.AG_No1 = ag.AG_No AND gs.DE_No IN (${inList(gp, 'd', dep.map((d) => d.no))})
+        WHERE UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) IN (${inList(gp, 'r', part)})
+          AND ISNULL(ag.AG_Type, 0) = 0 AND LTRIM(RTRIM(ISNULL(ag.EG_Enumere, ''))) <> ''
+        GROUP BY ag.AR_Ref, ag.AG_No, ag.EG_Enumere, gs.DE_No
+        ORDER BY ag.EG_Enumere`, gp).catch(() => []);
+      for (const g of grows || []) {
+        if (!coloris.has(g.ref)) coloris.set(g.ref, new Map());
+        const byNo = coloris.get(g.ref);
+        const no = Number(g.no);
+        if (!byNo.has(no)) byNo.set(no, { no, label: g.label, stocks: Object.fromEntries(dep.map((d) => [d.name, 0])) });
+        const d = dep.find((x) => x.no === Number(g.DE_No));
+        if (d) byNo.get(no).stocks[d.name] = num(g.qty);
+      }
+    }
+    const codes = await colorisCodes(gammeRefs).catch(() => new Map());
+    for (const [ref, byNo] of coloris) for (const g of byNo.values()) g.code = codes.get(`${ref}|${g.no}`) || '';
+    return coloris;
+  };
+
+  // Article tel que l'affiche la page vendeurs (prix, promo, stock par dépôt magasin, coloris).
+  const articleRow = (r, dep, stocks, coloris, promos) => {
+    const priceTtc = num(r.price);
+    const remisePct = promos.get(r.ref) || 0;
+    return {
+      ref: r.ref, name: r.name, barcode: r.barcode || '', family: r.family || '', priceTtc, priceIsTtc: Number(r.priceIsTtc) === 1,
+      remisePct, discountedTtc: remisePct ? Math.round(priceTtc * (1 - remisePct / 100)) : priceTtc,
+      clearance: promos.clearance?.has(String(r.ref).toUpperCase()) || false,
+      stocks: Object.fromEntries(dep.map((d) => [d.name, stocks.get(r.ref)?.[d.name] ?? 0])),
+      gamme: num(r.gamme1) > 0,
+      gammes: [...(coloris.get(r.ref)?.values() || [])],
+    };
+  };
+
   // Article par référence ou code-barres exact (scan), coloris de gamme compris.
   const findArticle = async (code, db = '') => {
     const exact = await canonicalScanCode(String(code || '').trim().toUpperCase().slice(0, 64), runOn(db));
@@ -305,13 +361,7 @@ export function createInventoryRouter({
       const browse = req.query.browse === '1' && q.length < 2;
       if (q.length < 2 && !browse) return res.json({ rows: [] });
       const dep = await depots();
-      const select = `
-        ${REF_SQL} AS ref, LTRIM(RTRIM(CAST(p.AR_Design AS NVARCHAR(255)))) AS name,
-          NULLIF(LTRIM(RTRIM(CAST(p.AR_CodeBarre AS NVARCHAR(64)))), '') AS barcode,
-          LTRIM(RTRIM(CAST(fam.FA_Intitule AS NVARCHAR(255)))) AS family,
-          TRY_CONVERT(float, p.AR_PrixVen) AS price, TRY_CONVERT(int, p.AR_PrixTTC) AS priceIsTtc,
-          TRY_CONVERT(int, p.AR_Gamme1) AS gamme1
-        FROM F_ARTICLE p LEFT JOIN F_FAMILLE fam ON fam.FA_CodeFamille = p.FA_CodeFamille`;
+      const select = ARTICLE_SELECT;
       let rows;
       if (browse) {
         // Sans recherche : derniers articles créés ayant du stock dans les dépôts magasin.
@@ -340,31 +390,7 @@ export function createInventoryRouter({
       const list = rows || [];
       // Code de coloris scanné : l'article correspondant est signalé (scan) avec son coloris.
       const scanned = !browse ? await findEnumBarcode(q.toUpperCase(), '') : null;
-      // Articles à gamme : stock de chaque coloris (gamme 1) par dépôt magasin, coloris sans stock compris.
-      const coloris = new Map();
-      const gammeRefs = list.filter((r) => num(r.gamme1) > 0).map((r) => r.ref);
-      if (gammeRefs.length && dep.length) {
-        const gp = {};
-        const grows = await runQuery(`
-          SELECT UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, ag.AG_No) AS no,
-            LTRIM(RTRIM(CAST(ag.EG_Enumere AS NVARCHAR(60)))) AS label, gs.DE_No, SUM(TRY_CONVERT(float, gs.GS_QteSto)) AS qty
-          FROM ${gammeTable} ag
-          LEFT JOIN ${gamStockTable} gs ON gs.AR_Ref = ag.AR_Ref AND gs.AG_No1 = ag.AG_No AND gs.DE_No IN (${inList(gp, 'd', dep.map((d) => d.no))})
-          WHERE UPPER(LTRIM(RTRIM(CAST(ag.AR_Ref AS NVARCHAR(64))))) IN (${inList(gp, 'r', gammeRefs)})
-            AND ISNULL(ag.AG_Type, 0) = 0 AND LTRIM(RTRIM(ISNULL(ag.EG_Enumere, ''))) <> ''
-          GROUP BY ag.AR_Ref, ag.AG_No, ag.EG_Enumere, gs.DE_No
-          ORDER BY ag.EG_Enumere`, gp).catch(() => []);
-        for (const g of grows || []) {
-          if (!coloris.has(g.ref)) coloris.set(g.ref, new Map());
-          const byNo = coloris.get(g.ref);
-          const no = Number(g.no);
-          if (!byNo.has(no)) byNo.set(no, { no, label: g.label, stocks: Object.fromEntries(dep.map((d) => [d.name, 0])) });
-          const d = dep.find((x) => x.no === Number(g.DE_No));
-          if (d) byNo.get(no).stocks[d.name] = num(g.qty);
-        }
-        const codes = await colorisCodes(gammeRefs).catch(() => new Map());
-        for (const [ref, byNo] of coloris) for (const g of byNo.values()) g.code = codes.get(`${ref}|${g.no}`) || '';
-      }
+      const coloris = await colorisOf(list.filter((r) => num(r.gamme1) > 0).map((r) => r.ref), dep);
       const scannedLabel = scanned ? (coloris.get(scanned.ref)?.get(scanned.gammeNo)?.label
         || (await gammesOf(scanned.ref, 0, '').catch(() => [])).find((g) => g.no === scanned.gammeNo)?.label || '') : '';
       const stocks = new Map();
@@ -383,21 +409,83 @@ export function createInventoryRouter({
       }
       const promos = await activePromos();
       res.json({
-        rows: list.map((r) => {
-          const priceTtc = num(r.price);
-          const remisePct = promos.get(r.ref) || 0;
-          return {
-            ref: r.ref, name: r.name, barcode: r.barcode || '', family: r.family || '', priceTtc, priceIsTtc: Number(r.priceIsTtc) === 1,
-            remisePct, discountedTtc: remisePct ? Math.round(priceTtc * (1 - remisePct / 100)) : priceTtc,
-            clearance: promos.clearance?.has(String(r.ref).toUpperCase()) || false,
-            stocks: Object.fromEntries(dep.map((d) => [d.name, stocks.get(r.ref)?.[d.name] ?? 0])),
-            gamme: num(r.gamme1) > 0,
-            gammes: [...(coloris.get(r.ref)?.values() || [])],
-            ...(scanned && scanned.ref === r.ref ? { scan: { code: q.toUpperCase(), gammeNo: scanned.gammeNo, gammeLabel: scannedLabel } } : {}),
-          };
-        }),
+        rows: list.map((r) => ({
+          ...articleRow(r, dep, stocks, coloris, promos),
+          ...(scanned && scanned.ref === r.ref ? { scan: { code: q.toUpperCase(), gammeNo: scanned.gammeNo, gammeLabel: scannedLabel } } : {}),
+        })),
       });
     } catch (e) { fail(res, e, 'Recherche impossible'); }
+  });
+
+  // Catalogue complet des articles actifs pour l'appareil du vendeur (recherche hors ligne, voir public/inventaire/catalog.js).
+  // Même contenu que /articles, plus les autres codes de chaque article (fournisseurs, coloris) et l'ordre de création.
+  // ETag : l'appareil ne retélécharge le catalogue que s'il a changé (304 sinon). Réponse compressée (~75 Ko).
+  const catalogs = new Map(); // base -> { until, promise }
+  const buildCatalog = async () => {
+    const dep = await depots();
+    const list = await runQuery(`SELECT TRY_CONVERT(bigint, p.cbMarq) AS seq, ${ARTICLE_SELECT} WHERE ISNULL(p.AR_Sommeil, 0) = 0`) || [];
+    const stocks = new Map();
+    if (dep.length) {
+      const sp = {};
+      const srows = await runQuery(`
+        SELECT ${STOCK_REF_SQL} AS ref, DE_No, TRY_CONVERT(float, AS_QteSto) AS qty
+        FROM ${stockTable} WHERE DE_No IN (${inList(sp, 'd', dep.map((d) => d.no))})`, sp);
+      for (const s of srows || []) {
+        const d = dep.find((x) => x.no === Number(s.DE_No));
+        if (!d) continue;
+        const m = stocks.get(s.ref) || {};
+        m[d.name] = num(s.qty);
+        stocks.set(s.ref, m);
+      }
+    }
+    const coloris = await colorisOf(list.filter((r) => num(r.gamme1) > 0).map((r) => r.ref), dep);
+    // Autres codes scannables : code-barres fournisseur (0) et codes de coloris (n° de coloris).
+    const codes = new Map();
+    const addCode = (ref, code, gammeNo) => {
+      const c = String(code || '').trim().toUpperCase();
+      if (!c) return;
+      if (!codes.has(ref)) codes.set(ref, {});
+      if (!(c in codes.get(ref)) || gammeNo) codes.get(ref)[c] = gammeNo;
+    };
+    for (const r of await runQuery(`
+      SELECT UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref, LTRIM(RTRIM(CAST(AF_CodeBarre AS NVARCHAR(64)))) AS code
+      FROM F_ARTFOURNISS WHERE LTRIM(RTRIM(ISNULL(AF_CodeBarre, ''))) <> ''`).catch(() => []) || []) addCode(r.ref, r.code, 0);
+    for (const r of await runQuery(`
+      SELECT UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, AG_No1) AS no,
+        LTRIM(RTRIM(CAST(AE_CodeBarre AS NVARCHAR(64)))) AS barcode, LTRIM(RTRIM(CAST(AE_Ref AS NVARCHAR(64)))) AS enumRef
+      FROM ${enumRefTable}`).catch(() => []) || []) {
+      addCode(r.ref, r.barcode, Number(r.no) || 0);
+      addCode(r.ref, r.enumRef, Number(r.no) || 0);
+    }
+    const promos = await activePromos();
+    const rows = list.map((r) => {
+      const own = codes.get(r.ref);
+      if (own) { delete own[r.ref]; delete own[String(r.barcode || '').toUpperCase()]; }
+      return { ...articleRow(r, dep, stocks, coloris, promos), seq: num(r.seq), ...(own && Object.keys(own).length ? { codes: own } : {}) };
+    });
+    const content = { database: scopedDatabase() || readDatabase() || '', depots: dep.map((d) => d.name), rows };
+    const etag = `"${crypto.createHash('sha1').update(JSON.stringify(content)).digest('base64url')}"`;
+    const body = Buffer.from(JSON.stringify({ ...content, generatedAt: new Date().toISOString() }));
+    return { etag, body, gzip: zlib.gzipSync(body), count: rows.length };
+  };
+  const catalog = () => {
+    const key = scopedDatabase() || readDatabase() || '';
+    const hit = catalogs.get(key);
+    if (hit && hit.until > Date.now()) return hit.promise;
+    const promise = buildCatalog();
+    catalogs.set(key, { until: Date.now() + CATALOG_MS, promise });
+    promise.catch(() => catalogs.delete(key)); // échec : nouvel essai à la prochaine demande
+    return promise;
+  };
+  router.get('/articles/catalog', async (req, res) => {
+    try {
+      const out = await catalog();
+      res.set({ ETag: out.etag, 'Cache-Control': 'private, no-cache', Vary: 'Accept-Encoding', 'X-Catalog-Count': String(out.count) });
+      if (String(req.get('If-None-Match') || '').split(/\s*,\s*/).includes(out.etag)) return res.status(304).end();
+      res.type('application/json');
+      if (/\bgzip\b/.test(req.get('Accept-Encoding') || '')) return res.set('Content-Encoding', 'gzip').send(out.gzip);
+      res.send(out.body);
+    } catch (e) { fail(res, e, 'Catalogue des articles indisponible'); }
   });
 
   // Imprimantes par compte (administrateur) : { printers: [{ id, name, host, port, paper }], assignments: { compte: id } }.
@@ -469,7 +557,7 @@ export function createInventoryRouter({
         const price = num(a.price);
         if (r.noPrice) return { ref: code, name: a.name, price, copies: r.qty, showPrice: false };
         // Dégriffé : remise de l'exemplaire sur le prix de base (remplace la promotion Sage).
-        if (r.degriffe) return { ref: code, name: a.name, price: degriffePrice(price, r.degriffe), oldPrice: price, copies: r.qty, mention: 'Dégriffé' };
+        if (r.degriffe) return { ref: code, name: a.name, price: degriffePrice(price, r.degriffe), oldPrice: price, copies: r.qty, mention: r.degriffe.expo ? 'Modèle expo' : 'Dégriffé' };
         const mention = r.standard ? '' : promos.clearance?.has(r.ref) ? 'Déstockage' : remise ? 'Promo' : '';
         return { ref: code, name: a.name, price: remise ? Math.round(price * (1 - remise / 100)) : price, oldPrice: price, copies: r.qty, mention };
       });
@@ -913,17 +1001,30 @@ export function createInventoryRouter({
   router.get('/:id', (req, res) => {
     const inv = store.get(req.params.id);
     if (!inv) return res.status(404).json({ error: 'Inventaire introuvable.' });
-    res.json(isManager(req) ? { ...inv, statusLabel: STATUS[inv.status] } : { ...sellerView(inv), statusLabel: STATUS[inv.status] });
+    res.json({ ...(isManager(req) ? inv : sellerView(inv)), countOps: undefined, statusLabel: STATUS[inv.status] });
   });
 
   // Comptage d'un article : { code (réf. ou code-barres), delta } ou { code, set }.
+  // Comptages faits hors ligne (public/inventaire/count-queue.js), renvoyés au retour du réseau :
+  //  - opId : identifiant du comptage ; déjà appliqué (réponse perdue, renvoi) → ligne actuelle, rien n'est recompté ;
+  //  - countedAt : heure du comptage sur l'appareil (gardée si elle date de moins de 7 jours, sinon heure du serveur).
+  const lineView = (req, inv, line) => (isManager(req) ? line : sellerView({ blind: inv.blind, lines: [line] }).lines[0]);
   router.post('/:id/count', need('inventory.count', 'Vous n’avez pas le droit de compter.'), async (req, res) => {
     try {
       const inv = store.get(req.params.id);
       if (!inv) return res.status(404).json({ error: 'Inventaire introuvable.' });
+      const opId = cleanText(req.body?.opId, 64);
+      const done = opId && (inv.countOps || []).find((o) => o.id === opId);
+      if (done) {
+        const line = inv.lines.find((l) => l.ref === done.ref);
+        return res.json({ line: line ? lineView(req, inv, line) : null, duplicate: true, counted: inv.lines.filter((l) => l.counted !== null).length, lines: inv.lines.length });
+      }
       if (inv.status !== 'open') return res.status(409).json({ error: 'Cet inventaire n’est plus ouvert au comptage.' });
       const code = String(req.body?.code || '').trim().toUpperCase();
       if (!code) return res.status(400).json({ error: 'Référence ou code-barres manquant.' });
+      const sentAt = Date.parse(req.body?.countedAt || '');
+      const at = Number.isFinite(sentAt) && sentAt <= Date.now() + 60_000 && sentAt >= Date.now() - 7 * 86400_000
+        ? new Date(sentAt).toISOString() : new Date().toISOString();
       let line = inv.lines.find((l) => l.ref === code || (l.barcode && l.barcode.toUpperCase() === code));
       let article = null;
       if (!line) {
@@ -936,20 +1037,24 @@ export function createInventoryRouter({
       const stockNow = (await stockAt(inv.depotNo, [ref])).get(ref)?.qty || 0;
       const by = userOf(req);
       const out = store.update(inv.id, (cur) => {
+        // Même comptage reçu deux fois en même temps : le second ne recompte pas.
+        if (opId && (cur.countOps || []).some((o) => o.id === opId)) return { line: cur.lines.find((l) => l.ref === ref) || null, duplicate: true };
         if (cur.status !== 'open') return { error: 'Cet inventaire n’est plus ouvert au comptage.', status: 409 };
         let idx = cur.lines.findIndex((l) => l.ref === ref);
         if (idx < 0) {
           cur.lines.push(lineFromArticle(article, { extra: cur.scope.type !== 'free' }));
           idx = cur.lines.length - 1;
         }
-        const r = applyCount(cur.lines[idx], { delta: req.body?.delta, set: req.body?.set }, { stockNow, by });
+        const r = applyCount(cur.lines[idx], { delta: req.body?.delta, set: req.body?.set }, { stockNow, by, at });
         if (r.error) return { error: r.error, status: 400 };
         cur.lines[idx] = r.line;
+        // 500 derniers comptages identifiés : bien au-delà de ce qu'un appareil peut avoir en attente.
+        if (opId) cur.countOps = [...(cur.countOps || []), { id: opId, ref }].slice(-500);
         return { line: r.line };
       });
       if (out.error) return res.status(out.status || 400).json({ error: out.error });
-      const view = isManager(req) ? out.line : sellerView({ blind: out.inv.blind, lines: [out.line] }).lines[0];
-      res.json({ line: view, counted: out.inv.lines.filter((l) => l.counted !== null).length, lines: out.inv.lines.length });
+      res.json({ line: out.line ? lineView(req, out.inv, out.line) : null, ...(out.duplicate ? { duplicate: true } : {}),
+        counted: out.inv.lines.filter((l) => l.counted !== null).length, lines: out.inv.lines.length });
     } catch (e) { fail(res, e, 'Comptage impossible'); }
   });
 

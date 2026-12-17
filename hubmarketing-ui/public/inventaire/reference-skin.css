@@ -391,6 +391,9 @@ body:is(:has(#moreSheet:not([hidden])), :has(.overlay .modal)) :is(#hi-chat-btn,
 .deg-badge {display:inline-block;margin-left:6px;padding:2px 8px;border-radius:999px;background:#6859A3;color:#fff;font-size:11px;font-weight:700;letter-spacing:.02em;vertical-align:middle;}
 .deg-price {color:#4d4180;font-weight:800;}
 .btn.deg-on {background:#6859A3;color:#fff;border-color:#6859A3;}
+.item.item-expo {border-left-color:#007A8A;}
+.item-expo .deg-badge, .item-expo .btn.deg-on {background:#007A8A;border-color:#007A8A;}
+.item-expo .deg-price {color:#006372;}
 .deg-input {display:flex;align-items:center;gap:8px;margin-top:10px;}
 .deg-input .field {flex:1;font-size:20px;font-weight:700;min-height:48px;}
 .deg-input span {font-weight:700;font-size:18px;min-width:20px;}
@@ -398,3 +401,11 @@ body:is(:has(#moreSheet:not([hidden])), :has(.overlay .modal)) :is(#hi-chat-btn,
 .deg-preview s {color:#5B6670;}
 .deg-preview b {color:#4d4180;font-size:20px;}
 .deg-err {color:#C4050F;font-size:14px;}
+
+/* Catalogue hors ligne (catalog.js) : état sous les filtres, bandeau quand les résultats viennent de l'appareil. */
+.catalog-state {margin:-4px 2px 0;font-size:11px;color:#64748b;}
+.catalog-state:empty {display:none;}
+.catalog-state.warn {color:#b45309;}
+.offline-note {display:flex;align-items:flex-start;gap:8px;margin-bottom:10px;color:#92400e;}
+.offline-note svg {flex:none;margin-top:1px;}
+.pending-note {border-color:#fcd34d;background:#fffbeb;}
