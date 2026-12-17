@@ -35,6 +35,11 @@ export function buildAdditionMail(add, { appUrl }) {
   };
 }
 
+export function buildTestMail({ appUrl }) {
+  const body = 'Les emails d’alerte fonctionnent pour ce compte.';
+  return { subject: 'House Insight · email de test', text: `${body}\n\nOuvrir l’application : ${appUrl}/portail/`, html: layout('Email de test', `<p>${body}</p>${button(`${appUrl}/portail/`, 'Ouvrir l’application')}`) };
+}
+
 // groups : [{ id, title, messages }]
 export function buildChatMail(groups, { appUrl, timeZone = 'Pacific/Noumea' }) {
   const count = groups.reduce((n, g) => n + g.messages.length, 0);

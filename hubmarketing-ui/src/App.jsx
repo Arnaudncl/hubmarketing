@@ -40958,6 +40958,17 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
       setState(s => ({ ...s, error: "", message: "Code retiré." }));
     } catch (e) { setState(s => ({ ...s, error: e?.message || "Retrait du code impossible." })); }
   };
+  const [mailTesting, setMailTesting] = useState(false);
+  const sendTestMail = async () => {
+    if (!current?.email || mailTesting) return;
+    setMailTesting(true);
+    setState(s => ({ ...s, error: "", message: "" }));
+    try {
+      const j = await accountsFetch(`/admin/users/${encodeURIComponent(current.username)}/test-mail`, { method: "POST", body: "{}" });
+      setState(s => ({ ...s, message: `Email de test envoyé à ${j.to} par ${j.via === "smtp" ? "SMTP" : "Microsoft 365"}.` }));
+    } catch (e) { setState(s => ({ ...s, error: e?.message || "Envoi de l’email de test impossible." })); }
+    finally { setMailTesting(false); }
+  };
   // Blocage « Trop d'essais » : minutes restantes (0 = pas bloqué).
   const lockMinutes = (u) => {
     const until = Number(locks[String(u?.username || "").toLowerCase()] || 0);
@@ -41040,7 +41051,11 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))",gap:14}}>
               <AdmField label="Nom affiché"><input value={current.displayName || ""} onChange={e => patch({ displayName: e.target.value })} placeholder="Prénom Nom" style={admInput} /></AdmField>
               <AdmField label="Email des alertes">
-                <input type="email" autoComplete="off" value={current.email || ""} onChange={e => patch({ email: e.target.value })} placeholder="Vide = aucun email" style={admInput} />
+                <div style={{display:"flex",gap:8}}>
+                  <input type="email" autoComplete="off" value={current.email || ""} onChange={e => patch({ email: e.target.value })} placeholder="Vide = aucun email" style={admInput} />
+                  {current.email && <AdmBtn onClick={sendTestMail} disabled={dirty || isNew || mailTesting}>{mailTesting ? "Envoi..." : "Tester"}</AdmBtn>}
+                </div>
+                {current.email && dirty && <span style={{fontSize:11.5,color:ADM.muted}}>Enregistrez avant de tester.</span>}
                 <span style={{fontSize:11.5,color:ADM.muted}}>Messages non lus et, pour la direction, demandes d’ajout de stock.</span>
               </AdmField>
               <AdmField label="Identifiant (login)">

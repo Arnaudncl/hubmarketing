@@ -580,6 +580,18 @@ export function createCampaignsRouter({
     log(req, 'Mot de passe défini', null, normalizeUser(req.params.username));
     res.json({ ok: true });
   });
+  // Email de test à l'adresse enregistrée du compte (router.sendTestMail : fourni par index.js).
+  router.post('/admin/users/:username/test-mail', need('admin'), async (req, res) => {
+    const username = normalizeUser(req.params.username);
+    const to = accessStore.get().users.find((u) => u.username === username)?.email;
+    if (!to) return res.status(400).json({ error: 'Aucune adresse email enregistrée pour ce compte.' });
+    if (!router.sendTestMail) return res.status(503).json({ error: 'Envoi d’emails indisponible sur ce serveur.' });
+    try {
+      const via = await router.sendTestMail({ to });
+      log(req, 'Email de test envoyé', null, username);
+      res.json({ ok: true, to, via });
+    } catch (e) { res.status(502).json({ error: `Email non envoyé : ${e.message}` }); }
+  });
   // Code PIN d'un compte (4 ou 6 chiffres, vide = retiré).
   router.post('/admin/users/:username/pin', need('admin'), (req, res) => {
     const result = accessStore.setPin(req.params.username, req.body?.pin, userFrom(req));

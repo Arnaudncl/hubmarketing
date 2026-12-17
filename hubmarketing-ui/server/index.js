@@ -37,7 +37,8 @@ import { createSageTransferClient, createDemoTransferClient } from './modules/do
 import { createInventoryRouter } from './modules/inventory/router.js';
 import { createAskSageRouter } from './modules/ask-sage/router.js';
 import { createPushService } from './modules/push/service.js';
-import { createAlertMailer } from './modules/mail/alerts.js';
+import { createAlertMailer, buildTestMail } from './modules/mail/alerts.js';
+import { readGraphMailConfig, createGraphMailSender, createMailTransport } from './modules/mail/graph-mail.js';
 import { createPasskeys } from './modules/passkeys.js';
 import {
   SAGE_DB_COOKIE,
@@ -2394,11 +2395,11 @@ app.use('/api/push', pushService.router);
 // Compte bloqué après trop d'essais (mot de passe, code, pavé H-Flow) : les administrateurs sont prévenus.
 campaignsRouter.onSecurityAlert = ({ title, body }) => pushService.notify((who) => who.permissions?.has?.('admin'), { title: `House Insight · ${title}`, body, url: '/', tag: 'security-alert' });
 campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
-// Emails d'alerte (ajouts de stock, messages non lus) : serveur SMTP du rapport d'encaissement (email-report-config.json),
-// même si l'envoi du rapport est désactivé. Seuls les comptes avec une adresse email en reçoivent.
+// Emails d'alerte (ajouts de stock, messages non lus) : Microsoft 365 (voir modules/mail/graph-mail.js), sinon serveur SMTP
+// du rapport d'encaissement (email-report-config.json), même si l'envoi du rapport est désactivé. Seuls les comptes avec une adresse email en reçoivent.
 // APP_PUBLIC_URL : adresse des liens ; CHAT_MAIL_DELAY_MIN : minutes avant l'email d'un message non lu (0 = pas d'email).
 const APP_PUBLIC_URL = String(process.env.APP_PUBLIC_URL || 'https://outils.house-store.com:4443').trim().replace(/\/+$/, '');
-const sendAlertMail = async ({ to, subject, text, html }) => {
+const sendSmtpAlert = async ({ to, subject, text, html }) => {
   const cfg = sanitizeEmailReportConfig(emailReportConfigRuntime);
   const address = String(cfg.from || cfg.smtp.user || '').trim();
   if (!address) throw new Error('Adresse expéditeur manquante (réglages email).');
@@ -2407,6 +2408,12 @@ const sendAlertMail = async ({ to, subject, text, html }) => {
     await awaitWithTimeout(transporter.sendMail({ from: { name: 'House Insight', address }, to, subject, text, html }), EMAIL_REPORT_SEND_TIMEOUT_MS, 'Délai d’envoi SMTP dépassé');
   } finally { try { transporter.close(); } catch { /* déjà fermé */ } }
 };
+const sendAlertMail = createMailTransport({
+  graphSend: createGraphMailSender(readGraphMailConfig()),
+  smtpSend: sendSmtpAlert,
+  smtpReady: () => !!String(emailReportConfigRuntime?.smtp?.host || '').trim(),
+});
+campaignsRouter.sendTestMail = ({ to }) => sendAlertMail({ to, ...buildTestMail({ appUrl: APP_PUBLIC_URL }) });
 const alertMailer = createAlertMailer({ send: sendAlertMail, recipients: campaignsRouter.mailRecipients, appUrl: APP_PUBLIC_URL, log: (entry) => campaignsRouter.log(entry) });
 const CHAT_MAIL_DELAY_MIN = Number(process.env.CHAT_MAIL_DELAY_MIN ?? 5);
 if (CHAT_MAIL_DELAY_MIN > 0) campaignsRouter.createChatMailer({ send: sendAlertMail, appUrl: APP_PUBLIC_URL, delayMs: CHAT_MAIL_DELAY_MIN * 60_000 }).start();
