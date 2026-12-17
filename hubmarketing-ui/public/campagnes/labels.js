@@ -42,6 +42,11 @@ const dimLabel = (v) => String(v).replace('.', ',');
 // Prix longs (« 1 249 900 F ») : police réduite pour rester dans la largeur de l'étiquette.
 const priceSize = (n) => { const len = formatPriceF(n).length; return len > 11 ? ' xlong' : len > 9 ? ' long' : ''; };
 
+// Article à gamme : row.gammeLabel = coloris, row.code = code-barres du coloris (à défaut, référence de l'article).
+export const codeOf = (row) => row?.code || row?.ref;
+const hasColoris = (row) => !!row?.gammeLabel && !String(row.name || '').toUpperCase().includes(String(row.gammeLabel).toUpperCase());
+export const nameOf = (row) => (hasColoris(row) ? `${row.name || ''} ${row.gammeLabel}` : row?.name || '');
+
 export const isPromo = (row) => Number(row?.remisePct) > 0
   && Number.isFinite(row?.discountedTtc) && Number.isFinite(row?.priceTtc) && row.discountedTtc < row.priceTtc;
 
@@ -119,7 +124,7 @@ function bigLabel(row, { barcode, logoUrl, campaign, image, photo: withPhoto = t
   const clearance = !deg && isClearance(row);
   const type = deg ? 'degriffe' : clearance ? 'clearance' : promo ? 'promotion' : 'standard';
   const price = promo ? row.discountedTtc : row.priceTtc;
-  const dims = shortDimensions(row);
+  const dims = [hasColoris(row) ? row.gammeLabel : '', shortDimensions(row)].filter(Boolean).join(' · ');
   const photo = withPhoto ? image(row) : '';
   const family = String(row.family || '').trim();
   // Caractéristiques de la fiche boutique (House Insight) ; à défaut, la matière Sage.
@@ -138,7 +143,7 @@ function bigLabel(row, { barcode, logoUrl, campaign, image, photo: withPhoto = t
       <div class="final-price${priceSize(price)}">${Number.isFinite(price) ? formatPriceF(price) : ''}</div>
     </div>` : ''}
     <div class="foot">
-      <div class="ref">Réf. ${esc(row.ref)}<div class="barcode">${barcode(row.ref)}</div></div>
+      <div class="ref">Réf. ${esc(row.ref)}<div class="barcode">${barcode(codeOf(row))}</div></div>
       ${row.qr ? `<div class="qr"><img src="${esc(row.qr)}" alt=""><span>Voir sur le site</span></div>` : ''}
     </div>
   </article>`;
@@ -151,10 +156,10 @@ function gondoleLabel(row, { barcode, price: withPrice = true }) {
   const kind = labelKind(row);
   return `<article class="lbl gon${kind ? ` k-${kind}` : ' plain'}${withPrice ? '' : ' np'}">
     <div class="l">
-      <div class="name">${esc(row.name)}</div>
+      <div class="name">${esc(nameOf(row))}</div>
       ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
       <div class="ref">Réf. <b>${esc(row.ref)}</b></div>
-      <div class="barcode">${barcode(row.ref)}</div>
+      <div class="barcode">${barcode(codeOf(row))}</div>
     </div>
     ${withPrice ? `<div class="r">
       ${kind ? `<div class="tag">${KIND_TAG[kind]}</div>` : ''}
@@ -172,13 +177,13 @@ function shelfLabel(row, { barcode, logoUrl, price: withPrice = true }) {
   return `<article class="lbl sh${kind ? ` k-${kind}` : ''}${withPrice ? '' : ' np'}">
     <div class="l">
       <div class="top">${logoUrl ? `<img class="logo" src="${esc(logoUrl)}" alt="House.">` : '<b class="logo-txt">House.</b>'}${kind ? `<span class="tag">${KIND_TAG[kind]}</span>` : ''}</div>
-      <div class="name">${esc(String(row.name || '').toUpperCase())}</div>
+      <div class="name">${esc(nameOf(row).toUpperCase())}</div>
     </div>
     <div class="r">
       ${promo ? `<div class="was"><s>${formatPriceF(row.priceTtc)}</s><b>${pctLabel(row.remisePct)}</b></div>` : ''}
       ${withPrice ? `<div class="price${priceSize(price)}">${Number.isFinite(price) ? formatPriceF(price) : ''}</div>` : ''}
-      <div class="barcode">${barcode(row.ref)}</div>
-      <div class="ref">${esc(row.ref)}</div>
+      <div class="barcode">${barcode(codeOf(row))}</div>
+      <div class="ref">${esc(codeOf(row))}</div>
     </div>
   </article>`;
 }
@@ -194,15 +199,15 @@ const miniPrice = (n) => (Number.isFinite(n) && n > 0 ? Math.round(n).toLocaleSt
 
 function barcodeMiniLabel(row, { barcode, logoUrl, price: withPrice = true }) {
   if (!withPrice) {
-    const title = String(row.name || '').toUpperCase() || 'ARTICLE';
+    const title = nameOf(row).toUpperCase() || 'ARTICLE';
     return `<article class="lbl bc np">
     <div class="name" style="font-size:${miniTitleSize(title).toFixed(2)}mm">${esc(title)}</div>
-    <div class="barcode">${barcode(row.ref, { mini: true, wide: true })}</div>
-    <div class="line"><b>${esc(row.ref)}</b><div class="brand">${logoUrl ? `<img src="${esc(logoUrl)}" alt="House.">` : '<b>House.</b>'}</div></div>
+    <div class="barcode">${barcode(codeOf(row), { mini: true, wide: true })}</div>
+    <div class="line"><b>${esc(codeOf(row))}</b><div class="brand">${logoUrl ? `<img src="${esc(logoUrl)}" alt="House.">` : '<b>House.</b>'}</div></div>
   </article>`;
   }
   const price = isPromo(row) ? row.discountedTtc : row.priceTtc;
-  const name = String(row.name || '').toUpperCase() || 'ARTICLE';
+  const name = nameOf(row).toUpperCase() || 'ARTICLE';
   const p = miniPrice(price);
   const priceMm = Math.min(4.6, 15 / (p.length * 0.56));
   const kind = labelKind(row);
@@ -214,7 +219,7 @@ function barcodeMiniLabel(row, { barcode, logoUrl, price: withPrice = true }) {
     <div class="band">${esc(band)}</div>
     <div class="name" style="font-size:${Math.max(1.1, Math.min(2.8, 38 / (name.length * 0.72))).toFixed(2)}mm">${esc(name)}</div>
     <div class="bot">
-      <div class="code"><div class="barcode">${barcode(row.ref, { mini: true })}</div><b>${esc(row.ref)}</b></div>
+      <div class="code"><div class="barcode">${barcode(codeOf(row), { mini: true })}</div><b>${esc(codeOf(row))}</b></div>
       <div class="r"><div class="now" style="font-size:${Math.min(4.4, 13 / (p.length * 0.56)).toFixed(2)}mm"><span>${esc(p)}</span><sup>F</sup></div>
         <div class="brand">${logoUrl ? `<img src="${esc(logoUrl)}" alt="House.">` : '<b>House.</b>'}</div></div>
     </div>
@@ -223,7 +228,7 @@ function barcodeMiniLabel(row, { barcode, logoUrl, price: withPrice = true }) {
   return `<article class="lbl bc">
     <div class="name" style="font-size:${miniTitleSize(name).toFixed(2)}mm">${esc(name)}</div>
     <div class="bot">
-      <div class="code"><div class="barcode">${barcode(row.ref, { mini: true })}</div><b>${esc(row.ref)}</b></div>
+      <div class="code"><div class="barcode">${barcode(codeOf(row), { mini: true })}</div><b>${esc(codeOf(row))}</b></div>
       <div class="r">
         <div class="price" style="font-size:${priceMm}mm"><span>${esc(p)}</span><sup>F</sup></div>
         <div class="brand">${logoUrl ? `<img src="${esc(logoUrl)}" alt="House.">` : '<b>House.</b>'}</div>

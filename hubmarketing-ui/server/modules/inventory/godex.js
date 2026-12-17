@@ -61,7 +61,7 @@ function promoLabel({ code, name, price, oldPrice, tag }) {
   const right = 330;
   const middle = (left + right) / 2;
   const modules = code128Modules(code);
-  const bar = clamp(Math.floor(148 / modules), 1, 2);
+  const bar = clamp(Math.floor(160 / modules), 1, 2); // 8 chiffres (code de coloris) : barres de 2 points
   const barW = modules * bar;
   const x0 = Math.max(180, left + barW + 10 * bar);
   if (x0 > 230) return null;
@@ -190,6 +190,13 @@ export const degriffePrice = (base, d) => {
   return Math.max(0, Math.round(d.mode === 'pct' ? b * (1 - d.value / 100) : b - d.value));
 };
 
+// Nom d'un article à gamme : désignation suivie du coloris (sauf s'il y figure déjà).
+export const colorisName = (name, label) => {
+  const n = ezText(name);
+  const c = ezText(label);
+  return !c || n.toUpperCase().includes(c.toUpperCase()) ? n : `${n} ${c}`;
+};
+
 export const sanitizeLabelLines = (lines) => {
   const out = new Map();
   for (const l of Array.isArray(lines) ? lines : []) {
@@ -199,11 +206,12 @@ export const sanitizeLabelLines = (lines) => {
     const noPrice = l?.noPrice === true;
     const degriffe = noPrice ? null : sanitizeDegriffe(l?.degriffe);
     const standard = !noPrice && !degriffe && l?.standard === true; // prix de base, hors promotion
-    const key = noPrice ? `${ref}|np` : degriffe ? `${ref}|${degriffe.mode}|${degriffe.value}` : standard ? `${ref}|std` : ref;
+    const gammeNo = Math.max(0, Math.trunc(num(l?.gammeNo))); // coloris d'un article à gamme
+    const key = `${gammeNo}|${noPrice ? `${ref}|np` : degriffe ? `${ref}|${degriffe.mode}|${degriffe.value}` : standard ? `${ref}|std` : ref}`;
     const prev = out.get(key);
-    out.set(key, { ref, degriffe, noPrice, standard, qty: clamp((prev?.qty || 0) + qty, 0, MAX_PER_REF) });
+    out.set(key, { ref, gammeNo, degriffe, noPrice, standard, qty: clamp((prev?.qty || 0) + qty, 0, MAX_PER_REF) });
   }
-  const rows = [...out.values()].map(({ ref, qty, degriffe, noPrice, standard }) => (noPrice ? { ref, qty, noPrice } : degriffe ? { ref, qty, degriffe } : standard ? { ref, qty, standard } : { ref, qty }));
+  const rows = [...out.values()].map(({ ref, gammeNo, qty, degriffe, noPrice, standard }) => ({ ref, qty, ...(gammeNo ? { gammeNo } : {}), ...(noPrice ? { noPrice } : degriffe ? { degriffe } : standard ? { standard } : {}) }));
   const total = rows.reduce((s, r) => s + r.qty, 0);
   return { rows, total, tooMany: total > MAX_COPIES };
 };

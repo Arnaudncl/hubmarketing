@@ -115,7 +115,7 @@ function renderTray() {
   tray.innerHTML = `<header class="tray-head"><h2>Panier d’impression</h2><span class="muted small">${total} étiquette${total > 1 ? 's' : ''}</span>
       <button class="icon-btn tray-close" data-tray="close" aria-label="Fermer le panier"><i class="fa-solid fa-xmark"></i></button></header>
     ${items.length ? `<ul class="tray-list">${items.map((l, i) => `<li>
-        <div class="grow"><span class="tag">${esc(l.ref)}</span><p>${esc(l.name || l.ref)}</p></div>
+        <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.gammeLabel ? `<span class="chip blue" style="margin-left:6px">${esc(l.gammeLabel)}</span>` : ''}<p>${esc(l.name || l.ref)}</p></div>
         <span class="tray-qty" aria-label="${Number(l.qty) || 0} étiquette(s)">× ${Number(l.qty) || 0}</span>
         <button class="icon-btn tray-del" data-tray="del" data-i="${i}" aria-label="Retirer ${esc(l.ref)} du panier"><i class="fa-solid fa-trash"></i></button>
       </li>`).join('')}</ul>
@@ -808,17 +808,52 @@ async function submitInventory() {
 // ── Étiquettes ───────────────────────────────────────────────────────────────
 function saveLabels() { save(LABELS_KEY, state.labels); updateBadges(); }
 // qty : nombre d'étiquettes ; set = remplace la quantité déjà dans la liste au lieu d'ajouter.
-async function addLabel(ref, qty = 1, { set = false } = {}) {
-  const existing = state.labels.find((l) => l.ref === ref && !l.degriffe);
-  if (existing) { existing.qty = set ? qty : (Number(existing.qty) || 0) + qty; saveLabels(); toast(`${ref} : ${existing.qty} étiquette(s)`); return; }
+// gammeNo : coloris d'un article à gamme ; demandé s'il n'est pas connu (une ligne par coloris).
+const sameLabel = (l, ref, gammeNo) => l.ref === ref && (l.gammeNo || null) === (gammeNo || null);
+const colorisFields = (g) => (g ? { gammeNo: g.no, gammeLabel: g.label, code: g.code || '' } : {});
+function pickColoris(a) {
+  return new Promise((resolve) => {
+    let picked = null;
+    const m = modal({
+      title: `<span class="mono">${esc(a.ref)}</span> · coloris`,
+      body: `<p style="margin:0 0 10px;font-weight:700">${esc(a.name)}</p>
+        <div class="row wrap" style="gap:8px">${a.gammes.map((g) => `<button type="button" class="btn ${g.no === a.scan?.gammeNo ? 'primary' : 'soft'}" data-coloris="${g.no}">${esc(g.label)} · ${fmtQty(Object.values(g.stocks || {}).reduce((s, n) => s + (Number(n) || 0), 0))}</button>`).join('')}</div>
+        <p class="muted small" style="margin:10px 0 0">Le nombre indique le stock, tous dépôts.</p>`,
+      foot: '<button class="btn soft" data-close>Annuler</button>',
+      onClose: () => resolve(picked),
+    });
+    m.el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-coloris]');
+      if (!b) return;
+      picked = a.gammes.find((g) => g.no === Number(b.dataset.coloris)) || null;
+      m.close();
+    });
+  });
+}
+async function addLabel(ref, qty = 1, { set = false, gammeNo = null } = {}) {
   let a = state.search.rows.find((r) => r.ref === ref);
   if (!a) {
     try { a = (await api(`/articles?q=${encodeURIComponent(ref)}`)).rows.find((r) => r.ref === ref); } catch (e) { toast(e.message, 'err'); return; }
   }
   if (!a) { toast(`${ref} introuvable.`, 'err'); return; }
-  state.labels.push({ ref: a.ref, name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true, qty });
+  let g = null;
+  if (a.gammes?.length) {
+    g = a.gammes.find((x) => x.no === gammeNo) || await pickColoris(a);
+    if (!g) return; // annulé
+  }
+  const title = g ? `${ref} ${g.label}` : ref;
+  const noCode = g && !g.code ? ' · pas de code-barres pour ce coloris dans Sage : référence de l’article imprimée' : '';
+  const existing = state.labels.find((l) => sameLabel(l, ref, g?.no) && !l.degriffe);
+  if (existing) {
+    existing.qty = set ? qty : (Number(existing.qty) || 0) + qty;
+    Object.assign(existing, colorisFields(g));
+    saveLabels();
+    toast(`${title} : ${existing.qty} étiquette(s)${noCode}`, noCode ? 'err' : 'ok');
+    return;
+  }
+  state.labels.push({ ref: a.ref, ...colorisFields(g), name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true, qty });
   saveLabels();
-  toast(`${ref} : ${qty} étiquette(s) ajoutée(s)`);
+  toast(`${title} : ${qty} étiquette(s) ajoutée(s)${noCode}`, noCode ? 'err' : 'ok');
 }
 // ── Dégriffé : remise propre à un ou plusieurs exemplaires (abîmé, exposition…), en % ou en F ──
 const degriffeText = (d) => (d.mode === 'pct' ? `-${fmtQty(d.value)} %` : `-${fmtF(d.value)}`);
@@ -835,7 +870,7 @@ function openDegriffe(i) {
   const m = modal({
     title: 'Article dégriffé',
     body: `<p style="margin:0 0 4px"><b>${esc(l.name)}</b></p>
-      <p class="muted small" style="margin:0 0 12px">Réf. ${esc(l.ref)} · prix de base ${fmtF(l.priceTtc)}${l.remisePct > 0 ? ` (la promotion Sage n’est pas cumulée)` : ''}</p>
+      <p class="muted small" style="margin:0 0 12px">Réf. ${esc(l.ref)}${l.gammeLabel ? ` · ${esc(l.gammeLabel)}` : ''} · prix de base ${fmtF(l.priceTtc)}${l.remisePct > 0 ? ` (la promotion Sage n’est pas cumulée)` : ''}</p>
       <label class="lbl">Remise</label>
       <div class="seg fill" role="group" aria-label="Type de remise">
         <button type="button" data-mode="pct" aria-pressed="${mode === 'pct'}" class="${mode === 'pct' ? 'on' : ''}">En %</button>
@@ -868,7 +903,7 @@ function openDegriffe(i) {
   el.querySelector('[data-remove]')?.addEventListener('click', () => {
     delete l.degriffe;
     // Une ligne normale du même article existe déjà : les quantités sont regroupées.
-    const twin = state.labels.find((x) => x !== l && x.ref === l.ref && !x.degriffe);
+    const twin = state.labels.find((x) => x !== l && sameLabel(x, l.ref, l.gammeNo) && !x.degriffe);
     if (twin) { twin.qty = (Number(twin.qty) || 0) + (Number(l.qty) || 0); state.labels.splice(state.labels.indexOf(l), 1); }
     saveLabels(); m.close(); renderLabels();
   });
@@ -893,7 +928,7 @@ async function refreshLabelPrices(rows) {
   const fresh = await Promise.all(rows.map(async (l) => {
     try {
       const a = (await api(`/articles?q=${encodeURIComponent(l.ref)}`)).rows.find((r) => r.ref === l.ref);
-      return a ? { ...l, name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true } : l;
+      return a ? { ...l, ...colorisFields(l.gammeNo && a.gammes?.find((g) => g.no === l.gammeNo)), name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true } : l;
     } catch { return l; }
   }));
   for (const f of fresh) for (const l of state.labels.filter((x) => x.ref === f.ref)) Object.assign(l, { name: f.name, family: f.family, priceTtc: f.priceTtc, remisePct: f.remisePct, discountedTtc: f.discountedTtc, clearance: f.clearance });
@@ -904,21 +939,25 @@ async function refreshLabelPrices(rows) {
 // Bouton étiquette d'une fiche Stock : imprimer tout le stock ou choisir la quantité.
 // L'impression Godex est limitée à 99 étiquettes par référence (serveur).
 const LABEL_MAX = 99;
-function chooseLabelQty(ref) {
+async function chooseLabelQty(ref) {
   const a = state.search.rows.find((r) => r.ref === ref);
   if (!a) { addLabel(ref); return; }
+  // Article à gamme : coloris d'abord (celui du scan est mis en avant), puis quantité sur le stock du coloris.
+  const g = a.gammes?.length ? await pickColoris(a) : null;
+  if (a.gammes?.length && !g) return;
+  const stocks = g ? g.stocks : a.stocks;
   const whole = (n) => Math.max(0, Math.floor(Number(n) || 0));
   const clamp = (n) => Math.min(LABEL_MAX, Math.max(1, Math.round(Number(n) || 1)));
   const depot = document.getElementById('sale-depot-' + ref)?.value || state.me.depots[0];
-  const depotStock = whole(a.stocks?.[depot]);
-  const allStock = state.me.depots.reduce((s, d) => s + whole(a.stocks?.[d]), 0);
-  const already = Number(state.labels.find((l) => l.ref === ref)?.qty) || 0;
+  const depotStock = whole(stocks?.[depot]);
+  const allStock = state.me.depots.reduce((s, d) => s + whole(stocks?.[d]), 0);
+  const already = Number(state.labels.find((l) => sameLabel(l, ref, g?.no) && !l.degriffe)?.qty) || 0;
   let qty = 1;
   const stockBtn = (n, label) => `<button type="button" class="btn ${n ? 'primary' : 'soft'}" data-stock="${Math.min(n, LABEL_MAX)}" ${n ? '' : 'disabled'} style="width:100%;justify-content:space-between;margin-bottom:8px">
       <span><i class="fa-solid fa-boxes-stacked"></i> ${label}</span><b>${n ? `${Math.min(n, LABEL_MAX)} étiquette(s)${n > LABEL_MAX ? ` (max, stock ${n})` : ''}` : 'stock 0'}</b></button>`;
   const m = modal({
     title: `<span class="mono">${esc(ref)}</span> · étiquettes`,
-    body: `<p style="margin:0 0 4px;font-weight:700">${esc(a.name)}</p>
+    body: `<p style="margin:0 0 4px;font-weight:700">${esc(a.name)}${g ? ` <span class="chip blue">${esc(g.label)}</span>` : ''}</p>
       <p class="muted small" style="margin:0 0 12px">${already ? `Déjà <b>${already}</b> dans la liste : la quantité sera remplacée.` : 'Combien d\'étiquettes imprimer ?'}</p>
       ${stockBtn(depotStock, `Tout le stock ${esc(depot)}`)}
       ${state.me.depots.length > 1 && allStock !== depotStock ? stockBtn(allStock, 'Tout le stock (tous dépôts)') : ''}
@@ -931,7 +970,7 @@ function chooseLabelQty(ref) {
     foot: '<button class="btn soft" data-close>Annuler</button><button class="btn primary" data-ok>Ajouter</button>',
   });
   const input = m.el.querySelector('#labelQty');
-  const done = (n) => { m.close(); addLabel(ref, clamp(n), { set: true }); };
+  const done = (n) => { m.close(); addLabel(ref, clamp(n), { set: true, gammeNo: g?.no }); };
   input.addEventListener('input', () => { qty = clamp(input.value); });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); done(qty); } });
   m.el.addEventListener('click', (e) => {
@@ -964,7 +1003,7 @@ const choicesText = (l) => {
 const godexLines = (items) => items.flatMap((l) => {
   const c = labelChoices(l);
   return ['', 'std', 'np'].map((k) => ({ k, qty: c.filter((x) => x === k).length })).filter((x) => x.qty)
-    .map(({ k, qty }) => ({ ref: l.ref, qty, ...(k === 'np' ? { noPrice: true } : l.degriffe ? { degriffe: l.degriffe } : k === 'std' ? { standard: true } : {}) }));
+    .map(({ k, qty }) => ({ ref: l.ref, ...(l.gammeNo ? { gammeNo: l.gammeNo } : {}), qty, ...(k === 'np' ? { noPrice: true } : l.degriffe ? { degriffe: l.degriffe } : k === 'std' ? { standard: true } : {}) }));
 });
 // Aperçu Godex : pastilles et choix global repris dans la liste, puis impression telle qu'affichée.
 function previewGodex() {
@@ -1036,7 +1075,7 @@ function renderLabels() {
     ${state.labels.length ? state.labels.map((l, i) => `
       <article class="item${l.degriffe ? ' item-deg' : ''}">
         <div class="row between" style="align-items:flex-start">
-          <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.degriffe ? `<span class="deg-badge">Dégriffé ${esc(degriffeText(l.degriffe))}</span>` : ''}${labelFmtOf(l) === 'barcode' && choicesText(l) ? `<span class="tag" style="margin-left:6px">${esc(choicesText(l))}</span>` : ''}<h3>${esc(l.name)}</h3></div>
+          <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.gammeLabel ? `<span class="chip blue" style="margin-left:6px">${esc(l.gammeLabel)}</span>` : ''}${l.gammeNo && !l.code ? '<span class="chip red" style="margin-left:6px">Coloris sans code-barres</span>' : ''}${l.degriffe ? `<span class="deg-badge">Dégriffé ${esc(degriffeText(l.degriffe))}</span>` : ''}${labelFmtOf(l) === 'barcode' && choicesText(l) ? `<span class="tag" style="margin-left:6px">${esc(choicesText(l))}</span>` : ''}<h3>${esc(l.name)}</h3></div>
           <div class="price">${l.degriffe ? degriffePriceHtml(l) : priceHtml(l)}</div>
         </div>
         ${o.mode === 'sheet' ? `<label class="item-format"><span>Format</span>
@@ -1082,7 +1121,7 @@ function renderLabels() {
     const a = lqRows.find((r) => r.ref === b.dataset.lref);
     if (a) state.search.rows = [a, ...state.search.rows.filter((r) => r.ref !== a.ref)];
     lq.value = ''; showLabelResults(null);
-    await addLabel(b.dataset.lref);
+    await addLabel(b.dataset.lref, 1, { gammeNo: a?.scan?.gammeNo });
     if (state.tab === 'etiquettes') { renderLabels(); $('#lq')?.focus(); }
   });
   $('#lqResults').addEventListener('keydown', (e) => {
@@ -1114,7 +1153,8 @@ function showLabelResults(rows) {
   if (rows.error) { box.innerHTML = `<p class="lq-note err">${esc(rows.error)}</p>`; return; }
   lqRows = rows;
   if (!rows.length) { box.innerHTML = '<p class="lq-note">Aucun article trouvé. Essayez un autre mot ou la référence.</p>'; return; }
-  const inList = new Map(state.labels.map((l) => [l.ref, Number(l.qty) || 0]));
+  const inList = new Map();
+  for (const l of state.labels) inList.set(l.ref, (inList.get(l.ref) || 0) + (Number(l.qty) || 0));
   box.innerHTML = rows.slice(0, 30).map((a) => `<button type="button" role="option" data-lref="${esc(a.ref)}">
       <span class="grow"><span class="tag">${esc(a.ref)}</span><b>${esc(a.name)}</b>${inList.has(a.ref) ? `<small>Déjà dans la liste : ${inList.get(a.ref)}</small>` : ''}</span>
       <span class="price">${priceHtml(a)}</span><i class="fa-solid fa-plus"></i>
@@ -1131,7 +1171,7 @@ async function addLabelFromCode(code) {
     if ($('#lq')) { $('#lq').value = ''; showLabelResults(null); }
     state.search.rows = [a, ...state.search.rows.filter((r) => r.ref !== a.ref)];
     beep(true);
-    await addLabel(a.ref);
+    await addLabel(a.ref, 1, { gammeNo: a.scan?.gammeNo });
     if (state.tab === 'etiquettes') renderLabels();
   } catch (e) { toast(e.message, 'err'); }
 }

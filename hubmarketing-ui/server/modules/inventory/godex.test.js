@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGodexLabel, buildGodexJob, code128Modules, sanitizeLabelLines, titleLayout, formatPriceF, degriffePrice } from './godex.js';
+import { colorisName, buildGodexLabel, buildGodexJob, code128Modules, sanitizeLabelLines, titleLayout, formatPriceF, degriffePrice } from './godex.js';
 
 test('étiquette EZPL : format, texte, code-barres, prix', () => {
   const ez = buildGodexLabel({ ref: '110002', name: 'Canapé Monaco', price: 299900, copies: 2 });
@@ -78,4 +78,20 @@ test('Godex : lignes dégriffées séparées, prix sur la base Sage et mention �
   const job = buildGodexLabel({ ref: '320009', name: 'MATELAS EROS', price: 32900, mention: 'Dégriffé' });
   assert.ok(job.includes(',DÉGRIFFÉ') && !job.includes('Bien chez nous'));
   assert.ok(buildGodexLabel({ ref: '320009', name: 'MATELAS EROS', price: 42900 }).includes('Bien chez nous'));
+});
+
+test('article à gamme : une ligne par coloris, nom avec coloris, code du coloris bien lisible', () => {
+  const { rows, total } = sanitizeLabelLines([{ ref: '000023', gammeNo: 498, qty: 2 }, { ref: '000023', gammeNo: 499, qty: 1 }, { ref: '000023', gammeNo: '498', qty: 1 }, { ref: '000023', gammeNo: 498, qty: 1, noPrice: true }]);
+  assert.deepEqual(rows, [{ ref: '000023', qty: 3, gammeNo: 498 }, { ref: '000023', qty: 1, gammeNo: 499 }, { ref: '000023', qty: 1, gammeNo: 498, noPrice: true }]);
+  assert.equal(total, 5);
+  const name = colorisName("TAIE D'OREILLER HB 65X65 (X2)", 'ROSE CLAIR');
+  assert.equal(name, "TAIE D'OREILLER HB 65X65 (X2) ROSE CLAIR");
+  assert.equal(colorisName('COUETTE BLANC 140', 'Blanc'), 'COUETTE BLANC 140');
+  const label = { ref: '00002317', name, price: 1432, oldPrice: 1790 };
+  // Barres de 2 points au moins, avec prix, en promotion et sans prix.
+  for (const x of [{}, { mention: 'Promo' }, { showPrice: false }]) {
+    const ez = buildGodexLabel({ ...label, ...x });
+    assert.match(ez, /BQ,\d+,\d+,([23]),\1,\d+,0,0,00002317/);
+    assert.ok(ez.includes('ROSE CLAIR'));
+  }
 });

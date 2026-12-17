@@ -20,7 +20,7 @@ import {
   additionSellerView, additionSummary,
 } from './additions.js';
 import { SAGE_PROMOS_SQL, groupSagePromos, clearanceRefs, localYmd } from '../campaigns/sage-promos.js';
-import { buildGodexJob, degriffePrice, sanitizeLabelLines, sendRaw } from './godex.js';
+import { buildGodexJob, colorisName, degriffePrice, sanitizeLabelLines, sendRaw } from './godex.js';
 import { createPrintersStore, renderPdfWithEdge, sanitizeSheetHtml, sendPdfToPrinter } from './printers.js';
 
 const CACHE_MS = 30 * 60 * 1000;
@@ -209,6 +209,22 @@ export function createInventoryRouter({
   const enumCodeSql = (alias, param) => `EXISTS (SELECT 1 FROM ${enumRefTable} en WHERE en.AR_Ref = ${alias}.AR_Ref AND (
     UPPER(LTRIM(RTRIM(CAST(en.AE_CodeBarre AS NVARCHAR(64))))) = ${param} OR UPPER(LTRIM(RTRIM(CAST(en.AE_Ref AS NVARCHAR(64))))) = ${param}))`;
 
+  // Code à imprimer pour chaque coloris : code-barres de gamme, à défaut référence énumérée. Map « REF|AG_No » -> code.
+  const colorisCodes = async (refs) => {
+    const out = new Map();
+    for (const part of chunks([...new Set(refs)])) {
+      if (!part.length) continue;
+      const params = {};
+      const rows = await runQuery(`
+        SELECT UPPER(LTRIM(RTRIM(CAST(en.AR_Ref AS NVARCHAR(64))))) AS ref, TRY_CONVERT(int, en.AG_No1) AS no,
+          LTRIM(RTRIM(CAST(en.AE_CodeBarre AS NVARCHAR(64)))) AS barcode, LTRIM(RTRIM(CAST(en.AE_Ref AS NVARCHAR(64)))) AS enumRef
+        FROM ${enumRefTable} en
+        WHERE UPPER(LTRIM(RTRIM(CAST(en.AR_Ref AS NVARCHAR(64))))) IN (${inList(params, 'r', part)}) AND ISNULL(en.AG_No2, 0) = 0`, params);
+      for (const r of rows || []) out.set(`${r.ref}|${Number(r.no)}`, r.barcode || r.enumRef || '');
+    }
+    return out;
+  };
+
   // Article par référence ou code-barres exact (scan), coloris de gamme compris.
   const findArticle = async (code, db = '') => {
     const exact = await canonicalScanCode(String(code || '').trim().toUpperCase().slice(0, 64), runOn(db));
@@ -344,6 +360,8 @@ export function createInventoryRouter({
           const d = dep.find((x) => x.no === Number(g.DE_No));
           if (d) byNo.get(no).stocks[d.name] = num(g.qty);
         }
+        const codes = await colorisCodes(gammeRefs).catch(() => new Map());
+        for (const [ref, byNo] of coloris) for (const g of byNo.values()) g.code = codes.get(`${ref}|${g.no}`) || '';
       }
       const scannedLabel = scanned ? (coloris.get(scanned.ref)?.get(scanned.gammeNo)?.label
         || (await gammesOf(scanned.ref, 0, '').catch(() => [])).find((g) => g.no === scanned.gammeNo)?.label || '') : '';
@@ -410,7 +428,7 @@ export function createInventoryRouter({
   });
 
   // Étiquettes code-barres 42,5 × 18 imprimées par le serveur sur la Godex réseau (le téléphone n'imprime pas).
-  // Corps : { lines: [{ ref, qty, noPrice?, standard? }], roll: { labelHeightMm, gapMm, offsetXMm, offsetYMm } }. Nom et prix relus dans Sage.
+  // Corps : { lines: [{ ref, gammeNo?, qty, noPrice?, standard? }], roll: { labelHeightMm, gapMm, offsetXMm, offsetYMm } }. Nom et prix relus dans Sage.
   router.get('/labels/printer', need('labels.print', 'Votre compte ne peut pas imprimer d’étiquettes.'), (_req, res) => {
     res.json({ available: !!labelPrinter?.host, name: labelPrinter?.name || 'Godex G300', host: labelPrinter?.host || '' });
   });
@@ -430,20 +448,32 @@ export function createInventoryRouter({
       }
       const missing = rows.filter((r) => !found.has(r.ref)).map((r) => r.ref);
       if (missing.length) return res.status(404).json({ error: `Introuvable dans Sage : ${missing.join(', ')}` });
+      // Articles à gamme : nom avec le coloris et code-barres du coloris (à défaut, référence de l'article).
+      const gammeRows = rows.filter((r) => r.gammeNo);
+      const codes = gammeRows.length ? await colorisCodes(gammeRows.map((r) => r.ref)) : new Map();
+      const labels = new Map();
+      for (const ref of new Set(gammeRows.map((r) => r.ref))) {
+        for (const g of await gammesOf(ref, 0, '')) labels.set(`${ref}|${g.no}`, g.label);
+      }
+      const unknown = gammeRows.filter((r) => !labels.has(`${r.ref}|${r.gammeNo}`)).map((r) => r.ref);
+      if (unknown.length) return res.status(404).json({ error: `Coloris introuvable dans Sage : ${[...new Set(unknown)].join(', ')}` });
       const promos = await activePromos();
       const items = rows.map((r) => {
-        const a = found.get(r.ref);
+        const article = found.get(r.ref);
+        const gk = `${r.ref}|${r.gammeNo}`;
+        const a = r.gammeNo ? { ...article, name: colorisName(article.name, labels.get(gk)) } : article;
+        const code = (r.gammeNo && codes.get(gk)) || r.ref;
         const remise = r.standard ? 0 : promos.get(r.ref) || 0;
         const price = num(a.price);
-        if (r.noPrice) return { ref: r.ref, name: a.name, price, copies: r.qty, showPrice: false };
+        if (r.noPrice) return { ref: code, name: a.name, price, copies: r.qty, showPrice: false };
         // Dégriffé : remise de l'exemplaire sur le prix de base (remplace la promotion Sage).
-        if (r.degriffe) return { ref: r.ref, name: a.name, price: degriffePrice(price, r.degriffe), oldPrice: price, copies: r.qty, mention: 'Dégriffé' };
+        if (r.degriffe) return { ref: code, name: a.name, price: degriffePrice(price, r.degriffe), oldPrice: price, copies: r.qty, mention: 'Dégriffé' };
         const mention = r.standard ? '' : promos.clearance?.has(r.ref) ? 'Déstockage' : remise ? 'Promo' : '';
-        return { ref: r.ref, name: a.name, price: remise ? Math.round(price * (1 - remise / 100)) : price, oldPrice: price, copies: r.qty, mention };
+        return { ref: code, name: a.name, price: remise ? Math.round(price * (1 - remise / 100)) : price, oldPrice: price, copies: r.qty, mention };
       });
       const roll = req.body?.roll && typeof req.body.roll === 'object' ? req.body.roll : {};
       await sendToPrinter({ host: labelPrinter.host, port: labelPrinter.port || 9100, data: buildGodexJob(items, roll) });
-      log({ user: userOf(req), action: 'Étiquettes · impression Godex', campaignName: '', detail: `${total} étiquette(s) : ${rows.map((r) => `${r.ref}×${r.qty}${r.noPrice ? ' sans prix' : ''}`).join(', ')}`.slice(0, 500) });
+      log({ user: userOf(req), action: 'Étiquettes · impression Godex', campaignName: '', detail: `${total} étiquette(s) : ${rows.map((r) => `${r.ref}${r.gammeNo ? ` ${labels.get(`${r.ref}|${r.gammeNo}`)}` : ''}×${r.qty}${r.noPrice ? ' sans prix' : ''}`).join(', ')}`.slice(0, 500) });
       res.json({ ok: true, printed: total, printer: labelPrinter.name || 'Godex G300' });
     } catch (e) { fail(res, e, 'Impression impossible'); }
   });
