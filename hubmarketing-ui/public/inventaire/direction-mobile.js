@@ -33,6 +33,10 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
       st.error = '';
     } catch (e) { st.error = e.message; }
     st.loading = false;
+    // Lien d'un email : la demande d'ajout s'ouvre dès que l'onglet est chargé.
+    const wanted = st.wanted;
+    st.wanted = '';
+    if (st.active && wanted && !st.error) { openAddReview(wanted); return; }
     if (st.active) render();
   }
   const close = () => { st.active = false; };
@@ -316,5 +320,5 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
     else if (dir === 'recount') recount();
   });
 
-  return { open, close, render };
+  return { open, close, render, openAdditionNext: (id) => { st.wanted = id; } };
 }

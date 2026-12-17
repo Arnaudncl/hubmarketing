@@ -103,6 +103,11 @@ export function createChatStore({ dataDir }) {
       const fresh = load(id).filter((m) => m.at > since && m.from !== username);
       return { unread: fresh.length, mentions: fresh.filter((m) => m.mentions?.includes(username)).length };
     },
+    // Messages des autres non lus, du plus ancien au plus récent (emails d'alerte).
+    unreadMessages(id, username) {
+      const since = reads[username]?.[id] || '';
+      return load(id).filter((m) => m.at > since && m.from !== username);
+    },
     append(id, message) {
       load(id).push(message);
       fs.appendFileSync(convFile(id), `${JSON.stringify(message)}\n`, 'utf8');

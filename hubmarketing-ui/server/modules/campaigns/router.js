@@ -20,7 +20,7 @@ import { resolveCampaignOverlaps, withoutRefs } from './overlap.js';
 import {
   PERMISSIONS, PASSWORD_MIN_LENGTH, createAccessStore, resolveAccess, checkItemsChange, publicAccess,
   normalizeUser, verifyPassword, signSession, verifySession, isStoreRole, storeVisible, stripMargins, PREPARATION_PERMISSIONS,
-  PIN_PATTERN,
+  PIN_PATTERN, cleanEmail,
 } from './access.js';
 import QRCode from 'qrcode';
 import { buildDashboard } from './dashboard.js';
@@ -36,7 +36,8 @@ import {
 import { sanitizeStrategy } from './strategy.js';
 import { parseSelectionWorkbook, sanitizeHouseExport, buildHouseXlsx } from './house-xlsx.js';
 import { stockAgeEntry, createCoverageStore } from './coverage.js';
-import { createChatStore, createChatRouter } from './chat.js';
+import { createChatStore, createChatRouter, dmId } from './chat.js';
+import { createChatMailer } from '../mail/alerts.js';
 
 const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
 const IMPORT_MAX_BYTES = 25 * 1024 * 1024;
@@ -232,20 +233,39 @@ export function createCampaignsRouter({
   // Messagerie interne : tous les comptes actifs, quelle que soit l'application (administrateurs CAMPAIGNS_ADMINS compris).
   // Fils de campagne : seulement pour qui a accès aux campagnes ; l'équipe de vente ne voit pas les brouillons.
   const campaignsAccess = (who) => !!who && (who.permissions.has('admin') || (canAccessApp(who, 'campaigns') && who.permissions.has('view')));
+  const chatStore = createChatStore({ dataDir });
+  const listMembers = () => {
+    const access = accessStore.get();
+    const names = new Set([...(access.users || []).filter((u) => u.active !== false).map((u) => u.username), ...envAdmins.map(normalizeUser)]);
+    return [...names].map((name) => resolveAccess(access, name, { envAdmins }))
+      .filter(Boolean)
+      .map((who) => ({ username: who.username, displayName: who.displayName || who.username }));
+  };
+  const listCampaigns = (req) => {
+    if (!req) return store.list();
+    if (!campaignsAccess(req.campaignUser)) return [];
+    return storeUser(req) ? store.list().filter(storeVisible) : store.list();
+  };
+  // Emails d'alerte : comptes actifs dont l'administrateur a saisi l'adresse.
+  router.mailRecipients = () => {
+    const access = accessStore.get();
+    return access.users.filter((u) => u.active && u.email)
+      .map((u) => ({ who: resolveAccess(access, u.username, { envAdmins }), email: u.email })).filter((r) => r.who);
+  };
+  // Messages restés non lus envoyés par email ; send et adresse publique fournis par index.js.
+  router.createChatMailer = (options) => createChatMailer({
+    dataDir, store: chatStore, recipients: router.mailRecipients,
+    conversationsFor: (who) => [
+      { id: 'general', kind: 'general', title: 'Général' },
+      ...listMembers().filter((m) => m.username !== who.username).map((m) => ({ id: dmId(who.username, m.username), kind: 'dm', title: `Message privé de ${m.displayName}` })),
+      ...listCampaigns({ campaignUser: who }).map((c) => ({ id: `campaign-${c.id}`, kind: 'campaign', title: `Campagne « ${c.name} »` })),
+    ],
+    ...options,
+  });
   router.use('/chat', createChatRouter({
-    store: createChatStore({ dataDir }),
-    listMembers: () => {
-      const access = accessStore.get();
-      const names = new Set([...(access.users || []).filter((u) => u.active !== false).map((u) => u.username), ...envAdmins.map(normalizeUser)]);
-      return [...names].map((name) => resolveAccess(access, name, { envAdmins }))
-        .filter(Boolean)
-        .map((who) => ({ username: who.username, displayName: who.displayName || who.username }));
-    },
-    listCampaigns: (req) => {
-      if (!req) return store.list();
-      if (!campaignsAccess(req.campaignUser)) return [];
-      return storeUser(req) ? store.list().filter(storeVisible) : store.list();
-    },
+    store: chatStore,
+    listMembers,
+    listCampaigns,
     isAdmin: (req) => req.campaignUser.permissions.has('admin'),
     log,
     logChat: (req, action, detail) => accessStore.log({ user: userFrom(req), action, detail }),
@@ -592,6 +612,8 @@ export function createCampaignsRouter({
       const incomingRoles = req.body?.roles || {};
       const incomingUsers = Array.isArray(req.body?.users) ? req.body.users : [];
       if (incomingUsers.some(u => !incomingRoles[u.role] && !['admin','lecture','vendeur'].includes(u.role))) return res.status(400).json({error:'Un rôle utilisé par un compte ne peut pas être supprimé.'});
+      const badEmail = incomingUsers.find(u => String(u?.email || '').trim() && !cleanEmail(u.email));
+      if (badEmail) return res.status(400).json({error:`Adresse email invalide pour le compte « ${badEmail.username} ».`});
       const self = incomingUsers.find(u => normalizeUser(u.username) === req.campaignUser.username);
       if (req.campaignUser.auth === 'local' && (!self || self.active === false || !(self.role === 'admin' || incomingRoles[self.role]?.permissions?.includes('admin')))) return res.status(400).json({error:'Vous ne pouvez pas retirer votre propre accès administrateur.'});
       const saved = accessStore.save(req.body, userFrom(req));

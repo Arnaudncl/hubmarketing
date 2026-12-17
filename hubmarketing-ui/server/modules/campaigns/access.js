@@ -117,6 +117,9 @@ const str = (v, max = 80) => String(v ?? '').trim().slice(0, max);
 // "HOUSE\amat.arnaud" ou "amat.arnaud@house-store.com" -> "amat.arnaud"
 export const normalizeUser = (v) => str(v, 120).toLowerCase().replace(/\//g, '\\').split('\\').pop().split('@')[0];
 
+// Adresse des emails d'alerte d'un compte ('' = aucun email).
+export const cleanEmail = (v) => { const s = str(v, 160).toLowerCase(); return /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[a-z]{2,}$/.test(s) ? s : ''; };
+
 export function sanitizeAccess(raw) {
   const roles = {};
   const srcRoles = raw?.roles && typeof raw.roles === 'object' ? raw.roles : {};
@@ -157,6 +160,8 @@ export function sanitizeAccess(raw) {
     const user = { username, displayName: str(u?.displayName, 80), role, active: u?.active !== false, auth, applicationOverrides: applicationFlags(u?.applicationOverrides) };
     if (auth === 'local' && typeof u?.passwordHash === 'string' && u.passwordHash.startsWith('scrypt$')) user.passwordHash = u.passwordHash;
     if (auth === 'local' && typeof u?.pinHash === 'string' && u.pinHash.startsWith('scrypt$')) user.pinHash = u.pinHash;
+    const email = cleanEmail(u?.email);
+    if (email) user.email = email;
     // Profil H-Flow propre au compte (absent = celui du rôle).
     if (HFlowRoles.includes(u?.hflowRole)) user.hflowRole = u.hflowRole;
     // Menus de l'interface principale visibles pour ce compte (absent = menus par défaut du rôle, côté interface).
@@ -230,7 +235,7 @@ export function createAccessStore({ dataDir }) {
         }])),
         users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => {
           const prev = existing.get(normalizeUser(u?.username));
-          return { ...u, passwordHash: prev?.passwordHash, pinHash: prev?.pinHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus,
+          return { ...u, passwordHash: prev?.passwordHash, pinHash: prev?.pinHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus, email: u?.email ?? prev?.email,
             applicationOverrides: u?.applicationOverrides && typeof u.applicationOverrides === 'object' ? u.applicationOverrides : prev?.applicationOverrides };
         }),
       };

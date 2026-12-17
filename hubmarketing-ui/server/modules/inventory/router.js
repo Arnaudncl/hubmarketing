@@ -58,6 +58,8 @@ export function createInventoryRouter({
   stockEntry = null,
   // Notifications push : notify(match(who), { title, body, url, tag }, { exclude }) ; ne bloque jamais l'action.
   notify = () => {},
+  // Email à la direction pour un ajout de quantité : mailAddition(add, match(who), { exclude }) ; ne bloque jamais l'envoi.
+  mailAddition = () => {},
   // Godex G300 réseau (étiquettes code-barres 42,5 × 18) : { host, port } ; null = impression serveur indisponible.
   labelPrinter = null,
   sendToPrinter = sendRaw,
@@ -722,6 +724,7 @@ export function createInventoryRouter({
         body: `${by} · ${add.depot}${db === mainDatabase() ? '' : ` (${db})`} · ${lines.length} article(s), +${lines.reduce((s, l) => s + l.qty, 0)}${noPu.length ? ` · ${noPu.length} sans PU HT` : ''}`,
         tag: `addition-${add.id}`,
       });
+      mailAddition(add, isDirection, { exclude: req.invUser.username });
       res.json({ ...additionSummary(add), noPuRefs: noPu.map((l) => l.ref) });
     } catch (e) { fail(res, e, 'Envoi impossible'); }
   });

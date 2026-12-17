@@ -41039,6 +41039,10 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
           >
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))",gap:14}}>
               <AdmField label="Nom affiché"><input value={current.displayName || ""} onChange={e => patch({ displayName: e.target.value })} placeholder="Prénom Nom" style={admInput} /></AdmField>
+              <AdmField label="Email des alertes">
+                <input type="email" autoComplete="off" value={current.email || ""} onChange={e => patch({ email: e.target.value })} placeholder="Vide = aucun email" style={admInput} />
+                <span style={{fontSize:11.5,color:ADM.muted}}>Messages non lus et, pour la direction, demandes d’ajout de stock.</span>
+              </AdmField>
               <AdmField label="Identifiant (login)">
                 <input
                   value={current.username}

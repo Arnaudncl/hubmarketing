@@ -1441,10 +1441,17 @@ document.addEventListener('keydown', (e) => {
   // DOCK : transferts entre dépôts, pour tous les comptes Magasin.
   if (hasStore) { dockTab = createDockTab({ view }); $('#navDock').hidden = false; }
   layoutNav();
-  const requested = new URLSearchParams(location.search).get('tab');
+  const query = new URLSearchParams(location.search);
+  const requested = query.get('tab');
+  // Lien d'un email : ouvre la demande d'ajout (direction : écran de contrôle ; vendeur : détail).
+  const additionId = query.get('addition');
   if (!hasStore || (requested === 'inventaires' && hasInventory)) state.tab = 'inventaires';
   else if (requested === 'dock' && hasStore) state.tab = 'dock';
   setTab(state.tab);
+  if (additionId && hasInventory) {
+    history.replaceState(null, '', location.pathname);
+    if (isDirection) { directionTab.openAdditionNext(additionId); setTab('direction'); } else showAddition(additionId);
+  }
   refreshList();
   setInterval(() => { if (!document.hidden && !state.current) refreshList(); }, 60000);
 })();
