@@ -53,6 +53,18 @@ async function networkFirst(request, url, timeoutMs = 0) {
 const OFFLINE_HTML = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hors ligne</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0c121f;color:#e2e8f0;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:24px}b{display:block;font-size:20px;margin-bottom:8px;color:#fff}button{margin-top:18px;font:inherit;font-weight:600;border:0;border-radius:12px;padding:10px 18px;background:#d8b37f;color:#111;cursor:pointer}</style></head>
 <body><div><b>Serveur injoignable</b>Vérifiez que l’appareil est connecté au Wi-Fi du magasin.<br><button onclick="location.reload()">Réessayer</button></div></body></html>`;
+// L'appli installée s'ouvre sur le portail (start_url /portail/?source=app). Sans réseau, le portail ne peut
+// rien afficher : on ouvre House Store depuis l'appareil (stock, étiquettes et comptages hors ligne).
+const isAppStart = (url) => url.pathname === '/' || url.pathname === '/portail' || url.pathname === '/portail/';
+async function openStart(request) {
+  try {
+    const pending = fetch(request);
+    return await Promise.race([pending, new Promise((_, reject) => setTimeout(() => reject(new Error('Réseau trop lent')), NAV_TIMEOUT_MS))]);
+  } catch {
+    if (await (await caches.open(SHELL_CACHE)).match('/inventaire/')) return Response.redirect('/inventaire/', 302);
+    return offlinePage();
+  }
+}
 const offlinePage = () => new Response(OFFLINE_HTML, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 self.addEventListener('fetch', (event) => {
   const { request } = event;
@@ -60,7 +72,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (request.mode === 'navigate') {
-    event.respondWith(isShellPage(url) ? networkFirst(request, url, NAV_TIMEOUT_MS).catch(offlinePage) : fetch(request).catch(offlinePage));
+    event.respondWith(isShellPage(url) ? networkFirst(request, url, NAV_TIMEOUT_MS).catch(offlinePage)
+      : isAppStart(url) ? openStart(request) : fetch(request).catch(offlinePage));
     return;
   }
   if (isShellFile(url)) event.respondWith(networkFirst(request, url));
