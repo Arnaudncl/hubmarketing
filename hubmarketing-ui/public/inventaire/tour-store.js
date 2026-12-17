@@ -12,7 +12,7 @@
 
   const register = () => window.hiTour.register('store', {
     title: 'House Store',
-    invite: 'Stock, vente, inventaires : découvrez l’essentiel en une minute.',
+    invite: 'Stock, vente, étiquettes, inventaires : découvrez l’essentiel en une minute.',
     // Prête : l'application est chargée et le compte connecté (pas l'écran de connexion).
     ready: () => shown($('.bottomnav')) && !$('#lgPass') && !/Connexion/.test($('#who')?.textContent || ''),
     onEnd: () => {
@@ -29,7 +29,12 @@
       {
         target: '.bottomnav',
         title: 'Les onglets',
-        text: 'En bas sur téléphone, à gauche sur ordinateur : <b>Stock</b>, <b>Vente</b>, <b>Inventaire</b>, <b>Suivi Docs</b>… selon les droits de votre compte. Touchez un onglet pour changer d’écran.',
+        text: 'En bas sur téléphone, à gauche sur ordinateur : <b>Stock</b>, <b>Vente</b>, <b>Étiquettes</b>, <b>Inventaire</b>, <b>Suivi Docs</b>… selon les droits de votre compte. Touchez un onglet pour changer d’écran.',
+      },
+      {
+        target: '#navMore',
+        title: 'Plus d’onglets',
+        text: 'Sur téléphone, les onglets qui ne tiennent pas dans la barre sont rangés ici. Touchez <b>Plus</b> pour les voir.',
       },
       {
         target: '#q',
@@ -53,19 +58,19 @@
         target: '#stockDepot',
         before: tab('stock'),
         title: 'Dépôt actif',
-        text: 'Choisissez le dépôt qui vous intéresse : il sert de dépôt par défaut pour ajouter un article à la vente.',
+        text: 'Choisissez le dépôt qui vous intéresse : il sert de dépôt par défaut pour ajouter un article à la vente.\nCochez <b>En stock</b> à côté pour masquer les articles en rupture.',
       },
       {
         target: '#results .item',
         before: tab('stock'),
         title: 'La fiche article',
-        text: 'Pour chaque article : la <b>référence</b>, le <b>prix TTC</b> (barré en rouge s’il y a une promotion) et le <b>stock par dépôt</b>. Un chiffre grisé = rupture dans ce dépôt.',
+        text: 'Pour chaque article : la <b>référence</b>, le <b>prix TTC</b> (barré en rouge s’il y a une promotion) et le <b>stock par dépôt</b>. Un chiffre grisé = rupture dans ce dépôt.\nPour un article à gamme, le détail par <b>coloris</b> s’affiche aussi.',
       },
       {
         target: '#results .item [data-act="add-label"]',
         before: tab('stock'),
         title: 'Imprimer une étiquette',
-        text: 'Ajoute l’article à la liste d’étiquettes à imprimer. Le bouton <b>Étiquettes</b> en haut de la liste ouvre la planche à imprimer.',
+        text: 'Ajoute l’article au <b>panier d’impression</b>. Choisissez le coloris si l’article en a, puis le nombre d’étiquettes : <b>tout le stock</b> du dépôt ou la quantité de votre choix.',
       },
       {
         target: '#results .item .stock-add',
@@ -77,6 +82,42 @@
         target: '#fabSearch',
         title: 'La loupe, partout',
         text: 'Ce bouton rond reste visible sur tous les onglets : il ouvre une recherche rapide d’article sans quitter l’écran en cours.',
+      },
+      {
+        target: '#btnLabels',
+        title: 'Le panier d’impression',
+        text: 'L’imprimante montre les articles en attente d’étiquette. Touchez-la pour en retirer un, tout effacer, ou ouvrir l’onglet <b>Étiquettes</b> avec <b>Imprimer</b>.',
+      },
+      {
+        target: '#lq',
+        before: tab('etiquettes'),
+        title: 'Étiquettes : ajouter un article',
+        text: 'Tapez une référence, une désignation ou un code-barres, ou scannez avec le bouton à côté.\nPour un article à gamme, scannez le code du <b>coloris</b> ou choisissez-le quand il est demandé : l’étiquette porte le nom du coloris et son propre code-barres.',
+      },
+      {
+        target: '.seg-formats',
+        before: tab('etiquettes'),
+        title: 'Choisir le format',
+        text: '<b>Gondole</b>, <b>Réglette</b>, <b>Affiche</b> ou <b>Code-barres</b>. En planche A4, chaque article de la liste peut aussi avoir son propre format.',
+      },
+      {
+        target: '.seg:has([data-act="lmode"])',
+        before: tab('etiquettes'),
+        title: 'Où imprimer',
+        text: '<b>Planche A4</b> pour une feuille à découper, <b>Imprimante étiquettes</b> pour un rouleau.\nLe format Code-barres part toujours sur l’imprimante <b>Godex</b> du magasin.',
+      },
+      {
+        // Liste vide : la bulle se place sur le message « Cherchez un article ».
+        target: '.content .item, .content .empty',
+        before: tab('etiquettes'),
+        title: 'La liste d’étiquettes',
+        text: 'Chaque article ajouté apparaît ici : réglez le nombre d’étiquettes avec <b>−</b> / <b>+</b>.\n<b>Dégriffé</b> applique une remise en % ou en francs sur l’étiquette. Les promotions Sage en cours sont appliquées automatiquement.',
+      },
+      {
+        target: '.print-bar, .content .empty',
+        before: tab('etiquettes'),
+        title: 'Vérifier et imprimer',
+        text: 'Quand la liste contient des articles, le bouton <b>Imprimer</b> apparaît en bas. Pour les codes-barres, <b>Aperçu Godex</b> montre les étiquettes et permet de choisir le prix en cours, le prix standard ou sans prix.\nLes étiquettes envoyées à la Godex sortent ensuite de la liste.',
       },
       {
         target: '#btnSale',
