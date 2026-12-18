@@ -83,6 +83,15 @@ public sealed class SalesDocumentsController(
                 document.SetDefaultClient(client);
                 document.DO_Date = DateTime.Now;
                 document.Collaborateur = seller;
+                // Numérotation : souche du dépôt choisi sur la première ligne, Magenta à défaut. À poser avant le
+                // dépôt, sinon Sage garde la souche par défaut du compte client (Normandie, « NM… »).
+                var firstDepot = depots.FirstOrDefault(d => string.Equals(d.DE_Code.Trim(), input.Lines[0].DepotCode.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(d.DE_Intitule.Trim(), input.Lines[0].DepotCode.Trim(), StringComparison.OrdinalIgnoreCase));
+                var magenta = depots.FirstOrDefault(d => string.Equals(d.DE_Code.Trim(), "MGT", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(d.DE_Intitule.Trim(), "MAGENTA", StringComparison.OrdinalIgnoreCase));
+                var numberingDepot = firstDepot is not null && SoucheFor(firstDepot) is not null ? firstDepot : magenta;
+                document.DO_Souche = numberingDepot is not null && SoucheFor(numberingDepot) is { } souche ? souche : MagentaSouche();
+                if (numberingDepot is not null) document.DepotStockage = numberingDepot;
                 if (!string.IsNullOrWhiteSpace(input.Note)) document.DO_Ref = input.Note.Trim()[..Math.Min(17, input.Note.Trim().Length)];
                 foreach (var item in input.Lines)
                 {
@@ -136,5 +145,13 @@ public sealed class SalesDocumentsController(
             finally { if (app is not null) factory.Close(app); }
         }
     }
+    // Même table que la caisse (SalesInvoicesController) : Checkout:SoucheByDepot:<code>, sinon MGT = 3, NO = 2.
+    private short? SoucheFor(IBODepot3 depot)
+    {
+        var code = depot.DE_Code.Trim();
+        if (short.TryParse(config["Checkout:SoucheByDepot:" + code], out var configured)) return configured;
+        return code.ToUpperInvariant() switch { "MGT" => 3, "NO" => 2, _ => null };
+    }
+    private short MagentaSouche() => short.TryParse(config["Checkout:SoucheByDepot:MGT"], out var s) ? s : (short)3;
     private sealed record Receipt(string Hash, SalesDocumentResult? Result);
 }

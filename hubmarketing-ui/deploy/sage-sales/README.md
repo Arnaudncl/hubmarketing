@@ -46,6 +46,8 @@ Attention pour un essai : compiler vers le dossier de test recopie appsettings.j
 
 Un double clic ou une relance utilise le même UUID. Après une coupure, le connecteur renvoie le reçu précédent quand il existe. Si Process() a commencé sans reçu final, il refuse toute nouvelle création pour cet UUID : rechercher la pièce dans Sage avant intervention. Ne pas supprimer le reçu pour forcer une relance.
 
+Numérotation des devis et bons de commande : souche du dépôt de la première ligne (même table que la caisse, MGT = 3, NO = 2, Checkout:SoucheByDepot:<code>), Magenta pour un dépôt sans souche. Dans Magasin, le dépôt proposé par défaut est Magenta.
+
 La tarification client, la numérotation et les taxes proviennent de Sage. Une remise vide conserve les conditions Sage ; une remise explicite les remplace. Le vendeur Sage doit être sélectionné pour chaque document.
 
 Référence du processus natif Sage : https://fr-kb.sage.com/portal/app/portlets/results/viewsolution.jsp?solutionid=211010160108348&view=print

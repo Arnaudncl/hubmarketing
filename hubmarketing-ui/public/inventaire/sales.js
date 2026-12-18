@@ -73,7 +73,8 @@ export function createSalesTab({ view, me }) {
     render();
   }
   function add(a, chosenDepot, qty = 1) {
-    const depotCode = chosenDepot || me.depots.find(d => Number(a.stocks?.[d]) > 0) || me.depots[0] || '';
+    // Sans choix : Magenta, qui donne aussi la numérotation Sage du document (souche du dépôt de la 1re ligne).
+    const depotCode = chosenDepot || me.depots.find(d => /MAGENTA/i.test(d)) || me.depots.find(d => Number(a.stocks?.[d]) > 0) || me.depots[0] || '';
     const quantity = Number(qty) > 0 ? Number(qty) : 1;
     const row = state.lines.find(l => l.articleRef === a.ref && l.depotCode === depotCode);
     if (row) row.quantity = Number(row.quantity) + quantity;
