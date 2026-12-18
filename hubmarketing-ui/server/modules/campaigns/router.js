@@ -20,7 +20,7 @@ import { resolveCampaignOverlaps, withoutRefs } from './overlap.js';
 import {
   PERMISSIONS, PASSWORD_MIN_LENGTH, createAccessStore, resolveAccess, checkItemsChange, publicAccess,
   normalizeUser, verifyPassword, signSession, verifySession, isStoreRole, storeVisible, stripMargins, PREPARATION_PERMISSIONS,
-  PIN_PATTERN, cleanEmail,
+  PIN_PATTERN, cleanEmail, aliasConflict, resolveLoginName,
 } from './access.js';
 import QRCode from 'qrcode';
 import { buildDashboard } from './dashboard.js';
@@ -107,7 +107,8 @@ export function createCampaignsRouter({
   };
   // Identifiant + mot de passe, ou identifiant + code PIN (kind = 'pin').
   const authenticate = (rawUsername, rawSecret, kind = 'password') => {
-    const username = normalizeUser(rawUsername);
+    // Identifiant principal ou alias (ex. "arnaud" -> "amat.arnaud") : la session porte toujours le principal.
+    const username = resolveLoginName(accessStore.get(), rawUsername);
     const secret = String(rawSecret || '');
     const isPin = kind === 'pin';
     if (!username || !secret) return { status: 400, error: isPin ? 'Saisissez votre identifiant et votre code.' : 'Saisissez votre identifiant et votre mot de passe.' };
@@ -154,7 +155,8 @@ export function createCampaignsRouter({
     accessStore.log({ user: user.displayName || user.username, action: 'Connexion', detail: 'pavé H-Flow' });
     return { ok: true, username: user.username };
   };
-  router.isEnvAdmin = (name) => envAdmins.map(normalizeUser).includes(normalizeUser(name));
+  router.isEnvAdmin = (name) => envAdmins.map(normalizeUser).includes(resolveLoginName(accessStore.get(), name));
+  router.resolveLoginName = (name) => resolveLoginName(accessStore.get(), name);
   // Profil de l'interface principale pour un compte : rôle, administrateur ou non, menus choisis (null = défaut du rôle).
   router.profileFor = (name, { serverLocal = false } = {}) => {
     const who = resolveAccess(accessStore.get(), name, { serverLocal, envAdmins });
@@ -628,6 +630,8 @@ export function createCampaignsRouter({
       if (incomingUsers.some(u => !incomingRoles[u.role] && !['admin','lecture','vendeur'].includes(u.role))) return res.status(400).json({error:'Un rôle utilisé par un compte ne peut pas être supprimé.'});
       const badEmail = incomingUsers.find(u => String(u?.email || '').trim() && !cleanEmail(u.email));
       if (badEmail) return res.status(400).json({error:`Adresse email invalide pour le compte « ${badEmail.username} ».`});
+      const aliasError = aliasConflict(incomingUsers);
+      if (aliasError) return res.status(400).json({error:aliasError});
       const self = incomingUsers.find(u => normalizeUser(u.username) === req.campaignUser.username);
       if (req.campaignUser.auth === 'local' && (!self || self.active === false || !(self.role === 'admin' || incomingRoles[self.role]?.permissions?.includes('admin')))) return res.status(400).json({error:'Vous ne pouvez pas retirer votre propre accès administrateur.'});
       const saved = accessStore.save(req.body, userFrom(req));

@@ -2056,6 +2056,13 @@ app.get('/api/system/auth/session', (req, res) => {
   });
 });
 
+// Nom à vérifier auprès de Windows : un alias House Insight ("arnaud") est remplacé par l'identifiant
+// principal du compte ("amat.arnaud") ; tout autre nom ("HOUSE\amat.arnaud") est gardé tel quel.
+const windowsLoginName = (raw = '') => {
+  const resolved = campaignsAccounts?.resolveLoginName?.(raw) || '';
+  return resolved && resolved !== resolveCanonicalUserName(raw) ? resolved : raw;
+};
+
 app.post('/api/system/auth/login', (req, res) => {
   try {
     if (!webAllowedForClient(req)) {
@@ -2088,8 +2095,8 @@ app.post('/api/system/auth/login', (req, res) => {
     if (result.ok) {
       username = result.username;
     } else if (!pin && result.code === 'NOT_LOCAL_ACCOUNT' && campaignsAccounts.isEnvAdmin(usernameInput)
-      && validateWindowsCredentials(usernameInput, password)) {
-      username = resolveCanonicalUserName(usernameInput) || normalizeUserName(usernameInput);
+      && validateWindowsCredentials(windowsLoginName(usernameInput), password)) {
+      username = resolveCanonicalUserName(windowsLoginName(usernameInput)) || normalizeUserName(usernameInput);
       mode = 'password';
     } else {
       return res.status(result.status === 404 ? 401 : (result.status || 401)).json({

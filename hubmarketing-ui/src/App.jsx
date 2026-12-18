@@ -41068,6 +41068,16 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
                 />
                 {!isNew && <span style={{fontSize:11.5,color:ADM.muted}}>Non modifiable une fois le compte enregistré.</span>}
               </AdmField>
+              <AdmField label="Autres identifiants">
+                <input
+                  value={(current.aliases || []).join(", ")}
+                  autoComplete="off"
+                  onChange={e => patch({ aliases: e.target.value.toLowerCase().replace(/[^a-z0-9._\-,\s]/g, "").split(/[,\s]+/).slice(0, 6) })}
+                  placeholder="Ex. arnaud"
+                  style={admInput}
+                />
+                <span style={{fontSize:11.5,color:ADM.muted}}>Acceptés à la connexion à la place de l’identifiant, séparés par une virgule (5 au plus).</span>
+              </AdmField>
               <AdmField label="Rôle attribué">
                 <select value={current.role} onChange={e => patch({ role: e.target.value })} disabled={current.username === currentUsername && currentIsAdmin} style={admInput}>
                   {roleEntries.map(([id, r]) => <option key={id} value={id}>{r?.label || id}</option>)}

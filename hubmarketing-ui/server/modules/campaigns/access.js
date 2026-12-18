@@ -120,6 +120,41 @@ export const normalizeUser = (v) => str(v, 120).toLowerCase().replace(/\//g, '\\
 // Adresse des emails d'alerte d'un compte ('' = aucun email).
 export const cleanEmail = (v) => { const s = str(v, 160).toLowerCase(); return /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[a-z]{2,}$/.test(s) ? s : ''; };
 
+// Autres identifiants de connexion d'un compte (ex. "arnaud" pour "amat.arnaud") : l'identifiant
+// principal reste celui de l'historique, des messages et de la connexion Windows de secours.
+export const ALIASES_MAX = 5;
+const ALIAS_PATTERN = /^[a-z0-9._-]{2,60}$/;
+export const cleanAliases = (list) => [...new Set((Array.isArray(list) ? list : [])
+  .map((a) => normalizeUser(a)).filter((a) => ALIAS_PATTERN.test(a)))].slice(0, ALIASES_MAX);
+
+// Premier conflit d'identifiants entre comptes (alias = identifiant ou alias d'un autre compte), ou ''.
+export function aliasConflict(users = []) {
+  const owners = new Map();
+  for (const u of users) {
+    const name = normalizeUser(u?.username);
+    if (name) owners.set(name, u);
+  }
+  for (const u of users) {
+    const name = normalizeUser(u?.username);
+    for (const alias of cleanAliases(u?.aliases)) {
+      if (alias === name) continue;
+      const other = owners.get(alias);
+      if (other && other !== u) return `L’identifiant « ${alias} » est déjà utilisé par le compte « ${other.displayName || normalizeUser(other.username)} ».`;
+      owners.set(alias, u);
+    }
+  }
+  return '';
+}
+
+// Identifiant principal correspondant à un identifiant saisi (principal ou alias), ou le nom normalisé tel quel.
+export function resolveLoginName(access, raw) {
+  const name = normalizeUser(raw);
+  if (!name) return '';
+  const users = access?.users || [];
+  if (users.some((u) => u.username === name)) return name;
+  return users.find((u) => (u.aliases || []).includes(name))?.username || name;
+}
+
 export function sanitizeAccess(raw) {
   const roles = {};
   const srcRoles = raw?.roles && typeof raw.roles === 'object' ? raw.roles : {};
@@ -162,11 +197,21 @@ export function sanitizeAccess(raw) {
     if (auth === 'local' && typeof u?.pinHash === 'string' && u.pinHash.startsWith('scrypt$')) user.pinHash = u.pinHash;
     const email = cleanEmail(u?.email);
     if (email) user.email = email;
+    const aliases = cleanAliases(u?.aliases).filter((a) => a !== username);
+    if (aliases.length) user.aliases = aliases;
     // Profil H-Flow propre au compte (absent = celui du rôle).
     if (HFlowRoles.includes(u?.hflowRole)) user.hflowRole = u.hflowRole;
     // Menus de l'interface principale visibles pour ce compte (absent = menus par défaut du rôle, côté interface).
     if (Array.isArray(u?.menus)) user.menus = [...new Set(u.menus.map((m) => str(m, 40).toLowerCase()).filter((m) => /^[a-z0-9_-]+$/.test(m)))].slice(0, 60);
     users.push(user);
+  }
+  // Un alias pris par un identifiant principal ou par un compte précédent est retiré (l'enregistrement le refuse avant).
+  const taken = new Set(users.map((u) => u.username));
+  for (const user of users) {
+    if (!user.aliases) continue;
+    user.aliases = user.aliases.filter((a) => !taken.has(a));
+    user.aliases.forEach((a) => taken.add(a));
+    if (!user.aliases.length) delete user.aliases;
   }
   return { roles, users, knownPermissions: [...PERMISSION_KEYS] };
 }
@@ -235,7 +280,7 @@ export function createAccessStore({ dataDir }) {
         }])),
         users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => {
           const prev = existing.get(normalizeUser(u?.username));
-          return { ...u, passwordHash: prev?.passwordHash, pinHash: prev?.pinHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus, email: u?.email ?? prev?.email,
+          return { ...u, passwordHash: prev?.passwordHash, pinHash: prev?.pinHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus, email: u?.email ?? prev?.email, aliases: Array.isArray(u?.aliases) ? u.aliases : prev?.aliases,
             applicationOverrides: u?.applicationOverrides && typeof u.applicationOverrides === 'object' ? u.applicationOverrides : prev?.applicationOverrides };
         }),
       };
