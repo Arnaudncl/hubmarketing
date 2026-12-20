@@ -37,6 +37,7 @@ import { createSageTransferClient, createDemoTransferClient } from './modules/do
 import { createInventoryRouter } from './modules/inventory/router.js';
 import { createAskSageRouter } from './modules/ask-sage/router.js';
 import { createPushService } from './modules/push/service.js';
+import { createCashDigest } from './modules/push/cash-digest.js';
 import { createAlertMailer, buildTestMail } from './modules/mail/alerts.js';
 import { createReplyStore, createReplyReader } from './modules/mail/replies.js';
 import { createGraphClient } from './modules/campaigns/outlook-sync.js';
@@ -12949,14 +12950,33 @@ app.get('/api/sage/payments-daily', async (req, res) => {
 // avec le même jour de la semaine précédente.
 app.get('/api/sage/day-cash', async (req, res) => {
   try {
-    const skipCache = req.query.nocache === '1';
+    const payload = await getDayCashPayload(String(req.query.day || '').trim(), { skipCache: req.query.nocache === '1' });
+    res.json({ ok: true, ...payload });
+  } catch (error) {
+    res.status(500).json({ ok: false, source: 'sage', message: error.message });
+  }
+});
+// Aussi utilisé par le point des encaissements de 12 h / 18 h (modules/push/cash-digest.js).
+// Connecteur Sage distant : on lui demande les chiffres, comme le ferait le proxy /api/sage.
+async function getDayCashPayload(raw = '', { skipCache = false } = {}) {
+    if (isSageConnectorEnabled()) {
+      const headers = { accept: 'application/json' };
+      if (SAGE_CONNECTOR_API_KEY) headers['x-hubmarketing-key'] = SAGE_CONNECTOR_API_KEY;
+      const upstream = await fetchWithTimeout(
+        `${SAGE_CONNECTOR_URL}/api/sage/day-cash?day=${encodeURIComponent(raw)}${skipCache ? '&nocache=1' : ''}`,
+        { headers },
+        SAGE_CONNECTOR_TIMEOUT_MS,
+      );
+      const json = await upstream.json().catch(() => ({}));
+      if (!upstream.ok || !json?.ok) throw new Error(json?.message || `Connecteur Sage : HTTP ${upstream.status}`);
+      return json;
+    }
     const toSqlDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const raw = String(req.query.day || '').trim();
     const daySql = /^\d{4}-\d{2}-\d{2}$/.test(raw) && !Number.isNaN(new Date(`${raw}T00:00:00`).getTime()) ? raw : toSqlDate(new Date());
     const d0 = new Date(`${daySql}T00:00:00`);
     const weekAgoSql = toSqlDate(new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() - 7));
 
-    const payload = await cachedFetch({
+    return cachedFetch({
       key: makeCacheKey('sage/day-cash', daySql),
       ttlMs: CACHE_TTL_SHORT_MS,
       skipCache,
@@ -13070,9 +13090,24 @@ app.get('/api/sage/day-cash', async (req, res) => {
         };
       },
     });
-    res.json({ ok: true, ...payload });
+}
+
+// Point des encaissements de 12 h et 18 h : push sur les téléphones abonnés + popup dans House Insight.
+const cashDigest = createCashDigest({
+  dataDir: OFFLINE_CACHE_DIR,
+  fetchDayCash: (daySql) => getDayCashPayload(daySql, { skipCache: true }),
+  notify: (match, payload) => pushService.notify(match, payload),
+});
+cashDigest.start();
+// Lu par House Insight à l'heure d'un créneau pour afficher le popup (même accès que /api/sage/day-cash).
+app.get('/api/cash-digest', async (req, res) => {
+  const cfg = cashDigest.config();
+  if (req.query.config === '1') return res.json({ ok: true, enabled: cfg.enabled, times: cfg.times, timezone: cfg.timezone });
+  try {
+    const slot = cfg.times.includes(String(req.query.slot || '')) ? String(req.query.slot) : '';
+    res.json({ ok: true, enabled: cfg.enabled, times: cfg.times, digest: await cashDigest.build(slot) });
   } catch (error) {
-    res.status(500).json({ ok: false, source: 'sage', message: error.message });
+    res.status(500).json({ ok: false, message: error?.message || 'Encaissements indisponibles' });
   }
 });
 

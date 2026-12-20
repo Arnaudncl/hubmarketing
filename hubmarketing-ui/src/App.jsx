@@ -28,6 +28,7 @@ import ProClientMobileSheet from "./components/ProClientMobileSheet.jsx";
 import ProClientsMobileList from "./components/ProClientsMobileList.jsx";
 import PasskeyPanel from "./components/PasskeyPanel.jsx";
 import DayCashModule from "./components/DayCashModule.jsx";
+import CashDigestPopup from "./components/CashDigestPopup.jsx";
 import { groupZipImageEntries, buildProductMatcher, mimeForImageName } from "./components/supplierImagesMatch.js";
 import { loginWithPasskey, passkeyHostOk, passkeySupported, enrolledUser, PASSKEY_URL } from "./passkey.js";
 
@@ -47266,6 +47267,8 @@ export default function App() {
               {isWebMobile ? topbarDayCashAmountLabel : `Enc. jour ${topbarDayCashAmountLabel}`}
             </span>
           </button>
+          {/* Point des encaissements de 12 h et 18 h : popup + notification système. */}
+          <CashDigestPopup apiBase={API_BASE} money={money} onOpenDayCash={openSalesDayCashModal} />
           {showScanShortcut && !isWebMobile && (
             // Téléphone : le Scan est au centre de la barre du bas.
             <button
