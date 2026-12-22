@@ -31,7 +31,7 @@ export async function api(path, { method = 'GET', body, timeout = 0 } = {}) {
       signal: ctrl?.signal,
     });
   } catch {
-    throw Object.assign(new Error('Serveur injoignable : vérifiez le Wi-Fi du magasin.'), { offline: true });
+    throw Object.assign(new Error('Serveur injoignable : vérifiez le Wi-Fi du magasin ou connectez le VPN UniFi.'), { offline: true });
   } finally { if (timer) clearTimeout(timer); }
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(json.error || `Erreur ${res.status}`, res.status, json);
@@ -82,7 +82,7 @@ export async function ensureSession({ title = 'Inventaires', subtitle = '' } = {
       try { known = JSON.parse(localStorage.getItem(ME_KEY)); } catch { /* profil illisible */ }
       if (known?.username) return { ...known, offline: true };
       if (e instanceof ApiError) throw e;
-      throw new Error('Serveur injoignable : vérifiez que l’appareil est connecté au Wi-Fi du magasin.');
+      throw new Error('Serveur injoignable : vérifiez que l’appareil est connecté au Wi-Fi du magasin ou au VPN UniFi.');
     }
     if (e.status !== 401 && e.status !== 403) throw e;
     forgetMe();

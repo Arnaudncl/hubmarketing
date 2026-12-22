@@ -2,7 +2,10 @@
 // À l'heure d'un créneau, tant que House Insight est ouvert : popup dans l'app + notification système
 // (toast Windows dans l'application de bureau). Un créneau n'est montré qu'une fois par poste
 // (localStorage) et est rattrapé si l'app est ouverte dans l'heure qui suit.
+// Notification touchée sur le téléphone : /app/?cash-digest=12:00&day=AAAA-MM-JJ ouvre le même popup,
+// à toute heure et même si le créneau a déjà été montré.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 const CHECK_MS = 30_000;
 const STALE_MINUTES = 60;
@@ -21,6 +24,23 @@ const markSeen = (key) => {
   try { localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(keys.map((k) => [k, seen[k]])))); } catch { /* stockage plein : sans gravité */ }
 };
 const fmtPct = (n) => `${n > 0 ? "+" : ""}${Math.round(n)} %`;
+
+// Créneau demandé par la notification touchée ; null sinon.
+const readLink = () => {
+  const params = new URLSearchParams(window.location.search || "");
+  const slot = params.get("cash-digest") || "";
+  const day = params.get("day") || "";
+  if (!/^\d{2}:\d{2}$/.test(slot)) return null;
+  return { slot, day: /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : ymd() };
+};
+// Retiré de l'adresse une fois affiché : un rechargement ne rouvre pas le popup.
+const clearLink = () => {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("cash-digest");
+  url.searchParams.delete("day");
+  window.history.replaceState(window.history.state, "", url);
+};
+const LINK_RETRY_MS = 5_000;
 
 export default function CashDigestPopup({ apiBase, money, onOpenDayCash }) {
   const [times, setTimes] = useState([]);
@@ -60,9 +80,35 @@ export default function CashDigestPopup({ apiBase, money, onOpenDayCash }) {
     }
   }, [apiBase]);
 
+  // Ouverture depuis la notification : prioritaire sur le contrôle horaire, réessayée si Sage ne répond pas.
+  useEffect(() => {
+    if (!readLink()) return undefined;
+    let cancelled = false;
+    let timer = null;
+    const open = async () => {
+      const link = readLink();
+      if (cancelled || !link) return;
+      try {
+        const r = await fetch(`${apiBase}/cash-digest?slot=${encodeURIComponent(link.slot)}&day=${link.day}`);
+        const j = await r.json().catch(() => ({}));
+        if (cancelled) return;
+        if (r.ok && j?.ok && j.digest) {
+          markSeen(`${link.day}|${link.slot}`);
+          clearLink();
+          setDigest(j.digest);
+          return;
+        }
+      } catch { /* nouvel essai ci-dessous */ }
+      if (!cancelled) timer = setTimeout(open, LINK_RETRY_MS);
+    };
+    open();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [apiBase]);
+
   useEffect(() => {
     if (!times.length) return undefined;
     const check = () => {
+      if (readLink()) return; // la notification touchée affiche déjà un point
       const now = new Date();
       const nowMin = now.getHours() * 60 + now.getMinutes();
       const seen = readSeen();
@@ -87,7 +133,8 @@ export default function CashDigestPopup({ apiBase, money, onOpenDayCash }) {
 
   if (!digest) return null;
   const delta = digest.deltaPct;
-  return (
+  const otherDay = digest.day && digest.day !== ymd() ? digest.day.split("-").reverse().join("/") : "";
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -97,7 +144,7 @@ export default function CashDigestPopup({ apiBase, money, onOpenDayCash }) {
     >
       <div style={{ width: "min(420px, 100%)", borderRadius: 16, background: "#0f172a", border: "1px solid rgba(251,186,0,.35)", boxShadow: "0 24px 60px rgba(0,0,0,.45)", color: "#f8fafc", padding: 22 }}>
         <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: ".04em", textTransform: "uppercase", color: "#FBBA00" }}>
-          Point des encaissements{digest.slot ? ` · ${digest.slot.replace(/:00$/, "h").replace(":", "h")}` : ""}
+          Point des encaissements{digest.slot ? ` · ${digest.slot.replace(/:00$/, "h").replace(":", "h")}` : ""}{otherDay ? ` · ${otherDay}` : ""}
         </div>
         <div id="cash-digest-title" style={{ fontSize: 32, fontWeight: 800, margin: "8px 0 4px", fontVariantNumeric: "tabular-nums" }}>
           {money(Math.round(digest.totalAmount))}
@@ -130,6 +177,7 @@ export default function CashDigestPopup({ apiBase, money, onOpenDayCash }) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -9,6 +9,7 @@ import express from 'express';
 import webpush from 'web-push';
 
 const MAX_SUBSCRIPTIONS = 2000;
+const SEND_TIMEOUT_MS = 20_000;
 
 export function createPushService({ dataDir, subject = 'mailto:arnaud@house-store.com', identify, accessFor, log = () => {} }) {
   const dir = path.join(dataDir, 'push');
@@ -37,9 +38,12 @@ export function createPushService({ dataDir, subject = 'mailto:arnaud@house-stor
 
   // match(who) -> true pour les comptes à prévenir ; exclude = nom du compte à l'origine de l'action.
   // payload : { title, body, url, tag }. N'échoue jamais : une notification perdue ne doit pas bloquer l'action métier.
-  async function notify(match, payload, { exclude = '' } = {}) {
+  // -> { sent : appareils servis, users : comptes servis, failedUsers : comptes avec un appareil en échec }
+  async function deliver(match, payload, { exclude = '' } = {}) {
     const items = subscriptions();
     const dead = new Set();
+    const users = new Set();
+    const failedUsers = new Set();
     let sent = 0;
     await Promise.all(items.map(async (s) => {
       if (exclude && s.username === exclude) return;
@@ -47,17 +51,22 @@ export function createPushService({ dataDir, subject = 'mailto:arnaud@house-stor
       try { who = accessFor(s.username); } catch { who = null; }
       if (!who || !match(who)) return;
       try {
-        await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, JSON.stringify(payload), { TTL: 24 * 3600 });
+        await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, JSON.stringify(payload), { TTL: 24 * 3600, timeout: SEND_TIMEOUT_MS });
         sent += 1;
+        users.add(s.username);
       } catch (e) {
+        failedUsers.add(s.username);
         // 404/410 : abonnement expiré ou révoqué par le téléphone.
         if (e?.statusCode === 404 || e?.statusCode === 410) dead.add(s.endpoint);
         else console.warn(`[push] envoi refusé (${s.username}) : ${e?.statusCode || ''} ${e?.body || e?.message || e}`);
       }
     }));
     if (dead.size) saveSubscriptions(subscriptions().filter((s) => !dead.has(s.endpoint)));
-    return sent;
+    return { sent, users: [...users], failedUsers: [...failedUsers] };
   }
+  const notify = async (...args) => (await deliver(...args)).sent;
+  // Appareils abonnés, sans les clés d'envoi.
+  const devices = () => subscriptions().map((s) => ({ username: s.username, mobile: /Mobile|Android|iPhone|iPad/i.test(s.ua || ''), at: s.at }));
   const notifySafe = (...args) => { notify(...args).catch((e) => console.warn(`[push] ${e?.message || e}`)); };
 
   const router = express.Router();
@@ -91,5 +100,5 @@ export function createPushService({ dataDir, subject = 'mailto:arnaud@house-stor
     res.json({ ok: true, sent });
   });
 
-  return { router, notify: notifySafe, publicKey: keys.publicKey };
+  return { router, notify: notifySafe, deliver, devices, publicKey: keys.publicKey };
 }

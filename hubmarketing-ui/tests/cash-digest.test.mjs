@@ -65,5 +65,7 @@ test('envoi une seule fois par créneau, aux administrateurs', async () => {
   assert.equal(sent[0].admin, true);
   assert.equal(sent[0].vendeur, false);
   assert.equal(sent[0].payload.title, 'House Insight · Encaissements à 18h : 5 000 F');
+  // Toucher la notification ouvre House Insight sur le popup du créneau, pas le portail.
+  assert.equal(sent[0].payload.url, '/app/?cash-digest=18%3A00&day=2026-12-21');
   fs.rmSync(dataDir, { recursive: true, force: true });
 });

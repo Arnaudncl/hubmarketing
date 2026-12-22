@@ -29,6 +29,7 @@ import ProClientsMobileList from "./components/ProClientsMobileList.jsx";
 import PasskeyPanel from "./components/PasskeyPanel.jsx";
 import DayCashModule from "./components/DayCashModule.jsx";
 import CashDigestPopup from "./components/CashDigestPopup.jsx";
+import NotificationsAdmin from "./components/NotificationsAdmin.jsx";
 import { groupZipImageEntries, buildProductMatcher, mimeForImageName } from "./components/supplierImagesMatch.js";
 import { loginWithPasskey, passkeyHostOk, passkeySupported, enrolledUser, PASSKEY_URL } from "./passkey.js";
 
@@ -41850,6 +41851,7 @@ function ProfilesModule({
     ["comptes", "Comptes et accès", "◉", "Accès et paramètres"],
     ["ia", "Assistant IA", "✧"],
     ["pro", "Clients pro", "▤"],
+    ...(isAdmin && !servicesCenterMode ? [["notifications", "Notifications", "✉"]] : []),
     ...(showServicesSubTab ? [
       ["api", "API et journaux", "⌁", "Services"],
       ["sync", "Synchro Sage / PrestaShop", "⟳"],
@@ -41967,6 +41969,14 @@ function ProfilesModule({
               </button>
             ))}
           </div>
+        </>
+      );
+    }
+    if (sec === "notifications") {
+      return (
+        <>
+          {head("Notifications", "Envoyez un message sur les téléphones de l’équipe.")}
+          <NotificationsAdmin apiBase={API_BASE} />
         </>
       );
     }
@@ -45666,7 +45676,7 @@ export default function App() {
       ]);
       const [taxRatesRes, taxGroupsRes, categoriesRes, suppliersRes, poRes, povRes, pfRes, pfvRes, sageTaxesRes, sageMonthlyRes, prestaOrdersRes, sagePromosRes] = await Promise.all([
         fetchJsonWithTimeout(`${API_BASE}/prestashop/tax-rates?limit=5000${nc}`, { map: {} }, {}, 30000),
-        fetchJsonWithTimeout(`${API_BASE}/prestashop/tax-rule-groups${nc}`, { rows: [] }, {}, 30000),
+        fetchJsonWithTimeout(`${API_BASE}/prestashop/tax-rule-groups${forceFresh ? "?nocache=1" : ""}`, { rows: [] }, {}, 30000),
         fetchJsonWithTimeout(`${API_BASE}/prestashop/categories?lite=1&limit=3000${nc}`, { rows: [] }, {}, 30000),
         fetchJsonWithTimeout(`${API_BASE}/prestashop/suppliers?lite=1&limit=2000${nc}`, { rows: [] }, {}, 30000),
         fetchJsonWithTimeout(`${API_BASE}/prestashop/product-options?lite=1&limit=2000${nc}`, { rows: [] }, {}, 30000),

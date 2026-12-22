@@ -11,7 +11,7 @@ const SHELL_FILES = [
   '/inventaire/reference-ui.js', '/inventaire/tour-store.js', '/inventaire/vendor/icons.js', '/inventaire/vendor/reference.css',
   '/inventaire/styles.css', '/inventaire/reference-skin.css', '/inventaire/desktop.css',
   '/campagnes/labels.js', '/campagnes/prompts.js', '/campagnes/vendor/jsbarcode/JsBarcode.all.min.js',
-  '/portail/pwa.js', '/portail/appbar.js', '/portail/tour.js', '/chat/widget.js', '/manifest.webmanifest',
+  '/portail/pwa.js', '/portail/vpn.js', '/portail/appbar.js', '/portail/tour.js', '/chat/widget.js', '/manifest.webmanifest',
 ];
 const NAV_TIMEOUT_MS = 8000; // Wi-Fi faible : au-delà, la page gardée sur l'appareil s'ouvre
 
@@ -52,7 +52,11 @@ async function networkFirst(request, url, timeoutMs = 0) {
 // Samsung Internet (et les anciens Chrome) pour proposer « Installer l'application ».
 const OFFLINE_HTML = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hors ligne</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0c121f;color:#e2e8f0;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:24px}b{display:block;font-size:20px;margin-bottom:8px;color:#fff}button{margin-top:18px;font:inherit;font-weight:600;border:0;border-radius:12px;padding:10px 18px;background:#d8b37f;color:#111;cursor:pointer}</style></head>
-<body><div><b>Serveur injoignable</b>Vérifiez que l’appareil est connecté au Wi-Fi du magasin.<br><button onclick="location.reload()">Réessayer</button></div></body></html>`;
+<body><div><b>Connectez le VPN UniFi</b>Le serveur House est injoignable.<br>Hors du magasin, ouvrez l’application UniFi et activez le VPN.<br>Au magasin, vérifiez le Wi-Fi.<br><button onclick="location.reload()">Réessayer</button></div>
+<script>setInterval(function(){if(!document.hidden)fetch('/sw.js?ping='+Date.now(),{method:'HEAD',cache:'no-store'}).then(function(){location.reload()},function(){})},5000)</script></body></html>`;
+// House Insight : sans VPN la requête reste sans réponse ; on n'attend pas l'abandon du navigateur (plus d'une minute).
+const isInsight = (url) => url.pathname === '/app' || url.pathname === '/app/';
+const openInsight = (request) => Promise.race([fetch(request), new Promise((_, reject) => setTimeout(() => reject(new Error('Réseau trop lent')), NAV_TIMEOUT_MS))]).catch(offlinePage);
 // L'appli installée s'ouvre sur le portail (start_url /portail/?source=app). Sans réseau, le portail ne peut
 // rien afficher : on ouvre House Store depuis l'appareil (stock, étiquettes et comptages hors ligne).
 const isAppStart = (url) => url.pathname === '/' || url.pathname === '/portail' || url.pathname === '/portail/';
@@ -73,7 +77,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (request.mode === 'navigate') {
     event.respondWith(isShellPage(url) ? networkFirst(request, url, NAV_TIMEOUT_MS).catch(offlinePage)
-      : isAppStart(url) ? openStart(request) : fetch(request).catch(offlinePage));
+      : isAppStart(url) ? openStart(request) : isInsight(url) ? openInsight(request) : fetch(request).catch(offlinePage));
     return;
   }
   if (isShellFile(url)) event.respondWith(networkFirst(request, url));
@@ -97,7 +101,8 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const target = new URL(event.notification.data?.url || '/portail/', self.location.origin).href;
   event.waitUntil((async () => {
-    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    // Fenêtres seulement : un outil affiché en iframe ne doit pas être redirigé à la place de l'appli.
+    const wins = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter((w) => w.frameType !== 'nested');
     const same = wins.find((w) => w.url.split('#')[0] === target);
     if (same) return same.focus();
     if (wins[0]) { await wins[0].focus(); return wins[0].navigate(target).catch(() => self.clients.openWindow(target)); }

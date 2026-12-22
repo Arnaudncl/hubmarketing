@@ -37,6 +37,7 @@ import { createSageTransferClient, createDemoTransferClient } from './modules/do
 import { createInventoryRouter } from './modules/inventory/router.js';
 import { createAskSageRouter } from './modules/ask-sage/router.js';
 import { createPushService } from './modules/push/service.js';
+import { createBroadcastRouter } from './modules/push/broadcast.js';
 import { createCashDigest } from './modules/push/cash-digest.js';
 import { createAlertMailer, buildTestMail } from './modules/mail/alerts.js';
 import { createReplyStore, createReplyReader } from './modules/mail/replies.js';
@@ -2405,6 +2406,14 @@ const pushService = createPushService({
   log: (entry) => campaignsRouter.log(entry),
 });
 app.use('/api/push', pushService.router);
+// Messages écrits par un administrateur (Administration > Notifications).
+app.use('/api/notifications', createBroadcastRouter({
+  dataDir: OFFLINE_CACHE_DIR,
+  push: pushService,
+  identify: (req) => campaignsRouter.identify(req),
+  people: () => campaignsRouter.activePeople(),
+  log: (entry) => campaignsRouter.log(entry),
+}));
 // Compte bloqué après trop d'essais (mot de passe, code, pavé H-Flow) : les administrateurs sont prévenus.
 campaignsRouter.onSecurityAlert = ({ title, body }) => pushService.notify((who) => who.permissions?.has?.('admin'), { title: `House Insight · ${title}`, body, url: '/', tag: 'security-alert' });
 campaignsSessionUser = (req, opts) => campaignsRouter.sessionUser(req, opts);
@@ -13105,7 +13114,7 @@ app.get('/api/cash-digest', async (req, res) => {
   if (req.query.config === '1') return res.json({ ok: true, enabled: cfg.enabled, times: cfg.times, timezone: cfg.timezone });
   try {
     const slot = cfg.times.includes(String(req.query.slot || '')) ? String(req.query.slot) : '';
-    res.json({ ok: true, enabled: cfg.enabled, times: cfg.times, digest: await cashDigest.build(slot) });
+    res.json({ ok: true, enabled: cfg.enabled, times: cfg.times, digest: await cashDigest.build(slot, String(req.query.day || '')) });
   } catch (error) {
     res.status(500).json({ ok: false, message: error?.message || 'Encaissements indisponibles' });
   }

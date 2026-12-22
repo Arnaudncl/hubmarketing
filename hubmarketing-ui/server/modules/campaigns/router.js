@@ -203,6 +203,13 @@ export function createCampaignsRouter({
   router.accessFor = (name) => resolveAccess(accessStore.get(), name, { envAdmins });
   router.hasAccount = (name) => accessStore.get().users.some(u => u.username === normalizeUser(name)) || router.isEnvAdmin(name);
   router.log = (entry) => accessStore.log(entry);
+  // Comptes actifs, pour choisir les destinataires d'une notification (administrateurs CAMPAIGNS_ADMINS compris).
+  router.activePeople = () => {
+    const names = new Set([...accessStore.get().users.filter((u) => u.active).map((u) => u.username), ...envAdmins.map(normalizeUser)]);
+    return [...names].map((name) => router.accessFor(name)).filter(Boolean)
+      .map(({ username, displayName, role, roleLabel }) => ({ username, displayName: displayName || username, role, roleLabel }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'fr'));
+  };
   router.use((req, res, next) => {
     const { who, username, status, code, error } = identify(req);
     if (status) return res.status(status).json({ code, error });

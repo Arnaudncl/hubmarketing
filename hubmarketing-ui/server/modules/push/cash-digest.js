@@ -49,6 +49,9 @@ export function dueCashDigestSlot({ times, daySql, hhmm, sent = {} }) {
   return due.length ? due[due.length - 1] : '';
 }
 
+// Page ouverte en touchant la notification : House Insight, qui affiche le popup de ce créneau et de ce jour.
+export const cashDigestUrl = (daySql, slot) => `/app/?cash-digest=${encodeURIComponent(slot)}&day=${daySql}`;
+
 const formatXpf = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ')} F`;
 
 // Texte du point : titre court + corps lisible sur une notification de téléphone.
@@ -96,10 +99,10 @@ export function createCashDigest({ dataDir, fetchDayCash, notify, now = () => ne
     } catch (e) { console.warn(`[cash-digest] état non enregistré : ${e?.message || e}`); }
   };
 
-  async function build(slot = '') {
-    const cfg = config();
-    const { daySql } = nowInTimeZone(cfg.timezone, now());
-    return formatCashDigest(await fetchDayCash(daySql), slot);
+  // day (AAAA-MM-JJ) : notification touchée le lendemain ; jour courant par défaut.
+  async function build(slot = '', day = '') {
+    const { daySql } = nowInTimeZone(config().timezone, now());
+    return formatCashDigest(await fetchDayCash(/^\d{4}-\d{2}-\d{2}$/.test(day) ? day : daySql), slot);
   }
 
   let inFlight = false;
@@ -115,7 +118,7 @@ export function createCashDigest({ dataDir, fetchDayCash, notify, now = () => ne
       await notify((who) => cashDigestRecipient(who, cfg.roles), {
         title: `House Insight · ${digest.title}`,
         body: digest.body,
-        url: '/',
+        url: cashDigestUrl(daySql, slot),
         tag: `cash-digest-${slot}`,
       });
       state.sent[`${daySql}|${slot}`] = new Date().toISOString();
