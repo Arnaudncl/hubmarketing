@@ -18,6 +18,7 @@ import SearchSelect from "./components/SearchSelect.jsx";
 import PrestaCategoryManager from "./components/PrestaCategoryManager.jsx";
 import ArrivalsSelectionModule from "./components/ArrivalsSelectionModule.jsx";
 import CompactProductPanel from "./components/CompactProductPanel.jsx";
+import { useCombinationImages, CombinationImageButton, CombinationImagePicker } from "./components/CombinationImages.jsx";
 import ProductSheetDrawer, { DocumentsTab as ProductDocumentsTab } from "./components/ProductSheetDrawer.jsx";
 import { collectProductRefs } from "./components/productRefs.js";
 import SageRecordModal from "./components/SageRecordModal.jsx";
@@ -5341,6 +5342,8 @@ function ProductModal({
 
   const [combinationEdits, setCombinationEdits] = useState({});
   const [combinationRowState, setCombinationRowState] = useState({});
+  const [imagePickerComboId, setImagePickerComboId] = useState(0);
+  const combinationImages = useCombinationImages({ apiBase: API_BASE, productId: toNum(product?.id || 0), active: desktopTab === "declinations" && !!product?.presta });
   const [addDeclinationState, setAddDeclinationState] = useState({ open: false, selected: null, reference: "", priceImpactHt: "0", quantity: "0", loading: false, error: "", success: "" });
 
   const updateCombinationField = useCallback((comboId, field, value) => {
@@ -6664,11 +6667,12 @@ function ProductModal({
                     </div>
                   )}
                 </div>
+                {combinationImages.error && <UiFeedback tone="error" style={{ marginBottom: 10 }}>{combinationImages.error}</UiFeedback>}
                 <div style={{ maxHeight: 460, overflow: "auto", border: "1px solid rgba(226,232,240,.95)", borderRadius: 18 }}>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
                     <thead>
                       <tr style={{ background: "#f8fafc" }}>
-                        {["", "Déclinaisons", "Impact sur le prix (HT)", "Prix final (HT)", "Prix final (TTC)", "Quantité", "", "Défaut"].map((h, i) => (
+                        {["Photo", "Déclinaisons", "Impact sur le prix (HT)","Prix final (HT)", "Prix final (TTC)", "Quantité", "", "Défaut"].map((h, i) => (
                           <th key={`${h}-${i}`} style={{ textAlign: "left", padding: "10px 12px", color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 1.1 }}>{h}</th>
                         ))}
                       </tr>
@@ -6684,10 +6688,20 @@ function ProductModal({
                         const finalHt = Math.max(0, toNum(product.basePriceHt || 0) + toNum(priceImpactVal || 0));
                         // Même arrondi que le TTC calculé au chargement des déclinaisons (taux de la fiche PrestaShop).
                         const finalTtc = Math.round(finalHt * (1 + toNum(product.taxRate || 0) / 100));
+                        const imageIds = combinationImages.byCombo?.[comboId] || [];
+                        const pickerOpen = imagePickerComboId === comboId && !!combinationImages.byCombo;
                         return (
-                          <tr key={comboId} style={{ borderTop: "1px solid rgba(226,232,240,.88)" }}>
+                          <React.Fragment key={comboId}>
+                          <tr style={{ borderTop: "1px solid rgba(226,232,240,.88)" }}>
                             <td style={{ padding: "8px 12px" }}>
-                              <ProductThumb product={product} size={36} />
+                              <CombinationImageButton
+                                apiBase={API_BASE}
+                                productId={toNum(product.id || 0)}
+                                imageIds={imageIds}
+                                open={pickerOpen}
+                                disabled={!combinationImages.byCombo || gallery.loading}
+                                onClick={() => setImagePickerComboId(pickerOpen ? 0 : comboId)}
+                              />
                             </td>
                             <td style={{ padding: "8px 12px", color: "#334155", fontWeight: 700 }}>
                               {mojibakeFix(v.label || v.ref || "—")}
@@ -6745,6 +6759,21 @@ function ProductModal({
                               />
                             </td>
                           </tr>
+                          {pickerOpen && (
+                            <tr>
+                              <td colSpan={8} style={{ padding: "10px 12px", background: "#f8fafc" }}>
+                                <CombinationImagePicker
+                                  apiBase={API_BASE}
+                                  productId={toNum(product.id || 0)}
+                                  galleryIds={gallery.images.map((img) => toNum(img.imageId)).filter(Boolean)}
+                                  initialIds={imageIds}
+                                  onSave={(ids) => combinationImages.save(comboId, ids)}
+                                  onClose={() => setImagePickerComboId(0)}
+                                />
+                              </td>
+                            </tr>
+                          )}
+                          </React.Fragment>
                         );
                       })}
                       {(product.variations || []).length === 0 && (

@@ -53,6 +53,9 @@
     .btn { border: 0; border-radius: 12px; padding: 12px 16px; font-weight: 600; background: var(--sage); color: #fff; cursor: pointer; display: inline-flex; justify-content: center; align-items: center; gap: 8px; }
     .btn:hover { background: var(--sage-600); }
     .btn:disabled { opacity: .5; cursor: wait; }
+    .btn.alt { background: var(--ink); }
+    .btn.alt:hover { background: var(--ink-2); }
+    .hint { margin: 0; font-size: 12px; text-align: center; }
     .error { color: var(--red); font-size: 13px; }
     .error:empty { display: none; }
     .muted { color: var(--muted); }
@@ -139,6 +142,8 @@
           <button type="button" id="lgMode" style="border:0;background:none;padding:2px 0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;font-size:13px;justify-self:start">Se connecter avec un code</button>
           <div class="error" id="lgErr" role="alert"></div>
           <button class="btn" type="submit"><i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Se connecter</button>
+          <button class="btn alt" type="button" id="lgBio" hidden><i class="fa-solid fa-fingerprint" aria-hidden="true"></i> Se connecter avec l'empreinte</button>
+          <p class="muted hint" id="lgBioHint" hidden>Pas encore activée sur cet appareil ? Activez-la dans House Insight, « Mon profil ».</p>
         </form></div>`;
       const form = view.querySelector('form');
       view.querySelector('#lgUser').focus();
@@ -174,14 +179,83 @@
           });
           const json = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(json.error || 'Connexion refusée.');
-          // Retour vers l'outil demandé (ex. H-Flow ouvert depuis House Insight) : ouverture d'outil uniquement.
-          const next = new URLSearchParams(location.search).get('next') || '';
-          if (/^\/api\/portal\/open\/[\w-]+$/.test(next)) { renderOpening(next); location.replace(next); return; }
-          await start({ auto: true });
+          await afterLogin();
         } catch (e) {
           err.textContent = e.message;
           btn.disabled = false;
           btn.innerHTML = btnHtml;
+        }
+      });
+      setupBiometric();
+    }
+
+    // Retour vers l'outil demandé (ex. H-Flow ouvert depuis House Insight) : ouverture d'outil uniquement.
+    async function afterLogin() {
+      const next = new URLSearchParams(location.search).get('next') || '';
+      if (/^\/api\/portal\/open\/[\w-]+$/.test(next)) { renderOpening(next); location.replace(next); return; }
+      await start({ auto: true });
+    }
+
+    // Connexion par empreinte / visage : mêmes clés d'accès que House Insight (/api/system/auth/passkey).
+    // La clé est liée au nom de domaine et exige HTTPS : ailleurs, le bouton reste caché.
+    const PASSKEY_HOSTS = ['outils.house-store.com', 'localhost'];
+    const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+    async function passkeyCall(path, body) {
+      const res = await fetch(`/api/system/auth/passkey${path}`, {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(json.message || `Erreur ${res.status}`);
+      return json;
+    }
+
+    async function passkeyLogin() {
+      const { options } = await passkeyCall('/login/options');
+      const cred = await navigator.credentials.get({ publicKey: {
+        ...options,
+        challenge: fromB64(options.challenge),
+        allowCredentials: options.allowCredentials?.length
+          ? options.allowCredentials.map((c) => ({ ...c, id: fromB64(c.id) })) : undefined,
+      } });
+      const r = cred.response;
+      const json = await passkeyCall('/login/verify', { response: {
+        id: cred.id, rawId: toB64(cred.rawId), type: cred.type,
+        response: {
+          authenticatorData: toB64(r.authenticatorData), clientDataJSON: toB64(r.clientDataJSON),
+          signature: toB64(r.signature), userHandle: r.userHandle ? toB64(r.userHandle) : undefined,
+        },
+        clientExtensionResults: cred.getClientExtensionResults(),
+        authenticatorAttachment: cred.authenticatorAttachment || undefined,
+      } });
+      try { localStorage.setItem('hi:passkey:enrolled', json.session?.username || ''); } catch {}
+    }
+
+    async function setupBiometric() {
+      const btn = view.querySelector('#lgBio');
+      const hint = view.querySelector('#lgBioHint');
+      const err = view.querySelector('#lgErr');
+      if (!btn || !window.isSecureContext || !PASSKEY_HOSTS.includes(location.hostname) || /Electron/i.test(navigator.userAgent)) return;
+      try {
+        if (!await window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.()) return;
+      } catch { return; }
+      btn.hidden = false;
+      try { hint.hidden = !!localStorage.getItem('hi:passkey:enrolled'); } catch { hint.hidden = false; }
+      const html = btn.innerHTML;
+      btn.addEventListener('click', async () => {
+        err.textContent = '';
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spin" aria-hidden="true"></span> Vérification…';
+        try {
+          await passkeyLogin();
+          await afterLogin();
+        } catch (e) {
+          // Fenêtre de l'empreinte fermée par l'utilisateur : pas un message d'erreur.
+          if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') err.textContent = e.message || 'Connexion par empreinte impossible.';
+          btn.disabled = false;
+          btn.innerHTML = html;
         }
       });
     }

@@ -6,7 +6,7 @@ export const APPLICATIONS = [
   { key: 'insight', label: 'House Insight', description: 'Application complète et menus autorisés' },
   { key: 'articles', label: 'Création d’articles', description: 'Fiches fournisseurs, import PDF et préparation Sage 100' },
   { key: 'hflow', label: 'H-Flow', description: 'Quai, préparation et remise des commandes' },
-  { key: 'hsocial', label: 'H-Social', description: 'Planning des réseaux sociaux, Studio et publicités' },
+  { key: 'hsocial', label: 'Lagora', description: 'Planning des réseaux sociaux, Studio et publicités' },
 ];
 export const APPLICATION_KEYS = APPLICATIONS.map(a => a.key);
 export const HFlowRoles = ['vendeur', 'dock', 'admin'];

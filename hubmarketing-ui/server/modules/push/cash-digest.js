@@ -54,17 +54,36 @@ export const cashDigestUrl = (daySql, slot) => `/app/?cash-digest=${encodeURICom
 
 const formatXpf = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ')} F`;
 
+// Encaissé la semaine précédente à la même heure (hhmm), d'après la courbe horaire. Sans heure (jour
+// passé) ou sans courbe : la journée entière. La courbe est par tranche d'une heure : à partir de la
+// demie, la tranche en cours est comptée.
+export function weekAgoAtTime(dayCash, hhmm = '') {
+  const full = Number(dayCash?.weekAgo?.totalAmount) || 0;
+  if (!hhmmRe.test(hhmm) || !Array.isArray(dayCash?.hourly) || !dayCash.hourly.length) return { amount: full, sameTime: false };
+  const endHour = Math.round(toMinutes(hhmm) / 60);
+  const before = dayCash.hourly.filter((h) => Number(h.hour) < endHour);
+  return { amount: before.length ? Number(before[before.length - 1].weekAgoCumulative) || 0 : 0, sameTime: true };
+}
+
+const weekdayOf = (day) => (/^\d{4}-\d{2}-\d{2}$/.test(day)
+  ? new Intl.DateTimeFormat('fr-FR', { weekday: 'long', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`))
+  : '');
+
 // Texte du point : titre court + corps lisible sur une notification de téléphone.
-export function formatCashDigest(dayCash, slot = '') {
+export function formatCashDigest(dayCash, slot = '', asOf = '') {
   const total = Number(dayCash?.totalAmount) || 0;
   const regs = Math.max(0, Number(dayCash?.regs) || 0);
   const avg = regs ? total / regs : 0;
-  const rawDelta = dayCash?.weekAgo?.deltaPct;
-  const delta = rawDelta === null || rawDelta === undefined || rawDelta === '' ? Number.NaN : Number(rawDelta);
+  const { amount: weekAgoAmount, sameTime } = weekAgoAtTime(dayCash, asOf);
+  const delta = weekAgoAmount > 0 ? ((total - weekAgoAmount) / weekAgoAmount) * 100 : Number.NaN;
+  const weekday = weekdayOf(String(dayCash?.day || ''));
+  const reference = `${weekday ? `${weekday} dernier` : 'la semaine dernière'}${sameTime ? ' à la même heure' : ''}`;
   const modes = (Array.isArray(dayCash?.modes) ? dayCash.modes : []).slice(0, 5)
     .map((m) => ({ mode: String(m?.mode || ''), amount: Number(m?.amount) || 0, regs: Number(m?.regs) || 0 }));
-  const lines = [`${regs} règlement${regs > 1 ? 's' : ''} · panier moyen ${formatXpf(avg)}`];
-  if (Number.isFinite(delta)) lines.push(`${delta >= 0 ? '+' : ''}${Math.round(delta)} % vs même jour la semaine dernière (${formatXpf(dayCash.weekAgo.totalAmount)})`);
+  const lines = [];
+  // La comparaison d'abord : c'est la ligne visible quand le téléphone replie la notification.
+  if (Number.isFinite(delta)) lines.push(`${delta >= 0 ? '▲ +' : '▼ '}${Math.round(delta)} % vs ${reference} (${formatXpf(weekAgoAmount)})`);
+  lines.push(`${regs} règlement${regs > 1 ? 's' : ''} · panier moyen ${formatXpf(avg)}`);
   if (modes.length) lines.push(modes.slice(0, 3).map((m) => `${m.mode} ${formatXpf(m.amount)}`).join(' · '));
   return {
     title: `Encaissements${slot ? ` à ${slot.replace(/:00$/, 'h').replace(':', 'h')}` : ''} : ${formatXpf(total)}`,
@@ -75,7 +94,7 @@ export function formatCashDigest(dayCash, slot = '') {
     regs,
     averageAmount: avg,
     deltaPct: Number.isFinite(delta) ? delta : null,
-    weekAgoAmount: Number(dayCash?.weekAgo?.totalAmount) || 0,
+    weekAgoAmount,
     modes,
     lastPaymentAt: String(dayCash?.lastPaymentAt || ''),
     generatedAt: String(dayCash?.generatedAt || new Date().toISOString()),
@@ -101,8 +120,9 @@ export function createCashDigest({ dataDir, fetchDayCash, notify, now = () => ne
 
   // day (AAAA-MM-JJ) : notification touchée le lendemain ; jour courant par défaut.
   async function build(slot = '', day = '') {
-    const { daySql } = nowInTimeZone(config().timezone, now());
-    return formatCashDigest(await fetchDayCash(/^\d{4}-\d{2}-\d{2}$/.test(day) ? day : daySql), slot);
+    const { daySql, hhmm } = nowInTimeZone(config().timezone, now());
+    const wanted = /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : daySql;
+    return formatCashDigest(await fetchDayCash(wanted), slot, wanted === daySql ? hhmm : '');
   }
 
   let inFlight = false;
@@ -114,7 +134,7 @@ export function createCashDigest({ dataDir, fetchDayCash, notify, now = () => ne
     if (!slot) return '';
     inFlight = true;
     try {
-      const digest = formatCashDigest(await fetchDayCash(daySql), slot);
+      const digest = formatCashDigest(await fetchDayCash(daySql), slot, hhmm);
       await notify((who) => cashDigestRecipient(who, cfg.roles), {
         title: `House Insight · ${digest.title}`,
         body: digest.body,

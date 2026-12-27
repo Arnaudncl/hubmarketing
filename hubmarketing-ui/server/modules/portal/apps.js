@@ -39,7 +39,7 @@ export const PORTAL_APPS = [
     href: '/api/portal/open/hflow', allowed: (who) => canAccessApp(who, 'hflow'),
   },
   {
-    id: 'hsocial', label: 'H-Social', icon: 'fa-share-nodes', color: '#c7017f',
+    id: 'hsocial', label: 'Lagora', icon: 'fa-share-nodes', color: '#c7017f',
     description: 'Planning des réseaux sociaux, Studio et publicités.',
     // Autre adresse (port 4320 / 4321 en https) : la redirection suit le protocole de la page.
     href: '/api/portal/open/hsocial', allowed: (who) => canAccessApp(who, 'hsocial'),

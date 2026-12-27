@@ -12,6 +12,7 @@ import os from 'os';
 import https from 'https';
 import { fileURLToPath } from 'url';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import selfsigned from 'selfsigned';
 import nodemailer from 'nodemailer';
 import * as XLSX from 'xlsx';
@@ -277,7 +278,7 @@ const UPDATE_PROGRESS_PATH = path.join(DEFAULT_UPDATE_DIR, 'update-progress.json
 const UPDATE_BUILD_PROGRESS_PATH = path.join(OFFLINE_CACHE_DIR, 'update-build-progress.json');
 const UPDATE_BUILD_LOG_PATH = path.resolve(__dirname, '..', '..', 'logs', 'build-desktop-installers.log');
 const UPDATE_SETUP_PREFIX = 'House Insight Setup';
-const LOG_ROOT_DIR = path.resolve(process.env.LOG_ROOT_DIR || path.join(__dirname, '..', '..', 'logs'));
+const LOG_ROOT_DIR = path.resolve(process.env.LOG_ROOT_DIR || path.join(OFFLINE_CACHE_DIR, 'logs'));
 const OPERATIONS_LOG_DIR = path.join(LOG_ROOT_DIR, 'operations');
 const AUTH_LOG_PATH = path.join(LOG_ROOT_DIR, 'auth-errors.log');
 const logAuthError = (context = '', error = null) => {
@@ -303,6 +304,49 @@ process.on('uncaughtException', (error) => {
 process.on('unhandledRejection', (reason) => {
   console.error('[crash] unhandledRejection:', reason);
   logCrash('unhandledRejection', reason);
+});
+// Journal des blocages : un fil séparé attend un battement du serveur chaque seconde. Quand la boucle
+// principale ne répond plus, il note depuis quand et les requêtes en cours (API/blocages.log).
+const FREEZE_WORKER = `
+const { parentPort, workerData } = require('node:worker_threads');
+const fs = require('node:fs');
+const open = new Map();
+let last = Date.now();
+let frozenSince = 0;
+const write = (text) => { try { fs.appendFileSync(workerData.file, '[' + new Date().toISOString() + '] ' + text + '\\n'); } catch {} };
+parentPort.on('message', (m) => {
+  if (m.t === 'start') open.set(m.id, { route: m.route, at: Date.now() });
+  else if (m.t === 'end') open.delete(m.id);
+  else {
+    if (frozenSince) write('FIN du blocage après ' + Math.round((Date.now() - frozenSince) / 1000) + ' s');
+    frozenSince = 0;
+    last = Date.now();
+  }
+});
+setInterval(() => {
+  if (frozenSince || Date.now() - last < workerData.limitMs) return;
+  frozenSince = last;
+  const list = [...open.values()].map((r) => r.route + ' (' + Math.round((Date.now() - r.at) / 1000) + ' s)');
+  write('BLOCAGE : serveur muet depuis ' + Math.round((Date.now() - last) / 1000) + ' s, ' + list.length + ' requête(s) en cours : ' + (list.join(', ') || 'aucune (tâche de fond)'));
+}, 1000);
+`;
+let freezeWorker = null;
+try {
+  fs.mkdirSync(LOG_ROOT_DIR, { recursive: true });
+  freezeWorker = new Worker(FREEZE_WORKER, { eval: true, workerData: { file: path.join(LOG_ROOT_DIR, 'blocages.log'), limitMs: 8000 } });
+  freezeWorker.on('error', (error) => { logCrash('freezeWorker', error); freezeWorker = null; });
+  freezeWorker.unref();
+  setInterval(() => freezeWorker?.postMessage({ t: 'beat' }), 1000).unref();
+} catch (error) {
+  logCrash('freezeWorker', error);
+}
+let freezeRequestId = 0;
+app.use((req, res, next) => {
+  const id = ++freezeRequestId;
+  // Chemin sans paramètres : aucun jeton ni donnée saisie dans le journal.
+  freezeWorker?.postMessage({ t: 'start', id, route: `${req.method} ${req.path}` });
+  res.once('close', () => freezeWorker?.postMessage({ t: 'end', id }));
+  next();
 });
 const DRIVE_UNC_CACHE = new Map();
 const resolveDriveUncRoot = (driveLetter = '') => {
@@ -16591,6 +16635,59 @@ app.put('/api/prestashop/combinations/:id', async (req, res) => {
     }
 
     res.json({ ok: true, id: comboId, idProduct });
+  } catch (error) {
+    res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
+  }
+});
+
+// Photos attribuées à chaque déclinaison d'un produit (lecture directe : la liste "lite" ne les porte pas).
+app.get('/api/prestashop/combination-images/:productId', async (req, res) => {
+  try {
+    const productId = Math.max(0, Number(req.params.productId || 0));
+    if (!productId) return res.status(400).json({ ok: false, message: 'Invalid productId' });
+    const data = await psGet('combinations', {
+      output_format: 'JSON',
+      display: 'full',
+      'filter[id_product]': `[${productId}]`,
+      limit: '0,500',
+    });
+    const rows = toArray(data?.prestashop?.combinations?.combination || data?.combinations || []).map(c => ({
+      id: Number(c?.id || 0),
+      imageIds: toArray(c?.associations?.images?.image || c?.associations?.images || [])
+        .map(x => Number(x?.id || 0))
+        .filter(Boolean),
+    }));
+    res.json({ ok: true, productId, rows });
+  } catch (error) {
+    res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
+  }
+});
+
+app.put('/api/prestashop/combinations/:id/images', async (req, res) => {
+  try {
+    const comboId = Math.max(0, Number(req.params.id || 0));
+    if (!comboId) return res.status(400).json({ ok: false, message: 'Invalid combination id' });
+    if (!Array.isArray(req.body?.imageIds)) return res.status(400).json({ ok: false, message: 'Liste de photos manquante.' });
+    const imageIds = [...new Set(req.body.imageIds.map(Number).filter(n => Number.isInteger(n) && n > 0))];
+
+    const xmlRaw = await psRequest(`combinations/${comboId}`, { method: 'GET' });
+    const xmlObj = parser.parse(xmlRaw);
+    const combo = xmlObj?.prestashop?.combination;
+    if (!combo) return res.status(404).json({ ok: false, message: 'Combinaison introuvable.' });
+
+    // Un bloc <images/> vide retire toutes les photos de la déclinaison.
+    const associations = combo.associations && typeof combo.associations === 'object' ? combo.associations : {};
+    associations.images = imageIds.length ? { image: imageIds.map(id => ({ id: xmlText(id) })) } : xmlText('');
+    combo.associations = associations;
+
+    await psRequest(`combinations/${comboId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/xml' },
+      body: buildPrestaXml(xmlObj),
+    });
+    const productId = Number(readXmlText(combo.id_product) || 0);
+
+    res.json({ ok: true, id: comboId, idProduct: productId, imageIds });
   } catch (error) {
     res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
   }
