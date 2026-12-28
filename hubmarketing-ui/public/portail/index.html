@@ -150,8 +150,8 @@
     document.addEventListener('click', (e) => { if (!zone.contains(e.target)) setMenu(false); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menuCompte.hidden) { setMenu(false); btnCompte.focus(); } });
 
-    // Dessin de chaque outil ; l'ordre de cette liste est celui des tuiles (la première est la plus grande).
-    // Un outil absent d'ici s'affiche à la fin, avec un dessin neutre.
+    // Dessin de chaque outil ; un outil absent d'ici a un dessin neutre.
+    // L'ordre des tuiles vient du serveur, selon le rôle (server/modules/portal/apps.js).
     const DESSINS = {
       inventaire: '<path d="M4 10v10h16V10M2 10l3-6h14l3 6zM10 20v-6h4v6"/>',
       hflow: '<path d="M2 6h12v11H2zM14 10h4l4 4v3h-8"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
@@ -162,7 +162,6 @@
       'house-insight': '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
     };
     const DESSIN_NEUTRE = '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>';
-    const rang = (a) => { const i = Object.keys(DESSINS).indexOf(a.id); return i < 0 ? 99 : i; };
 
     btnLogout.addEventListener('click', async () => {
       // Deux sessions possibles : celle du portail (campagnes) et celle de House Insight (hi_auth).
@@ -177,9 +176,8 @@
       const name = user.displayName || user.username;
       setCompte(name, `${name} · ${user.roleLabel}`);
       titre.textContent = `${greeting()} ${name.split(' ')[0]}`;
-      const liste = [...apps].sort((a, b) => rang(a) - rang(b));
-      view.innerHTML = liste.length
-        ? `<div class="grid n${liste.length}">${liste.map((a) => `<a class="tile t-${esc(a.id)}" href="${esc(a.href)}">
+      view.innerHTML = apps.length
+        ? `<div class="grid n${apps.length}">${apps.map((a) => `<a class="tile t-${esc(a.id)}" href="${esc(a.href)}">
           <h2>${esc(a.label)}</h2><p>${esc(a.description)}</p>
           <svg viewBox="0 0 24 24" aria-hidden="true">${DESSINS[a.id] || DESSIN_NEUTRE}</svg></a>`).join('')}</div>`
         : '<div class="card"><p>Aucun outil n’est encore autorisé pour votre compte : demandez l’accès à l’administrateur.</p></div>';

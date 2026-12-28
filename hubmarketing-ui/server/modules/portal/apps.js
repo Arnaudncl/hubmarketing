@@ -46,7 +46,14 @@ export const PORTAL_APPS = [
   },
 ];
 
+// Ordre des tuiles (la première est la plus grande) : l'ordre commun, sauf pour les rôles de FIRST_BY_ROLE,
+// qui commencent par leurs propres outils.
+const ORDER = ['inventaire', 'hflow', 'inventaire-direction', 'hsocial', 'articles', 'campagnes', 'house-insight'];
+const FIRST_BY_ROLE = { gerant: ['house-insight'] };
+const orderFor = (role) => [...new Set([...(FIRST_BY_ROLE[role] || []), ...ORDER])];
+
 export const appsFor = (who) => PORTAL_APPS.filter((a) => a.allowed(who))
+  .sort((a, b) => { const order = orderFor(who?.role); return order.indexOf(a.id) - order.indexOf(b.id); })
   .map(({ allowed, ...a }) => a.id === 'inventaire-direction' && !['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].some((p) => has(who, p)) ? { ...a, label: 'Inventaires magasin', href: '/inventaire?tab=inventaires' } : a);
 
 // Tickets de connexion H-Flow : usage unique, courte durée, gardés en mémoire.
