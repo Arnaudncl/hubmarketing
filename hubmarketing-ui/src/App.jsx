@@ -29,6 +29,7 @@ import ProClientMobileSheet from "./components/ProClientMobileSheet.jsx";
 import ProClientsMobileList from "./components/ProClientsMobileList.jsx";
 import PasskeyPanel from "./components/PasskeyPanel.jsx";
 import DayCashModule from "./components/DayCashModule.jsx";
+import SalesCollection from "./components/SalesCollection.jsx";
 import CashDigestPopup from "./components/CashDigestPopup.jsx";
 import NotificationsAdmin from "./components/NotificationsAdmin.jsx";
 import { groupZipImageEntries, buildProductMatcher, mimeForImageName } from "./components/supplierImagesMatch.js";
@@ -17952,6 +17953,9 @@ function MobileFold({ mobile, title, value = "", color = "#231f20", children }) 
   );
 }
 
+// Référence stable : sur téléphone, le panneau des promotions fait son propre calcul.
+const NO_PROMOTIONS = [];
+
 function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRemoveCustomKpi = () => {}, webDesktopMode = false, openDayCashSignal = 0, dayCash, mobile = false }) {
   const rows = useMemo(() => (salesData || []).map(d => {
     const yearMonth = String(d.yearMonth || "");
@@ -19274,6 +19278,27 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     ? `${formatDateFr(salesSegments.data.from, "--")} → ${formatDateFr(salesSegments.data.to, "--")}`
     : periodLabel;
   const salesRootPadding = webDesktopMode ? "16px 18px" : "28px 32px";
+  const promoKpis = usePromotionPerformanceKpis(mobile ? NO_PROMOTIONS : promotions);
+  const salesRangeIso = periodRange
+    ? { from: toIsoDay(periodRange.start), to: toIsoDay(new Date(periodRange.end.getTime() - 86400000)) }
+    : null;
+  const customKpiSection = customKpiCards.length ? (
+    <div style={{background:T.panel,border:`1px solid ${T.border}`,borderRadius:20,padding:14}}>
+      <div style={{display:"flex",justifyContent:"space-between",marginBottom:10,gap:10,flexWrap:"wrap"}}>
+        <div style={{fontSize:13,fontWeight:800,color:T.ink}}>KPI personnalisés (créés par IA)</div>
+        <div style={{fontSize:12,color:T.ivoryMuted}}>Supprimez un KPI ici ou via Copilote IA.</div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
+        {customKpiCards.map(card => (
+          <div key={`custom-kpi-desktop-${card.id}`} style={{position:"relative"}}>
+            <button type="button" onClick={() => onRemoveCustomKpi({ id: card.id })} title="Supprimer ce KPI" aria-label="Supprimer ce KPI"
+              style={{position:"absolute",top:6,right:6,zIndex:2,width:20,height:20,borderRadius:999,border:`1px solid ${T.border}`,background:"#fff",color:T.red,fontSize:12,lineHeight:1,cursor:"pointer"}}>×</button>
+            <KpiCard icon={card.icon} label={card.label} value={card.value} color={card.color} sub={card.sub} />
+          </div>
+        ))}
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div style={{ padding: salesRootPadding }}>
@@ -20577,6 +20602,38 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         </div>
       )}
+      {!mobile && (
+        <SalesCollection
+          apiBase={API_BASE}
+          money={money}
+          products={PRODUCTS}
+          promo={promoKpis}
+          periodMode={periodMode}
+          onPeriodMode={setPeriodMode}
+          periodValue={selectedPeriodValue}
+          periodOptions={periodOptions}
+          onPeriodValue={periodMode === "calendar" ? setSelectedCalendarYear : setSelectedFiscalStartYear}
+          periodLabel={periodLabel}
+          rows={windowRows}
+          rowsN1={windowRowsN1}
+          total={totalS}
+          totalN1={totalSageN1}
+          totalPresta={totalP}
+          selectedMonth={selectedYearMonth}
+          onSelectMonth={setSelectedYearMonth}
+          range={salesRangeIso}
+          segments={salesSegments.data}
+          day={{ label: dayCashLabel, detail: dayCashDetail }}
+          onOpenPayments={openPaymentsBreakdown}
+          onOpenSage={() => openOrdersBreakdown("sage")}
+          onOpenSegments={() => setSalesSegmentModalOpen(true)}
+          onOpenLive={openSalesLiveDashboard}
+          topSales={topSales.map(p => ({ ...p, name: mojibakeFix(p.name) }))}
+          dormant={dormant.map(p => ({ ...p, name: mojibakeFix(p.name) }))}
+          customCards={customKpiSection}
+        />
+      )}
+      {mobile && (<>
       <div style={mobile ? {marginBottom:10} : {background:`linear-gradient(135deg,${T.panel},${T.bgWarm})`,border:`1px solid ${T.border}`,borderRadius:18,padding:"18px 20px",marginBottom:18,boxShadow:"0 10px 30px rgba(16,24,40,.06)"}}>
         {!mobile && (
         <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:16,flexWrap:"wrap"}}>
@@ -20780,132 +20837,6 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         );
       })()}
-      {!mobile && (<>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 12, marginBottom: 16 }}>
-        <button
-          onClick={() => openPaymentsBreakdown("today")}
-          style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:"pointer"}}
-          title="Ouvrir le détail par jour"
-        >
-          <KpiCard
-            icon="💳"
-            label="Encaissements du jour"
-            value={dayCashLabel}
-            color={T.green}
-            sub={dayCashDetail}
-          />
-        </button>
-        <button
-          onClick={() => openPaymentsBreakdown("weekCurrent")}
-          disabled={dayWeekKpi.loading}
-          style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:dayWeekKpi.loading?"default":"pointer"}}
-          title="Ouvrir le détail journalier de la semaine en cours"
-        >
-          <KpiCard
-            icon="📅"
-            label="Semaine en cours"
-            value={dayWeekKpi.data ? money(toNum(dayWeekKpi.data.weekCurrent?.amountHt)) : "—"}
-            color={T.bronze}
-            sub={dayWeekKpi.error || (dayWeekKpi.data ? `${fmtPaymentCount(dayWeekKpi.data.weekCurrent?.docs)} · cliquer pour détail` : "Chargement…")}
-          />
-        </button>
-        <button
-          onClick={() => openPaymentsBreakdown("weekPrevious")}
-          disabled={dayWeekKpi.loading}
-          style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:dayWeekKpi.loading?"default":"pointer"}}
-          title="Ouvrir le détail journalier de la semaine précédente"
-        >
-          <KpiCard
-            icon="🗓️"
-            label="Semaine précédente"
-            value={dayWeekKpi.data ? money(toNum(dayWeekKpi.data.weekPrevious?.amountHt)) : "—"}
-            color={T.blue}
-            sub={dayWeekKpi.error || (dayWeekKpi.data ? `${fmtPaymentCount(dayWeekKpi.data.weekPrevious?.docs)} · cliquer pour détail` : "Chargement…")}
-          />
-        </button>
-        <button
-          onClick={() => openPaymentsBreakdown("weekCompare")}
-          disabled={dayWeekKpi.loading}
-          style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:dayWeekKpi.loading?"default":"pointer"}}
-          title="Ouvrir le détail journalier comparatif"
-        >
-          <KpiCard
-            icon="📈"
-            label="Comparatif semaine"
-            value={
-              dayWeekKpi.loading
-                ? "--"
-                : weekCmpValue === null || weekCmpValue === undefined
-                  ? "N/A"
-                  : `${weekCmpValue >= 0 ? "+" : ""}${weekCmpValue.toFixed(1)}%`
-            }
-            color={weekCmpValue === null || weekCmpValue === undefined ? T.ivoryMuted : (weekCmpValue >= 0 ? T.green : T.red)}
-            sub={`${weekCmpAmount >= 0 ? "+" : ""}${money(weekCmpAmount)} vs semaine précédente · cliquer pour détail`}
-          />
-        </button>
-        <button
-          onClick={() => openSalesLiveDashboard()}
-          style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:"pointer"}}
-          title="Ouvrir le tableau de bord des ventes en direct"
-        >
-          <KpiCard
-            icon="📦"
-            label="Produits vendus"
-            value="Tableau de bord"
-            color={T.green}
-            sub="Vue du jour en direct · cliquer pour ouvrir"
-          />
-        </button>
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 12, marginBottom: 20 }}>
-        <button onClick={() => openOrdersBreakdown("sage")} style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:"pointer"}}>
-          <KpiCard
-            icon="SAG"
-            label={`CA Sage N (${periodShort})`}
-            value={money(totalS)}
-            color={T.bronze}
-            sub={`${fmtUnits(windowRows.reduce((s, d) => s + d.sageQty, 0))} · cliquer pour détail`}
-          />
-        </button>
-        <KpiCard
-          icon="N-1"
-          label={`CA Sage N-1 (${periodShort})`}
-          value={money(totalSageN1)}
-          color="#8f9aa8"
-          sub="Même période N-1"
-        />
-        <KpiCard
-          icon="ΔXPF"
-          label="Écart N vs N-1"
-          value={`${deltaN1Amount >= 0 ? "+" : "-"}${money(Math.abs(deltaN1Amount))}`}
-          color={deltaN1Amount >= 0 ? T.green : T.red}
-          sub={deltaN1Amount >= 0 ? "Hausse de CA Sage" : "Baisse de CA Sage"}
-        />
-        <KpiCard
-          icon="Δ%"
-          label="Écart N vs N-1 (%)"
-          value={deltaN1Pct === null ? "--" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)}%`}
-          color={deltaN1Pct === null ? T.ivoryMuted : deltaN1Pct >= 0 ? T.green : T.red}
-          sub={selectedRowN1 ? `Mois sel. N: ${money(selectedRow?.sageAmount || 0)} · N-1: ${money(selectedRowN1?.sageAmount || 0)}` : "N-1 indisponible"}
-        />
-        <button onClick={() => setSalesSegmentModalOpen(true)} style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:"pointer"}}>
-          <KpiCard
-            icon="B2B"
-            label="CA Pro (AO)"
-            value={salesSegments.loading ? "--" : money(parseNum(proTotals.amountHt))}
-            color={T.orange}
-            sub={salesSegments.error ? salesSegments.error : `${Math.round(parseNum(proTotals.docs))} docs · ${proShareSage.toFixed(1)}% du CA Sage · cliquer pour détail`}
-          />
-        </button>
-        <KpiCard
-          icon="B2C"
-          label="CA Particuliers (Sage)"
-          value={salesSegments.loading ? "--" : money(parseNum(retailTotals.amountHt))}
-          color={T.green}
-          sub={salesSegments.error ? "Segmentation indisponible" : `${Math.round(parseNum(retailTotals.docs))} docs · ${fmtUnits(parseNum(retailTotals.qty))}`}
-        />
-      </div>
-      </>)}
       {mobile && (
         <MobileFold mobile title="B2B · B2C" color="#2699D6"
           value={salesSegments.loading ? "" : `B2C ${money(parseNum(retailTotals.amountHt))}`}>
@@ -21124,6 +21055,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
         </MobileFold>
       </div>
       )}
+      </>)}
     </div>
   );
 }

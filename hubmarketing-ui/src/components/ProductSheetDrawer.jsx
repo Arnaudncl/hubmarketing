@@ -154,6 +154,12 @@ export function DocumentsTab({ apiBase, refs, kind, money, active }) {
   </div>;
 }
 
+// Une ligne par désignation (la référence à défaut) ; les désignations identiques sont cumulées.
+const qtyByDesignation = (items) => [...items.reduce((map, r) => {
+  const name = r.designation || r.ref;
+  return map.set(name, (map.get(name) || 0) + toNum(r.qty));
+}, new Map())].sort(([a], [b]) => a.localeCompare(b, "fr", { numeric: true }));
+
 // Modale "Stock Sage" : répartition du stock par dépôt (toutes déclinaisons confondues).
 function StockDepotsModal({ apiBase, refs, onClose }) {
   const [state, setState] = useState({ loading: true, error: "", data: null });
@@ -200,9 +206,9 @@ function StockDepotsModal({ apiBase, refs, onClose }) {
       {depots.length > 0 && <ul className="psd-list psd-depots">
         {depots.map((d) => <li key={d.code} className={`psd-row${d.qty <= 0 ? " psd-row-out" : ""}`}>
           <div className="psd-row-main">
-            <strong>{d.label}</strong>
-            <span>{d.code ? `Dépôt n° ${d.code}` : ""}{d.reserved ? ` · réservé ${fmtQty(d.reserved)}` : ""}{d.ordered ? ` · en commande ${fmtQty(d.ordered)}` : ""}</span>
-            {multiRefs && d.refs.length ? <span className="psd-muted">{d.refs.map((r) => `${r.ref} : ${fmtQty(r.qty)}`).join(" · ")}</span> : null}
+            <strong>{d.label}{d.code && d.label !== `Dépôt ${d.code}` ? ` (${d.code})` : ""}</strong>
+            {d.reserved || d.ordered ? <span>{[d.reserved ? `réservé ${fmtQty(d.reserved)}` : "", d.ordered ? `en commande ${fmtQty(d.ordered)}` : ""].filter(Boolean).join(" · ")}</span> : null}
+            {multiRefs && qtyByDesignation(d.refs).map(([name, qty]) => <span key={name} className="psd-muted">{name} : {fmtQty(qty)}</span>)}
           </div>
           <div className="psd-row-side"><strong>{fmtQty(d.qty)}</strong><span>{total > 0 && d.qty > 0 ? `${Math.round((d.qty / total) * 100)} %` : ""}</span></div>
         </li>)}

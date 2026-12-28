@@ -17,6 +17,7 @@ import selfsigned from 'selfsigned';
 import nodemailer from 'nodemailer';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
+import { loadSalesInsights } from './modules/sales-insights.js';
 import { createPhotoshopConnectorRouter } from './modules/photoshop-connector/router.js';
 import { createAutopilotRouter } from './modules/autopilot/router.js';
 import { createRemotionRouter } from './modules/remotion/router.js';
@@ -14721,6 +14722,33 @@ Pour la rotation ou le stock dormant, croise avec <code>/api/sage/margin</code> 
 </body></html>`;
 app.get(['/aide-claude', '/aide-claude/'], (_req, res) => res.type('html').send(CLAUDE_HELP_HTML));
 
+// Vendeurs, activité par jour et heure, rotation et ruptures de l'écran Ventes (lecture seule).
+app.get('/api/sage/sales-insights', async (req, res) => {
+  try {
+    const from = parseIsoDayValue(req.query.from || '');
+    const to = parseIsoDayValue(req.query.to || '');
+    if (!from || !to || from > to) return res.status(400).json({ ok: false, source: 'sage', message: 'Période from/to invalide.' });
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/sales-insights', `${from}|${to}`),
+      ttlMs: CACHE_TTL_MS,
+      skipCache: req.query.nocache === '1',
+      fetcher: () => loadSalesInsights({
+        runQuery,
+        runReportingQuery,
+        tables: { lines: TABLE_SALES_LINES, headers: TABLE_DOC_HEADERS, payments: TABLE_PAYMENTS, stock: TABLE_STOCK, products: TABLE_PRODUCTS, families: TABLE_FAMILIES },
+        payments: { date: SAGE_PAYMENTS_DATE_SQL, time: SAGE_PAYMENTS_TIME_SQL, amount: SAGE_PAYMENTS_AMOUNT_SQL, scope: cashPaymentScope('c') },
+        salesFilter: SAGE_SALES_FILTER,
+        dateColumn: SAGE_SALES_DATE_SQL,
+        from,
+        to,
+      }),
+    });
+    return res.json({ ok: true, source: 'sage', from, to, ...payload });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error?.message || 'Analyse des ventes indisponible.' });
+  }
+});
+
 // CA, coût de revient et marge HT par article ou par famille, sur une période (lecture seule, base reporting).
 // Coût d'une ligne : prix de revient figé sur la ligne de vente (DL_PrixRU), sinon CMUP de la ligne (DL_CMUP),
 // sinon prix d'achat de la fiche article (AR_PrixAch). costCoveragePct = part du CA dont le coût est connu :
@@ -15998,7 +16026,7 @@ app.get('/api/sage/product-stock-depots', async (req, res) => {
     if (!refs.length) return res.status(400).json({ ok: false, source: 'sage', message: 'Paramètre ref requis.' });
     const params = {};
     const placeholders = refs.map((ref, i) => { params[`r${i}`] = ref; return `@r${i}`; });
-    const [rows, labels] = await Promise.all([
+    const [rows, labels, articles] = await Promise.all([
       runQuery(`
         SELECT
           UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref,
@@ -16010,7 +16038,16 @@ app.get('/api/sage/product-stock-depots', async (req, res) => {
         WHERE UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) IN (${placeholders.join(',')})
       `, params),
       loadSageDepotLabelMap().catch(() => new Map()),
+      // Sans désignation, l'interface retombe sur la référence.
+      runQuery(`
+        SELECT
+          UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) AS ref,
+          LTRIM(RTRIM(CAST(AR_Design AS NVARCHAR(255)))) AS designation
+        FROM ${TABLE_PRODUCTS}
+        WHERE UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) IN (${placeholders.join(',')})
+      `, params).catch(() => []),
     ]);
+    const designations = new Map((articles || []).map(row => [row.ref, row.designation || '']));
     const num = (v) => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
     const byDepot = new Map();
     (rows || []).forEach((row) => {
@@ -16018,7 +16055,7 @@ app.get('/api/sage/product-stock-depots', async (req, res) => {
       const cur = byDepot.get(code) || { code, label: labels.get(code) || (code ? `Dépôt ${code}` : 'Sans dépôt'), qty: 0, reserved: 0, ordered: 0, refs: [] };
       const qty = num(row?.qty);
       cur.qty += qty; cur.reserved += num(row?.reserved); cur.ordered += num(row?.ordered);
-      if (qty) cur.refs.push({ ref: row?.ref || '', qty });
+      if (qty) cur.refs.push({ ref: row?.ref || '', designation: designations.get(row?.ref) || '', qty });
       byDepot.set(code, cur);
     });
     const depots = [...byDepot.values()]
