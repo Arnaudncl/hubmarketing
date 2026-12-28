@@ -174,3 +174,44 @@
 .sc-donut-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; }
 .sc-growth { display: flex; align-items: center; gap: 7px; font-weight: 650; white-space: nowrap; }
 .sc-root .sc-growth input { width: 82px; }
+
+/* Ventes sur téléphone (même seuil que l'application : 860 px). */
+@media (max-width: 860px) {
+  .sc-root { gap: 12px; margin: 0 -12px; }
+  .sc-root .sc-nav-line { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 10px; }
+  .sc-root .sc-nav-line > * { min-width: 0; max-width: 100%; }
+  .sc-root .sc-channel button { flex: 1; min-height: 40px; }
+  .sc-root .sc-nav { flex-wrap: nowrap; gap: 0; overflow-x: auto; scrollbar-width: none; }
+  .sc-root .sc-nav::-webkit-scrollbar { display: none; }
+  .sc-root .sc-nav button { flex: 1 0 auto; min-height: 40px; padding: 9px 5px; font-size: 12.5px; }
+  .sc-root.sc-web .sc-channel { margin-right: 0; }
+  .sc-nav-line .sc-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sc-nav-line .sc-actions .sc-muted { grid-column: 1 / -1; }
+  .sc-nav-line .sc-actions .sc-btn { grid-column: 1 / -1; min-height: 44px; }
+  .sc-root select { min-width: 0; width: 100%; }
+
+  .sc-root .sc-panel { padding: 16px 14px; border-radius: 16px; }
+  .sc-root .sc-kpis { gap: 10px; }
+  .sc-root .sc-kpi { padding: 14px 12px; border-radius: 16px; }
+  .sc-root .sc-kpi-wrap .sc-kpi-label { padding-right: 38px; }
+  .sc-root .sc-kpi-value { font-size: clamp(17px, 5vw, 24px); overflow-wrap: anywhere; }
+  .sc-root .sc-bar-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
+  .sc-root .sc-bar-row .sc-track { grid-column: 1 / -1; grid-row: 2; }
+  .sc-root .sc-fill > * { max-height: none; }
+  .sc-root .sc-row > :first-child { min-width: 0; overflow-wrap: anywhere; }
+  .sc-root .sc-row > :last-child { flex: none; max-width: 50%; text-align: right; }
+
+  .sc-root .sc-table-wrap td:not(:first-child) { white-space: nowrap; }
+
+  /* Graphique mensuel : défilement horizontal plutôt que colonnes écrasées. */
+  .sc-root .sc-chart { overflow-x: auto; padding-bottom: 6px; }
+  .sc-root .sc-chart button { flex: 1 0 58px; }
+
+  /* Fiches et fenêtres : plein écran. */
+  .sc-root .sc-drawer { border-radius: 0; padding: 12px 14px calc(24px + env(safe-area-inset-bottom)); }
+  .sc-root .sc-overlay:not(.sc-overlay-side) { padding: 12px; z-index: 5000; }
+  .sc-root .sc-dialog { padding: 16px; }
+}
+@media (max-width: 480px) {
+  .sc-root .sc-gallery { grid-template-columns: minmax(0, 1fr); }
+}

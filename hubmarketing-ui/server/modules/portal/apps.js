@@ -8,39 +8,39 @@ const has = (who, perm) => !!who?.permissions?.has?.(perm);
 export const PORTAL_APPS = [
   {
     id: 'campagnes', label: 'Campagnes', icon: 'fa-bullhorn', color: '#ea580c',
-    description: 'Calendrier des promotions, remises, visuels et étiquettes promo.',
+    description: 'Promotions et étiquettes',
     href: '/campagne', allowed: (who) => canAccessApp(who, 'campaigns'),
   },
   {
     id: 'inventaire', label: 'House Store', icon: 'fa-clipboard-check', color: '#00a859',
-    description: 'Stock, devis, commandes Sage, inventaires et étiquettes.',
+    description: 'Stock, devis, commandes',
     href: '/inventaire', allowed: (who) => canAccessApp(who, 'store'),
   },
   {
-    id: 'inventaire-direction', label: 'Demandes d’inventaire', icon: 'fa-scale-balanced', color: '#2563eb',
-    description: 'Compter, demander ou valider les inventaires selon vos droits.',
+    id: 'inventaire-direction', label: 'Inventaire', icon: 'fa-scale-balanced', color: '#2563eb',
+    description: 'Compter, demander, valider',
     href: '/inventaire/direction', allowed: (who) => canAccessApp(who, 'inventory'),
   },
   {
-    id: 'house-insight', label: 'House Insight', icon: 'fa-chart-pie', color: '#7c3aed',
-    description: 'Ventes, stock, clients, catalogue et outils marketing.',
+    id: 'house-insight', label: 'Insight', icon: 'fa-chart-pie', color: '#7c3aed',
+    description: 'Ventes, stock, clients',
     // Application complète (prix d'achat, marges) : pas pour l'équipe de vente.
     href: '/app/', allowed: (who) => canAccessApp(who, 'insight'),
   },
   {
-    id: 'articles', label: 'Création d’articles', icon: 'fa-box-open', color: '#d52678',
-    description: 'Import PDF, fiches fournisseurs et préparation Sage 100.',
+    id: 'articles', label: 'Articles', icon: 'fa-box-open', color: '#d52678',
+    description: 'Fiches et import PDF',
     href: '/articles/', allowed: (who) => canAccessApp(who, 'articles'),
   },
   {
-    id: 'hflow', label: 'H-Flow', icon: 'fa-truck-ramp-box', color: '#0f766e',
-    description: 'Préparation et remise des commandes clients au quai.',
+    id: 'hflow', label: 'Retrait', icon: 'fa-truck-ramp-box', color: '#0f766e',
+    description: 'Préparer et remettre les commandes',
     // Passe par un ticket de connexion (voir createTicketStore) : H-Flow est sur une autre adresse.
     href: '/api/portal/open/hflow', allowed: (who) => canAccessApp(who, 'hflow'),
   },
   {
     id: 'hsocial', label: 'Lagora', icon: 'fa-share-nodes', color: '#c7017f',
-    description: 'Planning des réseaux sociaux, Studio et publicités.',
+    description: 'Réseaux sociaux et publicités',
     // Autre adresse (port 4320 / 4321 en https) : la redirection suit le protocole de la page.
     href: '/api/portal/open/hsocial', allowed: (who) => canAccessApp(who, 'hsocial'),
   },

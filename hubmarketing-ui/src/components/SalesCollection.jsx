@@ -1,4 +1,4 @@
-// Écran Ventes (ordinateur) : bascule Magasin / PrestaShop. Magasin : onglets Synthèse, Objectifs, Quotidien, Analyse, Promotions.
+// Écran Ventes (ordinateur et téléphone) : bascule Magasin / PrestaShop. Magasin : onglets Synthèse, Objectifs, Quotidien, Analyse, Promotions.
 // Uniquement des données réelles Sage / PrestaShop / catalogue ; les calculs mensuels restent ceux du SalesModule.
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -297,6 +297,24 @@ function Goals({ money, rows, priorRows, source }) {
       </Panel>
     </div>
   );
+}
+
+// Semaine en cours jusqu'à aujourd'hui, comparée aux mêmes jours de la semaine précédente.
+function useWeekToDate(apiBase, enabled) {
+  const today = new Date();
+  const monday = addDays(today, -((today.getDay() + 6) % 7));
+  const week = useJson(enabled ? `${apiBase}/sage/payments-daily?from=${iso(addDays(monday, -7))}&to=${iso(today)}` : "");
+  const sum = (from, to) => (week.data?.days || []).filter((d) => d.day >= iso(from) && d.day <= iso(to))
+    .reduce((a, d) => ({ amountHt: a.amountHt + n(d.totalAmount), docs: a.docs + n(d.regs) }), { amountHt: 0, docs: 0 });
+  const current = sum(monday, today);
+  const sameDays = sum(addDays(monday, -7), addDays(today, -7));
+  const deltaPct = week.data ? pct(current.amountHt, sameDays.amountHt) : null;
+  return {
+    loading: week.loading, error: week.error, deltaPct, deltaLabel: pctLabel(deltaPct),
+    weekCurrent: week.data ? current : null,
+    weekPrevious: week.data ? sum(addDays(monday, -7), addDays(monday, -1)) : null,
+    weekPreviousToDate: sameDays,
+  };
 }
 
 function Daily({ apiBase, money, day, onOpenPayments, onOpenLive, currentMonth }) {
@@ -708,9 +726,10 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
 export default function SalesCollection({
   apiBase, money, products, onOpenProduct, promo, periodMode, onPeriodMode, periodValue, periodOptions, onPeriodValue, periodLabel,
   rows, rowsN1, total, totalN1, totalPresta, selectedMonth, onSelectMonth, range, segments, day, onOpenPayments, onOpenSage, onOpenWeb, onOpenSegments, onOpenLive,
-  totalPrestaN1, priorRows = [], customCards, fixText = (v) => v,
+  totalPrestaN1, priorRows = [], customCards, renderMobileCard, fixText = (v) => v,
 }) {
   const [tab, setTab] = useState("synthese");
+  const weekToDate = useWeekToDate(apiBase, !!renderMobileCard); // carte en tête de la Synthèse, sur téléphone
   const [channel, setChannel] = useState("store"); // store (Sage) | web (PrestaShop)
   const isWeb = channel === "web";
   const webRows = rows.map((r) => ({ ...r, sageAmount: r.prestaAmount }));
@@ -765,6 +784,7 @@ export default function SalesCollection({
       {isWeb && <Web apiBase={apiBase} money={money} products={products} onOpenProduct={onOpenProduct} onOpenOrders={onOpenWeb} range={range}
         rows={webRows} rowsN1={webRowsN1} priorRows={webPriorRows} total={totalPresta} totalN1={totalPrestaN1} totalStore={total} selectedMonth={selectedMonth} onSelectMonth={onSelectMonth} />}
       {!isWeb && tab === "synthese" && (<>
+        {renderMobileCard?.(weekToDate)}
         <div className="sc-kpis">
           <Kpi data={() => monthlySheet(rows, rowsN1)} label="Chiffre d’affaires Sage" value={money(total)} foot="CA HT · voir les pièces" feature onClick={onOpenSage} />
           <Kpi data={() => monthlySheet(rows, rowsN1)} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={totalPresta ? `PrestaShop sur la période : ${money(totalPresta)}` : "Mois N-1 complets"} />
