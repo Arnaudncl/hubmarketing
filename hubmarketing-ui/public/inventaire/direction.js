@@ -153,7 +153,7 @@ function renderAddReview() {
     <div class="card dark row wrap between no-print">
       <div class="small" style="color:#cbd5e1">${editable ? `<b style="color:#fff">${apply.length}</b> entrée(s) Sage prête(s)${und ? ` · <b style="color:#fcd34d">${und} alerte(s) à trancher</b>` : ''} · les lignes sans décision restent en attente` : esc(add.statusLabel)}</div>
       <div class="row wrap">
-        ${add.status === 'submitted' && can('inventory.validate') ? '<button class="btn danger sm" data-act="add-reject"><i class="fa-solid fa-xmark"></i> Rejeter</button>' : ''}
+        ${add.status === 'submitted' && can('inventory.reject') ? '<button class="btn danger sm" data-act="add-reject"><i class="fa-solid fa-xmark"></i> Rejeter</button>' : ''}
         ${editable && can('inventory.validate') ? `<button class="btn primary" data-act="add-validate" ${(apply.length && !sageOk) || und || !chosen.length ? 'disabled' : ''}><i class="fa-solid fa-check-double"></i> Valider et ajuster Sage</button>` : ''}
       </div>
     </div>
@@ -334,9 +334,9 @@ function renderReview() {
         ? `<b style="color:#fff">${apply.length}</b> ajustement(s) Sage prêt(s)${undecided ? ` · <b style="color:#fcd34d">${undecided} alerte(s) à trancher</b>` : ''}${state.recount.size ? ` · ${state.recount.size} article(s) coché(s) pour recomptage` : ''}`
         : esc(inv.statusLabel)}</div>
       <div class="row wrap">
-        ${validatable ? `<button class="btn soft sm" data-act="recount" ${state.recount.size ? '' : 'disabled'}><i class="fa-solid fa-rotate-left"></i> Renvoyer en recomptage</button>` : ''}
-        ${['open', 'submitted'].includes(inv.status) ? '<button class="btn danger sm" data-act="cancel"><i class="fa-solid fa-ban"></i> Annuler</button>' : ''}
-        ${inv.status === 'submitted' && can('inventory.validate') ? '<button class="btn danger sm" data-act="reject"><i class="fa-solid fa-xmark"></i> Rejeter</button>' : ''}
+        ${validatable && can('inventory.recount') ? `<button class="btn soft sm" data-act="recount" ${state.recount.size ? '' : 'disabled'}><i class="fa-solid fa-rotate-left"></i> Renvoyer en recomptage</button>` : ''}
+        ${['open', 'submitted'].includes(inv.status) && can('inventory.cancel') ? '<button class="btn danger sm" data-act="cancel"><i class="fa-solid fa-ban"></i> Annuler</button>' : ''}
+        ${inv.status === 'submitted' && can('inventory.reject') ? '<button class="btn danger sm" data-act="reject"><i class="fa-solid fa-xmark"></i> Rejeter</button>' : ''}
         ${validatable && can('inventory.validate') ? `<button class="btn primary" data-act="validate" ${!sageReady() || undecided || !apply.length ? 'disabled' : ''} title="${undecided ? 'Tranchez d’abord les lignes avec alerte' : ''}"><i class="fa-solid fa-check-double"></i> Valider et ajuster Sage</button>` : ''}
       </div>
     </div>
@@ -357,9 +357,10 @@ function renderTable() {
   const tbl = $('#reviewTbl');
   if (!tbl) return;
   const validatable = ['submitted', 'partial'].includes(state.review.inventory.status);
+  const recountable = validatable && can('inventory.recount');
   const rows = filteredRows();
   tbl.innerHTML = `<thead><tr>
-      ${validatable ? '<th title="Cocher pour renvoyer en recomptage"><i class="fa-solid fa-rotate-left"></i></th>' : ''}
+      ${recountable ? '<th title="Cocher pour renvoyer en recomptage"><i class="fa-solid fa-rotate-left"></i></th>' : ''}
       <th>Article</th><th class="num">Stock au comptage</th><th class="num">Compté</th><th class="num">Écart</th>
       <th class="num">Stock Sage actuel</th><th class="num" title="Mouvement Sage depuis le comptage">Mvt depuis</th><th class="num" title="Quantité envoyée à Sage">→ Sage</th>
       <th class="num" title="Ventes 90 jours : ce dépôt / tous dépôts">Ventes 90 j</th><th class="num" title="Achats reçus 90 jours (ce dépôt)">Achats 90 j</th>
@@ -368,7 +369,7 @@ function renderTable() {
       const d = decisionOf(r);
       const cls = r.gap > 0 ? 'pos' : r.gap < 0 ? 'neg' : '';
       return `<tr class="${r.pushable && !d ? 'need' : ''}">
-        ${validatable ? `<td><input type="checkbox" data-recount="${esc(r.ref)}" ${state.recount.has(r.ref) ? 'checked' : ''} ${r.push?.ok ? 'disabled' : ''} aria-label="Recompter ${esc(r.ref)}"></td>` : ''}
+        ${recountable ? `<td><input type="checkbox" data-recount="${esc(r.ref)}" ${state.recount.has(r.ref) ? 'checked' : ''} ${r.push?.ok ? 'disabled' : ''} aria-label="Recompter ${esc(r.ref)}"></td>` : ''}
         <td style="min-width:220px"><button class="btn soft sm mono" style="padding:3px 7px" data-act="docs" data-ref="${esc(r.ref)}" title="Ventes et achats de l'article">${esc(r.ref)}</button>
           <div style="margin-top:3px">${esc(r.name)}</div><div class="muted small">${esc([r.family, r.supplier].filter(Boolean).join(' · '))}${r.countedBy ? ` · compté par ${esc(r.countedBy)}` : ''}</div></td>
         <td class="num">${r.theoAtCount === null ? '—' : fmtQty(r.theoAtCount)}</td>
@@ -568,7 +569,7 @@ main.addEventListener('change', (e) => {
     return;
   }
   $('#who').textContent = `${state.me.displayName || state.me.username} · ${state.me.roleLabel || ''}`;
-  if (!can('inventory.request') && !can('inventory.validate')) {
+  if (!['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].some(can)) {
     main.innerHTML = '<div class="empty"><i class="fa-solid fa-lock"></i>Cette page est réservée à la direction. <a href="/inventaire">Ouvrir la page vendeurs</a>.</div>';
     $('#btnNew').hidden = true;
     return;

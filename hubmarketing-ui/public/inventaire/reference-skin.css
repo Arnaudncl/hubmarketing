@@ -8,7 +8,12 @@ body { overscroll-behavior-y:contain; color:#1e293b; font-family:Inter,"Segoe UI
 .topbar .dot { width:7px;height:7px; animation:reference-pulse 2s cubic-bezier(.4,0,.6,1) infinite; }
 .brand-mark { width:36px;height:36px; flex:none; position:relative; display:grid;place-items:center;border-radius:12px;background:linear-gradient(to top right,#00a859,#ea580c);box-shadow:0 8px 12px rgb(234 88 12 / .15); }
 .brand-letter { color:white;font-size:20px;font-weight:700;pointer-events:none; }
-.brand-mark [data-portal-switcher] { position:absolute;inset:0;z-index:1; }
+/* appbar.js remplace [data-portal-switcher] par .hi-sw : les deux se superposent au logo. */
+.brand-mark [data-portal-switcher],.brand-mark .hi-sw { position:absolute;inset:0;z-index:1;align-items:center;justify-content:center; }
+.brand-mark .hi-sw-btn { flex:none; }
+.brand-mark .hi-sw-btn:hover,.brand-mark .hi-sw-btn[aria-expanded="true"] { background:transparent; }
+/* Menu des outils ouvert : l'en-tête passe devant la navigation (même z-index, placée après), la loupe et la recherche. */
+.topbar:has(.hi-sw-btn[aria-expanded="true"]) { z-index:50; }
 .brand-mark .hi-sw-btn { width:36px;height:36px;background:transparent;border:0; }
 .brand-mark .hi-sw-btn i { visibility:hidden; }
 .header-actions {display:flex;align-items:center;gap:2px;flex:none;}

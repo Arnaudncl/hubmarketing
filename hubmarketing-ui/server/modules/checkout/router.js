@@ -34,7 +34,7 @@ export function createCheckoutRouter({ identify, log = () => {}, runQueryOn, con
     if (!configured) return res.json({ configured: false });
     const { who, status, code, error } = identify(req);
     if (status) return res.status(status).json({ configured: true, code, error });
-    if (!canAccessApp(who, 'store') || !who.permissions?.has('sales.create')) {
+    if (!canAccessApp(who, 'store') || !who.permissions?.has('sales.checkout')) {
       return res.status(403).json({ configured: true, error: 'Votre compte ne peut pas encaisser. Demandez l’accès à l’administrateur.' });
     }
     res.json({ configured: true, username: who.username, displayName: who.displayName || who.username, database: db, depot, till });
@@ -44,7 +44,7 @@ export function createCheckoutRouter({ identify, log = () => {}, runQueryOn, con
     if (!configured) return res.status(404).json({ error: 'Caisse non configurée.' });
     const { who, status, code, error } = identify(req);
     if (status) return res.status(status).json({ code, error });
-    if (!canAccessApp(who, 'store') || !who.permissions?.has('sales.create')) return res.status(403).json({ error: 'Votre compte ne peut pas encaisser.' });
+    if (!canAccessApp(who, 'store') || !who.permissions?.has('sales.checkout')) return res.status(403).json({ error: 'Votre compte ne peut pas encaisser.' });
     req.checkoutUser = who;
     next();
   });

@@ -64,6 +64,7 @@ export function createSalesRouter({ dataDir, runQuery, readDatabase, scopedDatab
     } catch (e) { fail(res, e); }
   });
   router.post('/documents/:id/send', async (req, res) => {
+    if (!req.invUser.permissions.has('sales.send')) return res.status(403).json({ error: 'Votre compte ne peut pas transmettre de document à Sage.' });
     if (!checkScope(res)) return;
     const id = req.params.id;
     const doc = store.get(id);

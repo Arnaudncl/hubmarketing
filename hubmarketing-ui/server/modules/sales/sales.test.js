@@ -39,7 +39,7 @@ async function fixture(t, options = {}) {
   const app = express();
   app.use('/api/inventaire', createInventoryRouter({
     dataDir: dir, identify: req => req.headers['x-anonymous'] ? { status: 401, error: 'Connexion requise.' } : {
-      who: { username: String(req.headers['x-user'] || 'vendeur'), permissions: new Set(req.headers['x-readonly'] ? ['inventory.count'] : ['inventory.count', 'sales.create']) }
+      who: { username: String(req.headers['x-user'] || 'vendeur'), permissions: new Set(req.headers['x-readonly'] ? ['inventory.count'] : req.headers['x-draft-only'] ? ['sales.create'] : ['inventory.count', 'sales.create', 'sales.send']) }
     },
     runQuery: async () => [], runReportingQuery: async () => [], readDatabase: () => 'HOUSE',
     scopedDatabase: () => options.scoped || '',
@@ -65,6 +65,7 @@ test('API vente : droits, brouillon, envoi unique et isolation entre vendeurs', 
   assert.equal(create.status, 201); const doc = await create.json();
   assert.equal(doc.status, 'draft'); assert.equal(f.calls(), 0);
   assert.equal((await f.call('/documents/' + doc.id, 'GET', null, { 'x-user': 'autre' })).status, 404);
+  assert.equal((await f.call('/documents/' + doc.id + '/send', 'POST', {}, { 'x-draft-only': '1' })).status, 403);
   const sent = await f.call('/documents/' + doc.id + '/send', 'POST', {});
   assert.equal(sent.status, 200); assert.equal((await sent.json()).result.piece, 'DE0001');
   assert.equal((await f.call('/documents/' + doc.id + '/send', 'POST', {})).status, 200);

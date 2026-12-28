@@ -1,6 +1,23 @@
 import { useState } from 'react';
 import { ADM, AdmBtn, AdmCheck, AdmTabs, admInput } from './AdminUI.jsx';
 
+// Droits groupés par module puis par élément : une case par action (voir, créer, modifier, supprimer…).
+function groupPermissions(permissions) {
+  const groups = new Map();
+  for (const p of permissions) {
+    if (p.key === 'hflow') continue;
+    const group = p.group || 'Droits';
+    const item = p.item || p.label;
+    if (!groups.has(group)) groups.set(group, new Map());
+    const items = groups.get(group);
+    if (!items.has(item)) items.set(item, []);
+    items.get(item).push(p);
+  }
+  return [...groups].map(([name, items]) => ({ name, items: [...items].map(([label, actions]) => ({ label, actions })) }));
+}
+// Droit indispensable à un autre : sans lui, le serveur refuse l'action.
+const requiredFor = (p) => (p.key === 'sales.send' ? 'sales.create' : p.group === 'Campagnes' && p.key !== 'view' ? 'view' : '');
+
 export default function AccessRolesEditor({ roles, users, applications, permissions, onChange }) {
   const [selected, setSelected] = useState('vendeur');
   const [tab, setTab] = useState('apps');
@@ -26,10 +43,16 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
   function app(key, checked) {
     const p = new Set(role.permissions || []);
     if (checked && key === 'campaigns') p.add('view');
-    if (checked && key === 'inventory' && !['inventory.count', 'inventory.request', 'inventory.validate'].some(x => p.has(x))) p.add('inventory.count');
+    if (checked && key === 'inventory' && ![...p].some(x => x.startsWith('inventory.'))) p.add('inventory.count');
     patch({ applications: { ...role.applications, [key]: checked }, permissions: [...p] });
   }
   if (!role) return null;
+  const granted = new Set(role.permissions || []);
+  function grant(keys, checked) {
+    const next = new Set(granted);
+    keys.forEach(k => (checked ? next.add(k) : next.delete(k)));
+    patch({ permissions: [...next] });
+  }
   const card = { background: '#fff', border: `1px solid ${ADM.line}`, borderRadius: 12, padding: 18, minWidth: 0 };
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(185px,1fr) minmax(0,2.65fr)', gap: 14, alignItems: 'start' }}>
@@ -90,14 +113,41 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
         ) : (
           <>
             <div style={{ fontSize: 13, color: ADM.muted, marginBottom: 14 }}>L’accès à une application ouvre ses écrans. Ces droits déterminent les opérations possibles.</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '9px' }}>
-              {permissions.filter(p => p.key !== 'hflow').map(p => (
-                <AdmCheck key={p.key} disabled={admin} checked={admin || (role.permissions || []).includes(p.key)} label={p.label} onChange={checked => {
-                  if (p.key === 'admin' && checked && !window.confirm('Ce droit donne accès à toutes les applications et à la gestion des comptes. Continuer ?')) return;
-                  const next = new Set(role.permissions || []); if (checked) next.add(p.key); else next.delete(p.key);
-                  patch({ permissions: [...next] });
-                }} />
-              ))}
+            <div style={{ display: 'grid', gap: 18 }}>
+              {groupPermissions(permissions).map(group => {
+                const keys = group.items.flatMap(i => i.actions.map(p => p.key));
+                const all = keys.every(k => granted.has(k));
+                return (
+                  <section key={group.name} aria-label={group.name}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 32 }}>
+                      <span style={{ fontSize: 14.5, fontWeight: 700, color: ADM.ink }}>{group.name}</span>
+                      {!admin && !keys.includes('admin') && (
+                        <button type="button" onClick={() => grant(keys, !all)} aria-label={`${all ? 'Tout décocher' : 'Tout cocher'} : ${group.name}`} style={{ border: 'none', background: 'transparent', padding: '6px 0', fontFamily: ADM.font, fontSize: 13, color: ADM.accent, cursor: 'pointer' }}>{all ? 'Tout décocher' : 'Tout cocher'}</button>
+                      )}
+                    </div>
+                    {group.items.map(item => (
+                      <div key={item.label} role="group" aria-label={item.label} style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', padding: '9px 0', borderTop: `1px solid ${ADM.line}` }}>
+                        <span style={{ flex: '1 1 190px', maxWidth: 260, fontSize: 14, color: ADM.muted }}>{item.label}</span>
+                        <div style={{ flex: '3 1 300px', display: 'flex', flexWrap: 'wrap', gap: '6px 20px' }}>
+                          {item.actions.map(p => {
+                            const needs = requiredFor(p);
+                            const blocked = !admin && !!needs && !granted.has(needs);
+                            const need = blocked && permissions.find(x => x.key === needs);
+                            return (
+                              <span key={p.key} title={need ? `Cochez d’abord « ${need.action} » (${need.item}).` : undefined} style={{ opacity: blocked ? 0.5 : 1 }}>
+                                <AdmCheck disabled={admin || blocked} checked={admin || granted.has(p.key)} label={p.action || 'Autoriser'} onChange={checked => {
+                                  if (p.key === 'admin' && checked && !window.confirm('Ce droit donne accès à toutes les applications et à la gestion des comptes. Continuer ?')) return;
+                                  grant([p.key], checked);
+                                }} />
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                );
+              })}
             </div>
           </>
         )}

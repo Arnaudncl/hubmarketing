@@ -55,7 +55,7 @@ test('connecteur : pas d’adresse, pas de connecteur ; erreurs distinguées', a
   await assert.rejects(down.send('invoice', {}), (e) => e.uncertain === true);
 });
 
-async function fixture(t, { user = { username: 'v', permissions: new Set(['sales.create', 'inventory.count']) }, status = { ok: true, database: 'HOUSE_TEST' }, send, connectorOff = false } = {}) {
+async function fixture(t, { user = { username: 'v', permissions: new Set(['sales.checkout', 'inventory.count']) }, status = { ok: true, database: 'HOUSE_TEST' }, send, connectorOff = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'caisse-'));
   const calls = [];
   const connector = connectorOff ? null : {

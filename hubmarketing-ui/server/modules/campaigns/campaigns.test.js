@@ -210,6 +210,7 @@ test('sessions House Insight : signature et expiration', () => {
   assert.equal(verifySession(`${t.split('.')[0]}x.${t.split('.')[1]}`, 'secret', 1_000), null);
 });
 import { buildDashboard } from './dashboard.js';
+import { PERMISSIONS, SPLIT_FROM } from './access.js';
 
 test('droits : gérant sans création de promotions, admin forcé, compte inconnu refusé', () => {
   const access = sanitizeAccess({ roles: DEFAULT_ROLES, users: [{ username: 'HOUSE\\Gerant.Un', role: 'gerant' }, { username: 'ancien', role: 'gerant', active: false }] });
@@ -230,6 +231,60 @@ test('droits : le rôle admin garde toutes les permissions, permissions inconnue
   assert.ok(access.roles.admin.permissions.includes('promotions.apply'));
   assert.deepEqual(access.roles.x.permissions, ['view']);
   assert.equal(access.users[0].role, 'lecture');
+});
+
+test('droits détachés : anciens rôles repris à l’identique, puis choix de l’administrateur conservés', () => {
+  const old = ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'promotions.apply', 'creation.ai', 'publish', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'inventory.validate', 'sales.create', 'hflow', 'admin'];
+  const migrated = sanitizeAccess({ knownPermissions: old, roles: {
+    chef: { label: 'Chef', permissions: ['view', 'planning.edit', 'publish', 'inventory.validate'] },
+    gerant: { label: 'Gérant', permissions: ['view', 'products.edit'] },
+    vendeur: { label: 'Vente', permissions: ['view', 'labels.print'] },
+  } });
+  assert.deepEqual([...migrated.roles.chef.permissions].sort(), ['inventory.recount', 'inventory.reject', 'inventory.validate', 'planning.create', 'planning.delete', 'planning.edit', 'publish', 'view', 'visuals.create', 'visuals.delete', 'visuals.edit']);
+  // Un droit d'origine décoché ne revient pas par les droits détachés, même pour un rôle par défaut.
+  assert.deepEqual([...migrated.roles.gerant.permissions].sort(), ['products.edit', 'products.remove', 'view']);
+  assert.deepEqual(migrated.roles.vendeur.permissions, ['view', 'labels.print']);
+  migrated.roles.chef.permissions = migrated.roles.chef.permissions.filter((p) => p !== 'planning.delete');
+  assert.ok(!sanitizeAccess(migrated).roles.chef.permissions.includes('planning.delete'));
+  for (const [key, parents] of Object.entries(SPLIT_FROM)) for (const k of [key, ...parents]) assert.ok(PERMISSIONS.some((p) => p.key === k), k);
+});
+
+test('API : créer, modifier et supprimer une campagne sont trois droits distincts', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'camp-split-'));
+  const store = createAccessStore({ dataDir: dir });
+  const base = store.get();
+  const rights = { createur: ['view', 'planning.create'], editeur: ['view', 'planning.edit', 'products.edit'], suppr: ['view', 'planning.delete'] };
+  store.save({ roles: { ...base.roles, ...Object.fromEntries(Object.entries(rights).map(([id, permissions]) => [id, { label: id, permissions, applications: { campaigns: true } }])) },
+    users: Object.keys(rights).map((id) => ({ username: id, role: id, auth: 'local' })) }, 'test');
+  Object.keys(rights).forEach((id) => store.setPassword(id, 'motdepasse1', 'test'));
+  const { default: express } = await import('express');
+  const { createCampaignsRouter } = await import('./router.js');
+  const app = express();
+  app.use('/api/campaigns', createCampaignsRouter({ dataDir: dir, isServerLocal: () => false, resolveSession: () => null }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  t.after(async () => { await new Promise((r) => server.close(r)); fs.rmSync(dir, { recursive: true, force: true }); });
+  const url = `http://127.0.0.1:${server.address().port}/api/campaigns`;
+  const cookies = {};
+  const call = async (who, p, method, body) => {
+    const r = await fetch(url + p, { method, headers: { 'Content-Type': 'application/json', cookie: cookies[who] || '' }, body: body && JSON.stringify(body) });
+    if (r.headers.get('set-cookie')) cookies[who] = r.headers.get('set-cookie').split(';')[0];
+    return { status: r.status, json: await r.json() };
+  };
+  for (const id of Object.keys(rights)) assert.equal((await call(id, '/auth/login', 'POST', { username: id, password: 'motdepasse1' })).status, 200);
+  const input = { name: 'Soldes', startDate: '2027-01-02', endDate: '2027-01-20', status: 'draft', items: [] };
+  assert.equal((await call('editeur', '/', 'POST', input)).status, 403);
+  assert.equal((await call('suppr', '/', 'POST', input)).status, 403);
+  const made = await call('createur', '/', 'POST', input);
+  assert.equal(made.status, 201);
+  const p = `/${made.json.campaign.id}`;
+  assert.equal((await call('createur', p, 'PUT', { name: 'X' })).status, 403);
+  assert.equal((await call('suppr', p, 'PUT', { name: 'X' })).status, 403);
+  assert.equal((await call('editeur', p, 'PUT', { name: 'Soldes 2', items: [{ ref: 'A' }] })).status, 200);
+  assert.equal((await call('editeur', p, 'PUT', { items: [] })).status, 403, 'ajouter ne permet pas de retirer');
+  assert.equal((await call('createur', p, 'DELETE')).status, 403);
+  assert.equal((await call('editeur', p, 'DELETE')).status, 403);
+  assert.equal((await call('suppr', p, 'DELETE')).status, 200);
 });
 
 test('droits : remises et sélection contrôlées séparément', () => {
@@ -690,7 +745,7 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
     const call = (p, opts = {}) => fetch(base + p, { ...opts, headers: { 'Content-Type': 'application/json', Cookie: cookie } });
     const me = await (await call('/me')).json();
     assert.equal(me.role, 'vendeur');
-    assert.deepEqual(me.permissions.sort(), ['hflow', 'inventory.count', 'labels.print', 'sales.create', 'view']);
+    assert.deepEqual(me.permissions.sort(), ['hflow', 'inventory.additions', 'inventory.count', 'inventory.uncount', 'labels.print', 'sales.checkout', 'sales.create', 'sales.send', 'view']);
     const listText = await (await call('/')).text();
     const list = JSON.parse(listText).campaigns;
     assert.deepEqual(list.map((c) => c.name), ['Soldes']);
@@ -723,7 +778,7 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
 
 test('rôles : équipe de vente toujours présente, admin avec les étiquettes', () => {
   const access = sanitizeAccess({ roles: { admin: {}, gerant: { label: 'Gérant', permissions: ['view', 'labels.print', 'discounts.edit'] } }, users: [{ username: 'v', role: 'vendeur' }] });
-  assert.deepEqual(access.roles.vendeur.permissions, ['view', 'labels.print', 'inventory.count', 'hflow', 'sales.create']);
+  assert.deepEqual([...access.roles.vendeur.permissions].sort(), ['hflow', 'inventory.additions', 'inventory.count', 'inventory.uncount', 'labels.print', 'sales.checkout', 'sales.create', 'sales.send', 'view']);
   assert.equal(access.users[0].role, 'vendeur');
   assert.ok(access.roles.admin.permissions.includes('labels.print'));
   // Défini par les droits : un rôle créé à la main avec les seules étiquettes est traité comme l'équipe de vente.

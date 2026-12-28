@@ -47,7 +47,7 @@ export const PORTAL_APPS = [
 ];
 
 export const appsFor = (who) => PORTAL_APPS.filter((a) => a.allowed(who))
-  .map(({ allowed, ...a }) => a.id === 'inventaire-direction' && !has(who, 'inventory.request') && !has(who, 'inventory.validate') ? { ...a, label: 'Inventaires magasin', href: '/inventaire?tab=inventaires' } : a);
+  .map(({ allowed, ...a }) => a.id === 'inventaire-direction' && !['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].some((p) => has(who, p)) ? { ...a, label: 'Inventaires magasin', href: '/inventaire?tab=inventaires' } : a);
 
 // Tickets de connexion H-Flow : usage unique, courte durée, gardés en mémoire.
 // H-Flow les échange auprès de House Insight depuis la même machine (127.0.0.1).

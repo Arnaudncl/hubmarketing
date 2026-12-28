@@ -94,7 +94,9 @@ const state = {
 const can = (perm) => !!state.me?.permissions?.includes(perm);
 // Équipe de vente : remises validées en consultation (sans marge) et étiquettes, rien d'autre.
 // Même règle que le serveur (access.js) : étiquettes sans aucun droit de préparation.
-const shopRole = () => can('labels.print') && !['planning.edit', 'products.edit', 'discounts.edit', 'admin'].some(can);
+const shopRole = () => can('labels.print') && !['planning.create', 'planning.edit', 'planning.delete', 'products.edit', 'products.remove', 'discounts.edit', 'admin'].some(can);
+// Retirer un produit : droit dédié, sauf s'il vient d'être ajouté et n'est pas encore enregistré dans la campagne.
+const canDrop = (ref) => can('products.remove') || !(getActive()?.items || []).some((i) => i.ref === ref);
 
 // ── API ──────────────────────────────────────────────────────────────────
 class AuthError extends Error {}
@@ -176,7 +178,7 @@ async function logout() {
 function applyPermissions() {
   const shop = shopRole();
   const show = {
-    planner: !shop, products: !shop, creation: can('creation.ai'), publish: can('publish'), admin: can('admin'), labels: can('labels.print'), report: !shop,
+    planner: !shop, products: !shop, creation: can('creation.ai'), publish: ['publish', 'visuals.create', 'visuals.edit', 'visuals.delete'].some(can), admin: can('admin'), labels: can('labels.print'), report: !shop,
   };
   document.querySelectorAll('.step-tab').forEach((b) => {
     if (b.dataset.tab in show) b.hidden = !show[b.dataset.tab];
@@ -563,7 +565,7 @@ function renderPlanner() {
     </div>` : '';
   $('#tab-planner').innerHTML = `
     ${stepHead(1, 'Périodes de campagne &amp; calendrier marketing', 'Visualisez et pilotez vos temps forts de l’année, synchronisés avec le planning Outlook.',
-      `${seg}${canImport() ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer une sélection XLSX</button>' : ''}${can('products.edit') ? '<button class="btn soft" data-action="free-select"><i class="fa-solid fa-basket-shopping"></i> Choisir les produits d’abord</button>' : ''}${can('planning.edit') ? '<button class="btn primary" data-action="new-period"><i class="fa-solid fa-plus"></i> Définir une période</button>' : ''}`)}
+      `${seg}${canImport() ? '<button class="btn soft" data-action="import-xlsx"><i class="fa-solid fa-file-import" style="color:#4f46e5"></i> Importer une sélection XLSX</button>' : ''}${can('products.edit') ? '<button class="btn soft" data-action="free-select"><i class="fa-solid fa-basket-shopping"></i> Choisir les produits d’abord</button>' : ''}${can('planning.create') ? '<button class="btn primary" data-action="new-period"><i class="fa-solid fa-plus"></i> Définir une période</button>' : ''}`)}
     ${banner}
     <div id="calendar">${renderCalendar()}</div>
     ${sagePromosCard()}`;
@@ -631,7 +633,7 @@ function renderCalendar() {
         <td>${frDate(c.startDate)}</td><td>${frDate(c.endDate)}</td><td class="small muted">${esc(c.notes)}</td>
         <td>${statusBadge(c)}</td><td class="num">${(c.items || []).length}</td>
         <td class="num"><button class="btn primary sm" data-action="select" data-id="${c.id}" data-next="products">Sélectionner</button>
-        ${can('planning.edit') ? `<button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button>` : ''}</td></tr>`).join('')}
+        ${can('planning.delete') ? `<button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>`;
   }
   if (view === 'month') {
@@ -707,7 +709,7 @@ function eventCard(c) {
   return `<div class="ev-card clickable ${active ? 'active' : ''}" data-action="select" data-id="${c.id}" data-next="products" title="Ouvrir ${esc(c.name)}">
     <div>
       <div class="ev-top"><span class="badge indigo"><i class="fa-regular fa-calendar"></i> ${frDate(c.startDate)} → ${frDate(c.endDate)}</span>
-        ${can('planning.edit') ? `<button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button>` : ''}</div>
+        ${can('planning.delete') ? `<button class="icon-btn" data-action="delete" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}"><i class="fa-solid fa-trash"></i></button>` : ''}</div>
       <h4>${esc(c.name)}</h4>
       ${c.notes ? `<p class="obj">${esc(c.notes)}</p>` : ''}
       <div class="ev-meta">${statusBadge(c)}<span class="badge slate"><i class="fa-solid fa-box"></i> ${(c.items || []).length} produit(s)</span>
@@ -817,7 +819,7 @@ function renderProducts() {
     ? stepHead(2, 'Sélection des produits', 'Sélectionnez d’abord les produits (ou importez un fichier Excel), puis créez la campagne avec cette sélection.',
       `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX</button>
        <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
-       ${can('planning.edit') ? `<button class="btn primary" data-action="create-from-selection" ${selected.size ? '' : 'disabled'}><i class="fa-solid fa-calendar-plus"></i> Créer la campagne avec la sélection</button>` : ''}`)
+       ${can('planning.create') ? `<button class="btn primary" data-action="create-from-selection" ${selected.size ? '' : 'disabled'}><i class="fa-solid fa-calendar-plus"></i> Créer la campagne avec la sélection</button>` : ''}`)
     : stepHead(2, 'Catalogue produits &amp; sélection', `Cochez les références à inclure dans « ${esc(c.name)} » et surveillez les risques de rupture.`,
       `${importBtn}<button class="btn soft" data-action="export-catalog"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX</button>
        <span class="badge indigo">${selected.size} produit(s) sélectionné(s)</span>
@@ -947,7 +949,7 @@ function renderProducts() {
       <div class="table-wrap scroll"><table class="tbl dense"><thead><tr>
         <th class="ctr"><input type="checkbox" class="chk" id="catalog-check-all" data-action="toggle-all" ${allRowsSelected ? 'checked' : ''} ${bulkDisabled ? 'disabled' : ''} title="Tout cocher / décocher (filtres courants)" aria-label="Tout sélectionner"></th><th>Produit</th><th>Famille</th><th class="num">Prix TTC</th><th class="num">CMUP HT</th><th>Stock &amp; alerte</th><th>Rotation</th><th class="num">Ventes 3 mois</th><th class="num">Marge initiale</th>
       </tr></thead><tbody>
-      ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked || readOnly, promoRef(p))).join('') : '<tr><td colspan="9" class="empty">Aucun produit ne correspond.</td></tr>'}
+      ${shown.length ? shown.map((p) => catalogRow(p, selected.has(p.ref), locked || (selected.has(p.ref) ? !canDrop(p.ref) : readOnly), promoRef(p))).join('') : '<tr><td colspan="9" class="empty">Aucun produit ne correspond.</td></tr>'}
       </tbody></table></div>
       ${rows.length > shown.length ? `<div class="more"><button class="btn soft sm" data-action="more">Afficher plus (${int(rows.length - shown.length)} restants)</button></div>` : ''}
     </div>`;
@@ -1027,11 +1029,14 @@ function catalogRow(p, isSel, locked, promo) {
 
 function toggleProduct(ref) {
   const c = getActive();
-  if (promotionsCreated(c) || !can('products.edit')) return;
+  if (promotionsCreated(c)) return;
   const items = state.draftItems || (state.draftItems = []);
   const idx = items.findIndex((i) => i.ref === ref);
-  if (idx >= 0) items.splice(idx, 1);
-  else {
+  if (idx >= 0) {
+    if (!canDrop(ref)) return;
+    items.splice(idx, 1);
+  } else {
+    if (!can('products.edit')) return;
     const ov = c ? overlapResolver(c, promoWindowFor(c))(ref) : null;
     if (ov?.blocked) { notify('warn', `${esc(ref)} : ${esc(ov.title)}.`); return; }
     const p = state.productsByRef.get(ref);
@@ -1127,7 +1132,7 @@ function toggleAllProducts() {
   const current = new Set(items.map((i) => i.ref));
   if (refs.length && refs.every((r) => current.has(r))) {
     const drop = new Set(state.catalog.visibleRefs || []);
-    state.draftItems = items.filter((i) => !drop.has(i.ref));
+    state.draftItems = items.filter((i) => !drop.has(i.ref) || !canDrop(i.ref));
   } else {
     refs.filter((r) => !current.has(r)).forEach((ref) => {
       const p = state.productsByRef.get(ref);
@@ -1144,7 +1149,7 @@ function renderDecision() {
   const c = getActive();
   if (!c) { $('#tab-decision').innerHTML = needActive('decision'); return; }
   const locked = promotionsCreated(c);
-  const rights = { remise: !locked && can('discounts.edit'), remove: !locked && can('products.edit') };
+  const rights = { remise: !locked && can('discounts.edit'), remove: !locked && can('products.remove'), dropOf: (ref) => !locked && canDrop(ref) };
   const validated = c.status === 'validated' && !state.dirty;
   const nextAction = can('creation.ai')
     ? '<button class="btn primary" data-action="tab" data-tab="creation">Étape suivante : création <i class="fa-solid fa-arrow-right"></i></button>'
@@ -1312,7 +1317,7 @@ function decisionOverlapLines() {
 function decisionRow({ item, product: p, m }, rights) {
   if (!p) {
     return `<tr><td><div class="pname">${esc(item.name || item.ref)}</div><div class="psub">${esc(item.ref)} · introuvable dans Sage</div></td><td colspan="9"></td>
-      <td class="num">${!rights.remove ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>`}</td></tr>`;
+      <td class="num">${!rights.dropOf(item.ref) ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer"><i class="fa-solid fa-trash"></i></button>`}</td></tr>`;
   }
   const alert = m.marginAlert && item.remisePct > 0;
   const ov = rights.overlapOf ? rights.overlapOf(item.ref) : null;
@@ -1329,7 +1334,7 @@ function decisionRow({ item, product: p, m }, rights) {
     <td class="num price-new">${money(m.discountedTtc)}</td>
     <td class="num ${m.discountedMarginPct === null ? 'muted' : alert ? 'bad-t' : 'ok-t'}">${alert ? '<i class="fa-solid fa-triangle-exclamation"></i> ' : ''}${pct(m.discountedMarginPct)}
       <div class="psub">${m.unitMarginHt === null ? 'coût inconnu' : `${money(m.unitMarginHt)} / u. HT`}</div></td>
-    <td class="num">${!rights.remove ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer ${esc(p.name)}"><i class="fa-solid fa-trash"></i></button>`}</td>
+    <td class="num">${!rights.dropOf(item.ref) ? '' : `<button class="icon-btn" data-action="remove" data-ref="${esc(item.ref)}" aria-label="Retirer ${esc(p.name)}"><i class="fa-solid fa-trash"></i></button>`}</td>
   </tr>`;
 }
 
@@ -1954,19 +1959,20 @@ function renderPublish() {
   const planned = [...list].filter((v) => v.scheduledAt).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   const toCheck = list.filter((v) => !v.checked).length;
   el.innerHTML = `${head}
-    ${renderStrategyCard(c)}
-    <label class="dropzone" data-dropzone>
+    ${can('publish') ? renderStrategyCard(c) : ''}
+    ${can('visuals.create') ? `<label class="dropzone" data-dropzone>
       <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
       <b>Déposez ici les visuels créés dans ChatGPT</b>
       <span class="small">ou cliquez pour les choisir · PNG, JPEG ou WEBP · 15 Mo maximum par image</span>
       <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden data-input="visual-upload">
-    </label>
+    </label>` : ''}
     ${toCheck ? `<div class="notice warn"><i class="fa-solid fa-spell-check"></i><div class="grow">${toCheck} visuel(s) à vérifier : relisez le nom, le prix et l’ancien prix avant publication, puis cochez « Prix et textes vérifiés ».</div></div>` : ''}
     ${list.length ? `<div class="visual-grid">${list.map((v) => {
       const [badge, label] = VISUAL_STATUS[v.status] || VISUAL_STATUS.draft;
       return `<div class="card visual-card">
         <div class="visual-img"><img src="${fileUrl(v)}" alt="${esc(v.originalName)}" loading="lazy"></div>
         <div class="visual-body">
+          <fieldset class="visual-fields" ${can('visuals.edit') ? '' : 'disabled'}>
           <div class="ev-top"><span class="badge ${badge}">${label}</span><span class="small muted" title="${esc(v.originalName)}">${esc((v.originalName || '').slice(0, 32))}</span></div>
           <select class="field sm" style="width:100%" data-input="visual-field" data-vid="${v.id}" data-field="ref" aria-label="Produit du visuel">
             <option value="">Produit : aucun / plusieurs</option>
@@ -1979,10 +1985,11 @@ function renderPublish() {
             <div><label class="lbl">Statut</label><select class="field sm" style="width:100%" data-input="visual-field" data-vid="${v.id}" data-field="status">${Object.entries(VISUAL_STATUS).map(([k, [, l]]) => `<option value="${k}" ${v.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           </div>
           <label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="chk" ${v.checked ? 'checked' : ''} data-input="visual-field" data-vid="${v.id}" data-field="checked"> Prix et textes vérifiés</label>
+          </fieldset>
           <div class="actions">
             <a class="btn soft sm" href="${fileUrl(v, true)}"><i class="fa-solid fa-download"></i> Télécharger</a>
             <button class="btn soft sm" data-action="visual-copy-caption" data-vid="${v.id}"><i class="fa-regular fa-copy"></i> Copier la légende</button>
-            <button class="icon-btn" data-action="visual-delete" data-vid="${v.id}" aria-label="Supprimer le visuel"><i class="fa-solid fa-trash"></i></button>
+            ${can('visuals.delete') ? `<button class="icon-btn" data-action="visual-delete" data-vid="${v.id}" aria-label="Supprimer le visuel"><i class="fa-solid fa-trash"></i></button>` : ''}
           </div>
         </div>
       </div>`;
@@ -2195,7 +2202,7 @@ async function uploadImportFile(file) {
     const sheetIdx = json.sheets.reduce((best, sh, i, arr) => (remised(sh) > remised(arr[best]) ? i : best), 0);
     state.importer = {
       fileName: file.name, sheets: json.sheets, sheetIdx,
-      dest: activeOk ? 'active' : (can('planning.edit') ? 'new' : 'free'),
+      dest: activeOk ? 'active' : (can('planning.create') ? 'new' : 'free'),
       mode: 'merge', noRemise: 'add', derive: false,
     };
     renderImport();
@@ -2222,7 +2229,7 @@ function importPlan(im) {
   const sheet = im.sheets[im.sheetIdx];
   const plan = planImport(sheet.rows, {
     currentItems: im.dest === 'new' ? [] : (state.draftItems || []), productsByRef: state.productsByRef,
-    mode: im.dest === 'new' ? 'merge' : im.mode, noRemise: im.noRemise, deriveFromTarget: im.derive,
+    mode: im.dest === 'new' || (im.dest === 'active' && !can('products.remove')) ? 'merge' : im.mode, noRemise: im.noRemise, deriveFromTarget: im.derive,
   });
   // Sans le droit de remise, seule la sélection est reprise (le serveur refuserait les remises).
   if (!can('discounts.edit')) plan.items.forEach((i) => { i.remisePct = 0; });
@@ -2235,7 +2242,7 @@ function renderImport() {
   const c = getActive();
   const dests = [];
   if (c && !promotionsCreated(c)) dests.push(['active', `Campagne active « ${esc(c.name)} »`, `${(state.draftItems || []).length} produit(s) actuellement`]);
-  if (can('planning.edit')) dests.push(['new', 'Nouvelle campagne', 'période à confirmer à l’étape suivante']);
+  if (can('planning.create')) dests.push(['new', 'Nouvelle campagne', 'période à confirmer à l’étape suivante']);
   if (!c) dests.push(['free', 'Sélection libre', 'créer la campagne plus tard']);
   if (!dests.some(([k]) => k === im.dest)) im.dest = dests[0]?.[0] || 'free';
   const { sheet, plan } = importPlan(im);
@@ -2258,7 +2265,7 @@ function renderImport() {
       ${im.dest !== 'new' ? `<div><label class="lbl" for="imMode">Sélection existante</label>
         <select id="imMode" class="field" data-input="import-opt">
           <option value="merge" ${im.mode === 'merge' ? 'selected' : ''}>Compléter (remises du fichier appliquées)</option>
-          <option value="replace" ${im.mode === 'replace' ? 'selected' : ''}>Remplacer par le fichier</option>
+          ${im.dest === 'active' && !can('products.remove') ? '' : `<option value="replace" ${im.mode === 'replace' ? 'selected' : ''}>Remplacer par le fichier</option>`}
         </select></div>` : '<div></div>'}
       <div><label class="lbl" for="imNoRemise">Lignes sans remise</label>
         <select id="imNoRemise" class="field" data-input="import-opt">

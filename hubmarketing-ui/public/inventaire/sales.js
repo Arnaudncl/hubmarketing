@@ -59,7 +59,7 @@ export function createSalesTab({ view, me }) {
       '<div class="sale-total">' + (doc?.result
         ? '<div class="total-row"><span>Total HT :</span><strong>' + fmtF(doc.result.totalHt) + '</strong></div><div class="total-row"><span>TGC :</span><strong>' + fmtF(doc.result.totalTtc - doc.result.totalHt) + '</strong></div><div class="total-row grand-total"><span>Total TTC :</span><strong>' + fmtF(doc.result.totalTtc) + '</strong></div>'
         : '<p class="pending-totals">La numérotation et les totaux définitifs seront retournés par Sage.</p>') +
-      '<button class="btn primary" data-sale="send"' + ((!doc && !state.lines.length) || doc?.status === 'sent' || !state.status?.ok ? ' disabled' : '') + '>' + icon('send', 16) +
+      '<button class="btn primary" data-sale="send"' + ((!doc && !state.lines.length) || doc?.status === 'sent' || !state.status?.ok || !me.permissions.includes('sales.send') ? ' disabled' : '') + (me.permissions.includes('sales.send') ? '' : ' title="Votre compte enregistre les brouillons sans les transmettre à Sage."') + '>' + icon('send', 16) +
       (state.busy ? 'Traitement…' : doc && ['uncertain', 'sending'].includes(doc.status) ? 'Vérifier le même envoi' : 'Transmettre directement à Sage 100') + '</button></div></fieldset>' +
       '<div class="row between"><button class="btn soft sm" data-sale="new">' + icon('file-plus-2', 15) + 'Nouveau document</button><span class="sale-note">' + state.history.length + ' document(s) enregistré(s)</span></div></section>';
   }

@@ -58,23 +58,56 @@ export function verifySession(token, secret, now = Date.now()) {
   } catch { return null; }
 }
 
+// group / item / action : présentation de l'écran des rôles (une ligne par élément, une case par action).
+// label : libellé complet, pour les écrans qui affichent une simple liste.
+const perm = (key, group, item, action, label = `${group} · ${item} : ${action.toLowerCase()}`) => ({ key, group, item, action, label });
 export const PERMISSIONS = [
-  { key: 'view', label: 'Voir les campagnes' },
-  { key: 'planning.edit', label: 'Étape 1 · créer, modifier, supprimer des campagnes' },
-  { key: 'products.edit', label: 'Étape 2 · sélectionner les produits' },
-  { key: 'discounts.edit', label: 'Étape 3 · saisir les remises' },
-  { key: 'promotions.apply', label: 'Étape 3 · créer les promotions Sage et PrestaShop' },
-  { key: 'creation.ai', label: 'Étape 4 · création IA' },
-  { key: 'publish', label: 'Étape 5 · diffusion et reporting' },
-  { key: 'outlook.sync', label: 'Lancer la synchronisation Outlook' },
-  { key: 'labels.print', label: 'Magasin · étiquettes promo et PLV' },
-  { key: 'inventory.count', label: 'Inventaire · compter et envoyer à la direction (page /inventaire)' },
-  { key: 'inventory.request', label: 'Inventaire · demander un inventaire, consulter les comptages' },
-  { key: 'inventory.validate', label: 'Inventaire · valider les écarts et ajuster le stock Sage' },
-  { key: 'sales.create', label: 'Magasin · créer et transmettre devis et bons de commande Sage' },
+  perm('view', 'Campagnes', 'Campagnes', 'Voir'),
+  perm('planning.create', 'Campagnes', 'Campagnes', 'Créer'),
+  perm('planning.edit', 'Campagnes', 'Campagnes', 'Modifier'),
+  perm('planning.delete', 'Campagnes', 'Campagnes', 'Supprimer'),
+  perm('products.edit', 'Campagnes', 'Produits', 'Ajouter'),
+  perm('products.remove', 'Campagnes', 'Produits', 'Retirer'),
+  perm('discounts.edit', 'Campagnes', 'Remises', 'Saisir et modifier'),
+  perm('promotions.apply', 'Campagnes', 'Promotions Sage et PrestaShop', 'Créer'),
+  perm('creation.ai', 'Campagnes', 'Création IA', 'Utiliser'),
+  perm('visuals.create', 'Campagnes', 'Visuels', 'Déposer'),
+  perm('visuals.edit', 'Campagnes', 'Visuels', 'Modifier'),
+  perm('visuals.delete', 'Campagnes', 'Visuels', 'Supprimer'),
+  perm('publish', 'Campagnes', 'Stratégie et budget', 'Modifier'),
+  perm('outlook.sync', 'Campagnes', 'Synchronisation Outlook', 'Lancer'),
+  perm('sales.create', 'Magasin', 'Devis et bons de commande', 'Créer'),
+  perm('sales.send', 'Magasin', 'Devis et bons de commande', 'Transmettre à Sage'),
+  perm('sales.checkout', 'Magasin', 'Caisse', 'Encaisser'),
+  perm('labels.print', 'Magasin', 'Étiquettes promo et PLV', 'Imprimer'),
+  perm('inventory.count', 'Inventaire', 'Comptages', 'Compter et envoyer'),
+  perm('inventory.uncount', 'Inventaire', 'Comptages', 'Retirer une ligne'),
+  perm('inventory.additions', 'Inventaire', 'Ajouts de stock', 'Proposer'),
+  perm('inventory.request', 'Inventaire', 'Demandes d’inventaire', 'Créer'),
+  perm('inventory.recount', 'Inventaire', 'Demandes d’inventaire', 'Renvoyer en recomptage'),
+  perm('inventory.cancel', 'Inventaire', 'Demandes d’inventaire', 'Annuler'),
+  perm('inventory.validate', 'Inventaire', 'Écarts et ajouts', 'Valider et ajuster Sage'),
+  perm('inventory.reject', 'Inventaire', 'Écarts et ajouts', 'Rejeter'),
   { key: 'hflow', label: 'Ancien droit H-Flow (les accès sont désormais gérés dans Applications)' },
-  { key: 'admin', label: 'Administration (droits, tableau de bord)' },
+  perm('admin', 'Administration', 'Comptes, rôles et tableau de bord', 'Gérer', 'Administration (droits, tableau de bord)'),
 ];
+// Droits détachés d'un droit plus large : à la première lecture d'un ancien fichier, un rôle reçoit le
+// nouveau droit s'il avait l'un des droits d'origine. Aucun compte ne gagne ni ne perd de possibilité.
+export const SPLIT_FROM = {
+  'planning.create': ['planning.edit'],
+  'planning.delete': ['planning.edit'],
+  'products.remove': ['products.edit'],
+  'visuals.create': ['publish'],
+  'visuals.edit': ['publish'],
+  'visuals.delete': ['publish'],
+  'sales.send': ['sales.create'],
+  'sales.checkout': ['sales.create'],
+  'inventory.uncount': ['inventory.count'],
+  'inventory.additions': ['inventory.count'],
+  'inventory.recount': ['inventory.request', 'inventory.validate'],
+  'inventory.cancel': ['inventory.request'],
+  'inventory.reject': ['inventory.validate'],
+};
 const PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
 // Droits existant avant l'ajout de l'inventaire : un fichier de droits enregistré sans liste
 // « knownPermissions » ne connaissait que ceux-là (voir sanitizeAccess).
@@ -82,8 +115,9 @@ const LEGACY_PERMISSION_KEYS = ['view', 'planning.edit', 'products.edit', 'disco
 
 export const DEFAULT_ROLES = {
   admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
-  gerant: { label: 'Gérant', permissions: ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'hflow', 'sales.create'] },
-  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'inventory.count', 'hflow', 'sales.create'] },
+  gerant: { label: 'Gérant', permissions: ['view', 'planning.create', 'planning.edit', 'planning.delete', 'products.edit', 'products.remove', 'discounts.edit', 'outlook.sync', 'labels.print',
+    'inventory.count', 'inventory.uncount', 'inventory.additions', 'inventory.request', 'inventory.recount', 'inventory.cancel', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
+  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'inventory.count', 'inventory.uncount', 'inventory.additions', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
   lecture: { label: 'Lecture seule', permissions: ['view'] },
 };
 
@@ -92,7 +126,7 @@ export const DEFAULT_ROLES = {
 // Défini par les droits et non par le nom du rôle : tout rôle qui a les étiquettes sans aucun droit de
 // préparation (période, produits, remises, administration) est traité ainsi, y compris un rôle créé à la main.
 export const STORE_ROLE = 'vendeur';
-export const PREPARATION_PERMISSIONS = ['planning.edit', 'products.edit', 'discounts.edit', 'admin'];
+export const PREPARATION_PERMISSIONS = ['planning.create', 'planning.edit', 'planning.delete', 'products.edit', 'products.remove', 'discounts.edit', 'admin'];
 export const isStoreRole = (who) => !!who?.permissions?.has?.('labels.print')
   && !PREPARATION_PERMISSIONS.some((p) => who.permissions.has(p));
 const HIDDEN_FROM_STORE = ['costHt', 'marginPct', 'discountedMarginPct'];
@@ -173,8 +207,14 @@ export function sanitizeAccess(raw) {
   const known = new Set(Array.isArray(raw?.knownPermissions) ? raw.knownPermissions : LEGACY_PERMISSION_KEYS);
   for (const [id, def] of Object.entries(DEFAULT_ROLES)) {
     if (!roles[id] || id === 'admin') continue;
-    const added = def.permissions.filter((p) => !known.has(p) && !roles[id].permissions.includes(p));
+    const added = def.permissions.filter((p) => !SPLIT_FROM[p] && !known.has(p) && !roles[id].permissions.includes(p));
     roles[id].permissions.push(...added);
+  }
+  // Droits détachés d'un ancien droit plus large : tous les rôles, y compris ceux créés à la main.
+  for (const role of Object.values(roles)) {
+    for (const [p, parents] of Object.entries(SPLIT_FROM)) {
+      if (!known.has(p) && !role.permissions.includes(p) && parents.some((x) => role.permissions.includes(x))) role.permissions.push(p);
+    }
   }
   // Le rôle admin garde toujours toutes les permissions ; les rôles lecture et équipe de vente existent toujours.
   roles.admin = { label: roles.admin?.label || DEFAULT_ROLES.admin.label, permissions: [...PERMISSION_KEYS] };
@@ -241,9 +281,11 @@ export function publicAccess(access) {
 export function checkItemsChange(before = [], after = [], permissions) {
   const prev = new Map(before.map((i) => [i.ref, Number(i.remisePct) || 0]));
   const next = new Map(after.map((i) => [i.ref, Number(i.remisePct) || 0]));
-  const refsChanged = prev.size !== next.size || [...next.keys()].some((r) => !prev.has(r));
+  const added = [...next.keys()].some((r) => !prev.has(r));
+  const removed = [...prev.keys()].some((r) => !next.has(r));
   const remiseChanged = [...next.entries()].some(([r, v]) => (prev.has(r) ? prev.get(r) !== v : v !== 0));
-  if (refsChanged && !permissions.has('products.edit')) return 'Vous n’avez pas le droit de modifier la sélection de produits.';
+  if (added && !permissions.has('products.edit')) return 'Vous n’avez pas le droit d’ajouter des produits.';
+  if (removed && !permissions.has('products.remove')) return 'Vous n’avez pas le droit de retirer des produits.';
   if (remiseChanged && !permissions.has('discounts.edit')) return 'Vous n’avez pas le droit de modifier les remises.';
   return '';
 }

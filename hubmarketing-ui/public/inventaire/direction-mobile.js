@@ -63,7 +63,7 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
         <p class="bo-scope">${esc(scopeLabel(inv))}</p>
         <p class="bo-meta">Saisi par : <b>${esc(inv.submittedBy || inv.createdBy)}</b> • ${frDateTime(inv.submittedAt || inv.createdAt)} · ${inv.counted}/${inv.lines} compté(s)</p>
         <div class="bo-actions">
-          ${can('inventory.validate') && inv.status === 'submitted' ? `<button class="btn danger" data-dir="reject" data-id="${esc(inv.id)}">${icon('x', 15)} Rejeter</button>` : ''}
+          ${can('inventory.reject') && inv.status === 'submitted' ? `<button class="btn danger" data-dir="reject" data-id="${esc(inv.id)}">${icon('x', 15)} Rejeter</button>` : ''}
           <button class="btn primary" data-dir="review" data-id="${esc(inv.id)}">${icon('search', 15)} Voir les écarts</button>
         </div>
       </article>`).join('')}
@@ -81,7 +81,7 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
         <p class="bo-scope">${a.lines} article(s) · +${fmtQty(a.qty)}${a.gamme ? ` · ${a.gamme} à coloris` : ''}${a.comment ? ` · ${esc(a.comment)}` : ''}</p>
         <p class="bo-meta">Saisi par : <b>${esc(a.createdBy)}</b> • ${frDateTime(a.createdAt)}</p>
         <div class="bo-actions">
-          ${can('inventory.validate') && a.status === 'submitted' ? `<button class="btn danger" data-dir="add-reject" data-id="${esc(a.id)}">${icon('x', 15)} Rejeter</button>` : ''}
+          ${can('inventory.reject') && a.status === 'submitted' ? `<button class="btn danger" data-dir="add-reject" data-id="${esc(a.id)}">${icon('x', 15)} Rejeter</button>` : ''}
           <button class="btn primary" data-dir="add-review" data-id="${esc(a.id)}">${icon('search', 15)} Contrôler</button>
         </div>
       </article>`).join('')}`;
@@ -227,7 +227,7 @@ export function createDirectionTab({ view, me, scopeLabel, onChange = () => {} }
       ${r.alerts.length ? `<div class="alerts">${r.alerts.map((a) => `<div class="alert-line ${a.level}">${esc(a.text)}</div>`).join('')}</div>` : ''}
       ${validatable && (r.pushable || (!notCounted && !r.push?.ok)) ? `<div class="line-actions">
         ${r.pushable ? `<div class="decide"><button data-dir="decide" data-ref="${esc(r.ref)}" data-v="apply" class="apply ${d === 'apply' ? 'on' : ''}">Appliquer</button><button data-dir="decide" data-ref="${esc(r.ref)}" data-v="skip" class="skip ${d === 'skip' ? 'on' : ''}">Ignorer</button></div>` : '<span></span>'}
-        <button class="btn soft sm${st.recount.has(r.ref) ? ' on-recount' : ''}" data-dir="toggle-recount" data-ref="${esc(r.ref)}">${st.recount.has(r.ref) ? 'À recompter ✓' : 'Recompter'}</button>
+        ${can('inventory.recount') ? `<button class="btn soft sm${st.recount.has(r.ref) ? ' on-recount' : ''}" data-dir="toggle-recount" data-ref="${esc(r.ref)}">${st.recount.has(r.ref) ? 'À recompter ✓' : 'Recompter'}</button>` : ''}
       </div>` : ''}
     </article>`;
   }

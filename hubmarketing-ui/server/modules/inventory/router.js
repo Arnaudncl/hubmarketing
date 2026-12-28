@@ -110,8 +110,12 @@ export function createInventoryRouter({
   const needStore = (req,res,next) => canAccessApp(req.invUser,'store') ? next() : res.status(403).json({error:'Votre rôle ne donne pas accès à Magasin.'});
   const need = (perm, message) => (req, res, next) => (can(req, perm) ? next() : res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: message }));
   const userOf = (req) => req.invUser.displayName || req.invUser.username;
-  const isManager = (req) => can(req, 'inventory.request') || can(req, 'inventory.validate');
+  const isManager = (req) => ['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].some((p) => can(req, p));
   const needManager = (req, res, next) => (isManager(req) ? next() : res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: 'Réservé à la direction.' }));
+  // Même route pour annuler et rejeter ({ reject: true }) : un droit pour chacun.
+  const needClose = (req, res, next) => (req.body?.reject
+    ? need('inventory.reject', 'Vous n’avez pas le droit de rejeter un comptage ou un ajout.')
+    : need('inventory.cancel', 'Vous n’avez pas le droit d’annuler une demande.'))(req, res, next);
   const audit = (req, action, inv, detail = '') => log({ user: userOf(req), action: `Inventaire · ${action}`, campaignName: inv?.number || '', detail });
   const fail = (res, e, what) => res.status(500).json({ error: `${what} : ${e.message}` });
   // Destinataires des notifications : la direction (validation) et les vendeurs (comptage, hors direction).
@@ -309,7 +313,7 @@ export function createInventoryRouter({
       res.json({
         username: u.username, displayName: u.displayName || '', roleLabel: u.roleLabel,
         applications: effectiveApplications(u),
-        permissions: [...u.permissions].filter((p) => can(req, p)).filter((p) => p.startsWith('inventory.') || p === 'sales.create' || p === 'admin' || p === 'labels.print'),
+        permissions: [...u.permissions].filter((p) => can(req, p)).filter((p) => p.startsWith('inventory.') || p.startsWith('sales.') || p === 'admin' || p === 'labels.print'),
         depots: (await depots()).map((d) => d.name), addDatabases: databasesFor(req), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
         printer: (({ name, paper } = {}) => (name ? { name, paper } : null))(printers.forUser(u.username) || {}),
       });
@@ -689,7 +693,7 @@ export function createInventoryRouter({
   const additionView = (req, add) => (isManager(req) ? { ...add, statusLabel: ADD_STATUS[add.status] } : { ...additionSellerView(add), statusLabel: ADD_STATUS[add.status] });
 
   // Article saisi par le vendeur : désignation, coloris à choisir, présence d'un PU HT (sans le montant).
-  router.get('/additions/lookup', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
+  router.get('/additions/lookup', need('inventory.additions', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
     try {
       const code = String(req.query.code || '').trim().toUpperCase().slice(0, 64);
       if (!code) return res.status(400).json({ error: 'Référence ou code-barres manquant.' });
@@ -720,7 +724,7 @@ export function createInventoryRouter({
   });
 
   // Recherche par référence, désignation ou code-barres ; un article à gamme est renvoyé avec tous ses coloris.
-  router.get('/additions/search', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
+  router.get('/additions/search', need('inventory.additions', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
     try {
       const q = cleanText(req.query.q, 60);
       if (q.length < 2) return res.json({ rows: [] });
@@ -773,7 +777,7 @@ export function createInventoryRouter({
     } catch (e) { fail(res, e, 'Recherche impossible'); }
   });
 
-  router.post('/additions', need('inventory.count', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
+  router.post('/additions', need('inventory.additions', 'Vous n’avez pas le droit d’ajouter du stock.'), async (req, res) => {
     try {
       const db = pickDatabase(req.body?.database, req);
       if (!db) return badDatabase(res, req);
@@ -857,7 +861,7 @@ export function createInventoryRouter({
     } catch (e) { fail(res, e, 'Contrôle impossible'); }
   });
 
-  router.post('/additions/:id/cancel', needManager, (req, res) => {
+  router.post('/additions/:id/cancel', needClose, (req, res) => {
     const reason = cleanText(req.body?.reason, 300);
     const reject = !!req.body?.reject;
     const by = userOf(req);
@@ -1107,7 +1111,7 @@ export function createInventoryRouter({
   });
 
   // Retire une ligne ajoutée par erreur pendant le comptage (hors périmètre uniquement).
-  router.delete('/:id/lines/:ref', need('inventory.count', 'Vous n’avez pas le droit de compter.'), (req, res) => {
+  router.delete('/:id/lines/:ref', need('inventory.uncount', 'Vous n’avez pas le droit de retirer une ligne comptée.'), (req, res) => {
     const ref = normRef(req.params.ref);
     const out = store.update(req.params.id, (cur) => {
       if (cur.status !== 'open') return { error: 'Cet inventaire n’est plus ouvert au comptage.', status: 409 };
@@ -1165,7 +1169,7 @@ export function createInventoryRouter({
   });
 
   // Renvoi en recomptage : les références choisies sont remises à zéro et l'inventaire rouvert aux vendeurs.
-  router.post('/:id/recount', needManager, (req, res) => {
+  router.post('/:id/recount', need('inventory.recount', 'Vous n’avez pas le droit de renvoyer en recomptage.'), (req, res) => {
     const refs = new Set((Array.isArray(req.body?.refs) ? req.body.refs : []).map(normRef).filter(Boolean));
     const by = userOf(req);
     const out = store.update(req.params.id, (cur, { addHistory }) => {
@@ -1188,10 +1192,9 @@ export function createInventoryRouter({
     res.json(summary(out.inv));
   });
 
-  router.post('/:id/cancel', need('inventory.request', 'Réservé à la direction.'), (req, res) => {
+  router.post('/:id/cancel', needClose, (req, res) => {
     const reason = cleanText(req.body?.reason, 300);
     const reject = !!req.body?.reject;
-    if (reject && !can(req, 'inventory.validate')) return res.status(403).json({ error: 'Seule la direction peut rejeter un inventaire.' });
     const by = userOf(req);
     const out = store.update(req.params.id, (cur, { addHistory }) => {
       if (!['open', 'submitted'].includes(cur.status)) return { error: 'Cet inventaire ne peut plus être annulé.', status: 409 };

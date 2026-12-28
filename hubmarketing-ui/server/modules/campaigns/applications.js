@@ -15,11 +15,11 @@ export const applicationFlags = (raw) => Object.fromEntries(APPLICATION_KEYS
 export function legacyApplications(who) {
   const permissions = who?.permissions instanceof Set ? who.permissions : new Set(who?.permissions || []);
   const has = p => permissions.has(p);
-  const storeRole = has('labels.print') && !['planning.edit','products.edit','discounts.edit','admin'].some(has);
+  const storeRole = has('labels.print') && !['planning.create','planning.edit','planning.delete','products.edit','products.remove','discounts.edit','admin'].some(has);
   return {
     portal: true, campaigns: has('view'),
-    store: ['inventory.count','labels.print','sales.create'].some(has),
-    inventory: ['inventory.count','inventory.request','inventory.validate'].some(has),
+    store: ['inventory.count','labels.print','sales.create','sales.checkout'].some(has),
+    inventory: [...permissions].some(p => p.startsWith('inventory.')),
     insight: !storeRole, articles: has('products.edit'), hflow: has('hflow'),
     // H-Social : publication et publicités payantes, pour ceux qui préparent le planning.
     hsocial: has('planning.edit'),

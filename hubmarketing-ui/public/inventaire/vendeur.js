@@ -179,7 +179,7 @@ function updateBadges() {
   $('#inventoryAlertBadge').hidden = !open;
   $('#inventoryAlertBadge').textContent = open;
   $('#btnInventory').classList.toggle('has-alert', open > 0);
-  const isDirection = state.me?.permissions.some((p) => ['inventory.request', 'inventory.validate'].includes(p));
+  const isDirection = state.me?.permissions.some((p) => ['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].includes(p));
   const toValidate = state.list.rows.filter((r) => ['submitted', 'partial'].includes(r.status)).length
     + (isDirection ? state.additions.filter((r) => ['submitted', 'partial'].includes(r.status)).length : 0);
   $('#directionBadge').hidden = !toValidate;
@@ -351,8 +351,8 @@ function renderInventories() {
         ${state.me.permissions.includes('inventory.count') ? `<button class="btn amber block" style="margin-top:10px" data-act="open-inv" data-id="${esc(inv.id)}">${icon('qr-code', 16)} ${inv.counted ? 'Reprendre le comptage' : 'Commencer le comptage'}</button>` : ''}
       </div></div>`;
     }).join('')}
-    ${state.me.permissions.includes('inventory.count') ? `<button class="btn soft block" data-act="free">${icon('file-plus-2', 15)} Comptage libre d’un rayon</button>
-      <button class="btn soft block" data-act="add-open">${icon('boxes', 15)} Ajout de quantité sur une référence${load(ADDITION_KEY, null)?.lines?.length ? ' (brouillon en cours)' : ''}</button>` : ''}
+    ${state.me.permissions.includes('inventory.count') ? `<button class="btn soft block" data-act="free">${icon('file-plus-2', 15)} Comptage libre d’un rayon</button>` : ''}
+    ${state.me.permissions.includes('inventory.additions') ? `<button class="btn soft block" data-act="add-open">${icon('boxes', 15)} Ajout de quantité sur une référence${load(ADDITION_KEY, null)?.lines?.length ? ' (brouillon en cours)' : ''}</button>` : ''}
   </section>`;
 }
 
@@ -752,7 +752,7 @@ function renderLines() {
           <br>${l.unitsPerPack ? `Carton de ${l.unitsPerPack}` : 'Carton : non renseigné'}</span>
         <div class="row" style="gap:6px">
           ${editable ? `<button class="icon-mini pack-btn" data-act="qty-dialog" data-ref="${esc(l.ref)}" aria-label="Saisir en unités ou cartons pour ${esc(l.ref)}" title="Unités / cartons">${icon('boxes', 15)}</button>` : ''}
-          ${editable && (l.extra || inv.scope.type === 'free') ? `<button class="icon-mini" data-act="remove" data-ref="${esc(l.ref)}" aria-label="Retirer ${esc(l.ref)}">${icon('trash-2', 14)}</button>` : ''}
+          ${editable && (l.localOnly || state.me.permissions.includes('inventory.uncount')) && (l.extra || inv.scope.type === 'free') ? `<button class="icon-mini" data-act="remove" data-ref="${esc(l.ref)}" aria-label="Retirer ${esc(l.ref)}">${icon('trash-2', 14)}</button>` : ''}
           <div class="qty">
             <button data-act="minus" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Moins un">−</button>
             <input type="number" inputmode="numeric" min="0" step="1" value="${l.counted ?? ''}" placeholder="—" data-act="set" data-ref="${esc(l.ref)}" ${editable ? '' : 'disabled'} aria-label="Quantité comptée pour ${esc(l.ref)}">
@@ -1630,7 +1630,7 @@ document.addEventListener('keydown', (e) => {
     $('#btnSeller').hidden = false;
   }
   $('#who').textContent = `${state.me.displayName || state.me.username} · ${state.me.roleLabel || ''}`;
-  const isDirection = hasInventory && state.me.permissions.some(p => ['inventory.request', 'inventory.validate'].includes(p));
+  const isDirection = hasInventory && state.me.permissions.some(p => ['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].includes(p));
   $('#navDirection').hidden = !isDirection;
   if (isDirection) directionTab = createDirectionTab({ view, me: state.me, scopeLabel, onChange: () => refreshList() });
   // DOCK : transferts entre dépôts, pour tous les comptes Magasin.

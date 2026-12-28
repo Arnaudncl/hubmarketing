@@ -679,7 +679,7 @@ export function createCampaignsRouter({
     res.json({ campaign: forUser(req, campaign) });
   });
 
-  router.post('/', need('planning.edit', 'Vous n’avez pas le droit de créer une campagne.'), (req, res) => {
+  router.post('/', need('planning.create', 'Vous n’avez pas le droit de créer une campagne.'), (req, res) => {
     try {
       const { campaign: input, error } = sanitizeCampaignInput(req.body);
       if (error) return res.status(400).json({ error });
@@ -918,7 +918,7 @@ export function createCampaignsRouter({
     if (!withCampaign(req, res)) return;
     res.json({ visuals: visualStore.list(req.params.id) });
   });
-  router.post('/:id/visuals', need('publish', 'Vous n’avez pas le droit de déposer des visuels.'),
+  router.post('/:id/visuals', need('visuals.create', 'Vous n’avez pas le droit de déposer des visuels.'),
     express.raw({ type: () => true, limit: VISUAL_MAX_BYTES + 1024 }), (req, res) => {
       const campaign = withCampaign(req, res);
       if (!campaign) return;
@@ -929,7 +929,7 @@ export function createCampaignsRouter({
       log(req, 'Visuel déposé', campaign, name);
       res.status(201).json({ visual: result.visual });
     });
-  router.put('/:id/visuals/:vid', need('publish', 'Vous n’avez pas le droit de modifier les visuels.'), (req, res) => {
+  router.put('/:id/visuals/:vid', need('visuals.edit', 'Vous n’avez pas le droit de modifier les visuels.'), (req, res) => {
     const campaign = withCampaign(req, res);
     if (!campaign) return;
     const result = visualStore.update(campaign.id, req.params.vid, req.body || {}, userFrom(req));
@@ -937,7 +937,7 @@ export function createCampaignsRouter({
     if (req.body?.status === 'published') log(req, 'Visuel publié', campaign, result.visual.originalName);
     res.json({ visual: result.visual });
   });
-  router.delete('/:id/visuals/:vid', need('publish', 'Vous n’avez pas le droit de supprimer les visuels.'), (req, res) => {
+  router.delete('/:id/visuals/:vid', need('visuals.delete', 'Vous n’avez pas le droit de supprimer les visuels.'), (req, res) => {
     const campaign = withCampaign(req, res);
     if (!campaign) return;
     if (!visualStore.remove(campaign.id, req.params.vid)) return res.status(404).json({ error: 'Visuel introuvable.' });
@@ -959,7 +959,7 @@ export function createCampaignsRouter({
   // ── Dossier de campagne (ZIP : photos + Excel), réservé à l'administrateur ──
   // ── Stratégie marketing et budget (étape 5) ───────────────────────────────
   // Enregistrée sans changer la version de la campagne : pas de conflit avec le tableau des remises.
-  router.put('/:id/strategy', need('publish', 'La stratégie marketing est réservée à l’administrateur.'), (req, res) => {
+  router.put('/:id/strategy', need('publish', 'Vous n’avez pas le droit de modifier la stratégie marketing.'), (req, res) => {
     const campaign = store.get(req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
     const strategy = { ...sanitizeStrategy(req.body || {}), updatedAt: new Date().toISOString(), updatedBy: userFrom(req) };
@@ -1135,7 +1135,7 @@ export function createCampaignsRouter({
     }
   });
 
-  router.delete('/:id', need('planning.edit', 'Vous n’avez pas le droit de supprimer une campagne.'), (req, res) => {
+  router.delete('/:id', need('planning.delete', 'Vous n’avez pas le droit de supprimer une campagne.'), (req, res) => {
     try {
       const campaign = store.get(req.params.id);
       if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
