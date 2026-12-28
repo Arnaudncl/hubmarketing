@@ -17967,9 +17967,6 @@ function MobileFold({ mobile, title, value = "", color = "#231f20", children }) 
   );
 }
 
-// Référence stable : sur téléphone, le panneau des promotions fait son propre calcul.
-const NO_PROMOTIONS = [];
-
 function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRemoveCustomKpi = () => {}, webDesktopMode = false, openDayCashSignal = 0, dayCash, mobile = false }) {
   const rows = useMemo(() => (salesData || []).map(d => {
     const yearMonth = String(d.yearMonth || "");
@@ -17995,7 +17992,6 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const [selectedYearMonth, setSelectedYearMonth] = useState("");
   const [selectedCalendarYear, setSelectedCalendarYear] = useState(null);
   const [selectedFiscalStartYear, setSelectedFiscalStartYear] = useState(null);
-  const [salesCompactMode, setSalesCompactMode] = useState(!!webDesktopMode);
   const [mobileSummary, setMobileSummary] = useState("jour"); // téléphone : jour | semaine | mois | exercice
   const [mobileMonth, setMobileMonth] = useState(""); // téléphone : mois choisi (AAAA-MM), vide = dernier mois connu
   const [mobileMonthMenu, setMobileMonthMenu] = useState(false); // téléphone : liste des mois ouverte
@@ -18091,19 +18087,6 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const avgMonthly = totalAll / Math.max(1, windowRows.length);
   const deltaN1Amount = totalS - totalSageN1;
   const deltaN1Pct = totalSageN1 > 0 ? (deltaN1Amount / totalSageN1) * 100 : null;
-  const maxVal = Math.max(1, ...windowRows.flatMap((d, i) => [d.sageAmount, windowRowsN1[i]?.sageAmount || 0]));
-  const caChartInnerHeight = 190;
-  const caChartLabelBand = 24;
-  const fmtChartScale = value => {
-    const n = Math.round(toNum(value));
-    if (n >= 1000000) return `${(n / 1000000).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} M`;
-    if (n >= 1000) return `${Math.round(n / 1000).toLocaleString("fr-FR")} k`;
-    return n.toLocaleString("fr-FR");
-  };
-  const caScaleTicks = useMemo(
-    () => [1, 0.75, 0.5, 0.25, 0].map(ratio => ({ ratio, value: maxVal * ratio })),
-    [maxVal]
-  );
   const periodLabel = useMemo(() => {
     if (periodMode === "calendar") {
       const y = selectedCalendarYear ?? (selectedDate ? selectedDate.getFullYear() : null);
@@ -18779,13 +18762,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const newProds = PRODUCTS.filter(p => Boolean(p?.isNew));
   const slowProds = PRODUCTS.filter(p => toNum(p?.daysInStock) > 180);
   const ruptProds = PRODUCTS.filter(p => toNum(p?.stock) === 0);
-  const dormant = [...PRODUCTS]
-    .filter(p => toNum(p.stock) > 0 && (toNum(p.sales) === 0 || toNum(p.daysInStock) > 150))
-    .sort((a, b) => toNum(b.daysInStock) - toNum(a.daysInStock))
-    .slice(0, 8);
   const fmtUnits = n => `${Math.round(toNum(n)).toLocaleString("fr-FR")} u.`;
-  const weekCmpValue = dayWeekKpi?.data?.weekDeltaPct;
-  const weekCmpAmount = toNum(dayWeekKpi?.data?.weekDeltaAmount || 0);
   const fmtPaymentCount = (n) => `${toNum(n || 0)} règlement(s)`;
   const dayCashToday = dayCash?.to === localDateYmd() && !!dayCash.generatedAt;
   const dayCashLabel = dayCashToday ? money(dayCash.amount) : "—";
@@ -18894,8 +18871,6 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   );
   const proTotals = salesSegments?.data?.totals?.pro || { amountHt: 0, qty: 0, docs: 0 };
   const retailTotals = salesSegments?.data?.totals?.retail || { amountHt: 0, qty: 0, docs: 0 };
-  const segmentedSageTotal = parseNum(proTotals.amountHt) + parseNum(retailTotals.amountHt);
-  const proShareSage = segmentedSageTotal > 0 ? (parseNum(proTotals.amountHt) / segmentedSageTotal) * 100 : 0;
   const proClientsTop = Array.isArray(salesSegments?.data?.proClients) ? salesSegments.data.proClients.slice(0, 60) : [];
   const proDocRowsAll = Array.isArray(salesSegments?.data?.proDocs) ? salesSegments.data.proDocs : [];
   const proDocRows = proDocRowsAll.slice(0, 400);
@@ -19296,7 +19271,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     ? `${formatDateFr(salesSegments.data.from, "--")} → ${formatDateFr(salesSegments.data.to, "--")}`
     : periodLabel;
   const salesRootPadding = webDesktopMode ? "16px 18px" : "28px 32px";
-  const promoKpis = usePromotionPerformanceKpis(mobile ? NO_PROMOTIONS : promotions);
+  const promoKpis = usePromotionPerformanceKpis(promotions);
   const salesRangeIso = periodRange
     ? { from: toIsoDay(periodRange.start), to: toIsoDay(new Date(periodRange.end.getTime() - 86400000)) }
     : null;
@@ -19318,6 +19293,122 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     </div>
   ) : null;
 
+  const renderMobileSummary = (weekToDate) => {
+    // Téléphone : un sélecteur Jour / Semaine / Mois / Exercice et 3 chiffres, en tête de la Synthèse.
+    const k = weekToDate;
+    const loading = weekToDate.loading;
+    const amt = (v) => (v ? money(toNum(v.amountHt)) : "—");
+    const cmpTile = { label: "Comparatif semaine", value: loading ? "--" : weekToDate.deltaLabel, sub: loading ? "" : weekToDate.error || `S-1 à date : ${money(weekToDate.weekPreviousToDate.amountHt)}`, tone: weekToDate.deltaPct >= 0 ? T.green : T.red, onClick: () => openPaymentsBreakdown("weekCompare") };
+    // Mois : tous les mois connus, le plus récent en premier ; comparaison au même mois N-1.
+    const frMonth = (ym, opts) => {
+      const [y, m] = String(ym || "").split("-").map(Number);
+      if (!y || !m) return String(ym || "");
+      return new Date(y, m - 1, 1).toLocaleDateString("fr-FR", opts);
+    };
+    const monthOptions = sortedRows.filter(r => /^\d{4}-\d{2}$/.test(String(r.yearMonth || ""))).slice().reverse()
+      .map(r => ({ ...r, month: frMonth(r.yearMonth, { month: "long", year: "numeric" }), monthShort: frMonth(r.yearMonth, { month: "short", year: "2-digit" }) }));
+    const monthRow = monthOptions.find(r => r.yearMonth === mobileMonth) || monthOptions[0] || null;
+    const monthN1 = (() => {
+      const d = monthRow?.monthDate;
+      if (!d) return null;
+      const ym = `${d.getFullYear() - 1}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const row = sortedRows.find(x => x.yearMonth === ym);
+      return row ? { ...row, month: frMonth(ym, { month: "long", year: "numeric" }) } : null;
+    })();
+    const monthAmt = toNum(monthRow?.sageAmount || 0);
+    const monthAmtN1 = toNum(monthN1?.sageAmount || 0);
+    const monthDelta = monthAmt - monthAmtN1;
+    const monthDeltaPct = monthAmtN1 > 0 ? (monthDelta / monthAmtN1) * 100 : null;
+    const views = {
+      mois: [
+        { label: `CA Sage · ${monthRow?.month || "--"}`, value: monthRow ? money(monthAmt) : "--", sub: monthRow ? `${fmtUnits(monthRow.sage || 0)} vendues` : "Aucune donnée" },
+        { label: "Même mois N-1", value: monthN1 ? money(monthAmtN1) : "--", sub: monthN1?.month || "Pas de donnée N-1" },
+        { label: "Écart N vs N-1", value: monthDeltaPct === null ? "--" : `${monthDeltaPct >= 0 ? "+" : ""}${monthDeltaPct.toFixed(1)} %`, sub: `${monthDelta >= 0 ? "+" : "-"}${money(Math.abs(monthDelta))}`, tone: monthDelta >= 0 ? T.green : T.red },
+      ],
+      jour: [
+        { label: "Encaissé aujourd'hui", value: dayCashLabel, sub: dayCashDetail, onClick: () => openPaymentsBreakdown("today") },
+        { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
+        cmpTile,
+      ],
+      semaine: [
+        { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
+        { label: "Semaine précédente", value: amt(k.weekPrevious), sub: fmtPaymentCount(k.weekPrevious?.docs), onClick: () => openPaymentsBreakdown("weekPrevious") },
+        cmpTile,
+      ],
+      exercice: [
+        { label: `CA Sage N (${periodShort})`, value: money(totalS), sub: "Toucher pour le détail", onClick: () => openOrdersBreakdown("sage") },
+        { label: "Même période N-1", value: money(totalSageN1), sub: periodShort },
+        { label: "Écart N vs N-1", value: deltaN1Pct === null ? "--" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`, sub: `${deltaN1Amount >= 0 ? "+" : "-"}${money(Math.abs(deltaN1Amount))}`, tone: deltaN1Amount >= 0 ? T.green : T.red },
+      ],
+    };
+    const [main, ...tiles] = views[mobileSummary];
+    const tapStyle = { background: "transparent", border: "none", padding: 0, textAlign: "left", fontFamily: "inherit", color: "inherit", cursor: "pointer", width: "100%" };
+    return (
+      <div style={{ marginBottom: 12, position: "relative" }}>
+        <div role="tablist" style={{ display: "flex", background: "#fff", border: "1px solid #e6e3dd", borderRadius: 12, padding: 3, marginBottom: 10 }}>
+          {[["jour", "Jour"], ["semaine", "Semaine"], ["mois", "Mois"], ["exercice", "Exercice"]].map(([id, label]) => id === "mois" ? (
+            // « Mois » : l'onglet reste « Mois », un appui ouvre la liste des mois juste en dessous.
+            <button key={id} type="button" role="tab" aria-selected={mobileSummary === id} aria-haspopup="listbox" aria-expanded={mobileMonthMenu}
+              onClick={() => { setMobileSummary("mois"); setMobileMonthMenu(v => !v); }}
+              style={{ flex: 1, minHeight: 38, borderRadius: 9, border: "none", fontFamily: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 5, background: mobileSummary === id ? "#231f20" : "transparent", color: mobileSummary === id ? "#fff" : "#6b6566" }}>
+              {label}
+              <i className="fa-solid fa-chevron-down" aria-hidden="true" style={{ fontSize: 10, transition: "transform .15s ease", transform: mobileMonthMenu ? "rotate(180deg)" : "none" }} />
+            </button>
+          ) : (
+            <button key={id} type="button" role="tab" aria-selected={mobileSummary === id} onClick={() => { setMobileSummary(id); setMobileMonthMenu(false); }}
+              style={{ flex: 1, minHeight: 38, borderRadius: 9, border: "none", fontFamily: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", background: mobileSummary === id ? "#231f20" : "transparent", color: mobileSummary === id ? "#fff" : "#6b6566" }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {mobileMonthMenu && (
+          <>
+            <div onClick={() => setMobileMonthMenu(false)} style={{ position: "fixed", inset: 0, zIndex: 40, background: "rgba(35,31,32,.18)" }} aria-hidden="true" />
+            <div role="listbox" aria-label="Choisir le mois"
+              style={{ position: "absolute", left: 0, right: 0, top: 46, zIndex: 41, background: "#fff", border: "1px solid #e6e3dd", borderRadius: 14, boxShadow: "0 14px 32px -12px rgba(35,31,32,.45)", maxHeight: 320, overflowY: "auto", padding: 6 }}>
+              {monthOptions.map((r, i) => {
+                const year = r.yearMonth.slice(0, 4);
+                const newYear = i === 0 || monthOptions[i - 1].yearMonth.slice(0, 4) !== year;
+                const on = r.yearMonth === monthRow?.yearMonth;
+                const name = frMonth(r.yearMonth, { month: "long" });
+                return (
+                  <React.Fragment key={r.yearMonth}>
+                    {newYear && <div style={{ fontSize: 11, fontWeight: 800, color: "#6b6566", letterSpacing: 0.6, padding: "8px 10px 4px" }}>{year}</div>}
+                    <button type="button" role="option" aria-selected={on}
+                      onClick={() => { setMobileMonth(r.yearMonth); setMobileSummary("mois"); setMobileMonthMenu(false); }}
+                      style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 44, padding: "0 10px", border: "none", borderRadius: 10, fontFamily: "inherit", cursor: "pointer", textAlign: "left", background: on ? "#FBBA00" : "transparent", color: "#231f20" }}>
+                      <span style={{ flex: 1, fontSize: 15, fontWeight: on ? 800 : 600, textTransform: "capitalize" }}>{name}</span>
+                      <span style={{ fontSize: 13, fontWeight: 700, color: on ? "#231f20" : "#6b6566" }}>{money(toNum(r.sageAmount || 0))}</span>
+                      {on && <i className="fa-solid fa-check" aria-hidden="true" style={{ fontSize: 12 }} />}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          </>
+        )}
+        <div style={{ background: "#fff", border: "1px solid #e6e3dd", borderRadius: 16, padding: 14 }}>
+          <button type="button" onClick={main.onClick} disabled={!main.onClick} style={tapStyle}>
+            <div style={{ fontSize: 12, color: "#6b6566", fontWeight: 600 }}>{main.label}</div>
+            <div style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.15, color: main.tone || "#231f20" }}>{main.value}</div>
+            <div style={{ fontSize: 12, color: "#6b6566" }}>{main.sub}</div>
+          </button>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8, marginTop: 12 }}>
+            {tiles.map((t) => (
+              <button key={t.label} type="button" onClick={t.onClick} disabled={!t.onClick} style={{ ...tapStyle, background: "#f6f5f2", borderRadius: 12, padding: "10px 11px", minWidth: 0 }}>
+                <div style={{ fontSize: 11, color: "#6b6566", fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.label}</div>
+                <div style={{ fontSize: 17, fontWeight: 800, color: t.tone || "#231f20", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.value}</div>
+                <div style={{ fontSize: 11, color: "#6b6566", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.sub}</div>
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={() => openSalesLiveDashboard()} style={{ marginTop: 10, width: "100%", minHeight: 44, borderRadius: 12, border: "none", background: "#FBBA00", color: "#231f20", fontWeight: 800, fontSize: 14, fontFamily: "inherit", cursor: "pointer" }}>
+            Produits vendus aujourd'hui →
+          </button>
+        </div>
+      </div>
+    );
+  };
   return (
     <div style={{ padding: salesRootPadding }}>
       {proClientPdfPreview.open && (
@@ -20620,463 +20711,39 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           </div>
         </div>
       )}
-      {!mobile && (
-        <SalesCollection
-          apiBase={API_BASE}
-          money={money}
-          products={PRODUCTS}
-          promo={promoKpis}
-          periodMode={periodMode}
-          onPeriodMode={setPeriodMode}
-          periodValue={selectedPeriodValue}
-          periodOptions={periodOptions}
-          onPeriodValue={periodMode === "calendar" ? setSelectedCalendarYear : setSelectedFiscalStartYear}
-          periodLabel={periodLabel}
-          rows={windowRows}
-          rowsN1={windowRowsN1}
-          priorRows={priorRows}
-          total={totalS}
-          totalN1={totalSageN1}
-          totalPresta={totalP}
-          totalPrestaN1={windowRowsN1.reduce((s, d) => s + (d?.prestaAmount || 0), 0)}
-          selectedMonth={selectedYearMonth}
-          onSelectMonth={setSelectedYearMonth}
-          range={salesRangeIso}
-          segments={salesSegments.data}
-          day={{ label: dayCashLabel, detail: dayCashDetail }}
-          onOpenPayments={openPaymentsBreakdown}
-          onOpenSage={() => openOrdersBreakdown("sage")}
-          onOpenWeb={() => openOrdersBreakdown("web")}
-          onOpenSegments={() => setSalesSegmentModalOpen(true)}
-          onOpenLive={openSalesLiveDashboard}
-          topSales={topSales.map(p => ({ ...p, name: mojibakeFix(p.name) }))}
-          fixText={mojibakeFix}
-          customCards={customKpiSection}
-        />
-      )}
-      {mobile && (<>
-      <div style={mobile ? {marginBottom:10} : {background:`linear-gradient(135deg,${T.panel},${T.bgWarm})`,border:`1px solid ${T.border}`,borderRadius:18,padding:"18px 20px",marginBottom:18,boxShadow:"0 10px 30px rgba(16,24,40,.06)"}}>
-        {!mobile && (
-        <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:16,flexWrap:"wrap"}}>
-          <div style={{minWidth:260}}>
-            <SectionTitle sub={periodLabel}>Ventes</SectionTitle>
-            <div style={{marginTop:6,fontSize:11,color:T.ivoryMuted}}>Analyse des encaissements et performance par période.</div>
-          </div>
-          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-            <div style={{padding:"6px 10px",borderRadius:999,border:`1px solid ${T.green}33`,background:`${T.green}12`,color:T.green,fontSize:10,fontWeight:700}}>
-              Encaissements: {money(totalAll)}
-            </div>
-            <div style={{padding:"6px 10px",borderRadius:999,border:`1px solid ${T.blue}33`,background:`${T.blue}12`,color:T.blue,fontSize:10,fontWeight:700}}>
-              Règlements: {fmtUnits(totalQty)}
-            </div>
-          </div>
-        </div>
-        )}
-        {mobile ? (
-          // Téléphone : type de période et année repliés dans une feuille du bas.
-          <div>
-            <MobileFilterBar
-              activeCount={
-                (periodMode !== "fiscal" ? 1 : 0)
-                + (periodOptions.length && selectedPeriodValue !== periodOptions[periodOptions.length - 1].value ? 1 : 0)
-              }
-              chips={[
-                `${periodMode === "calendar" ? "Année" : "Exercice"} ${periodOptions.find(o => o.value === selectedPeriodValue)?.label || ""}`.trim(),
-                `Encaissé ${money(totalAll)}`,
-              ]}
-              onReset={() => {
-                setPeriodMode("fiscal");
-                if (fiscalYears.length) setSelectedFiscalStartYear(fiscalYears[fiscalYears.length - 1]);
-                if (calendarYears.length) setSelectedCalendarYear(calendarYears[calendarYears.length - 1]);
-              }}
-            >
-              <SheetLabel>Type de période</SheetLabel>
-              <SheetChips
-                options={[{ value: "fiscal", label: "Exercice (01/07 → 30/06)" }, { value: "calendar", label: "Calendaire" }]}
-                value={periodMode}
-                onChange={setPeriodMode}
-              />
-              <SheetLabel>{periodMode === "calendar" ? "Année" : "Exercice"}</SheetLabel>
-              <SheetChips
-                options={periodOptions}
-                value={selectedPeriodValue}
-                onChange={(value) => {
-                  const v = Number(value);
-                  if (!Number.isFinite(v)) return;
-                  if (periodMode === "calendar") setSelectedCalendarYear(v);
-                  else setSelectedFiscalStartYear(v);
-                }}
-              />
-            </MobileFilterBar>
-          </div>
-        ) : (<>
-        <div style={{display:"flex",gap:8,marginTop:12,flexWrap:"wrap"}}>
-          <Pill active={periodMode==="calendar"} color={T.blue} onClick={()=>setPeriodMode("calendar")} small>Période calendaire</Pill>
-          <Pill active={periodMode==="fiscal"} color={T.bronze} onClick={()=>setPeriodMode("fiscal")} small>Période exercice (01/07 → 30/06)</Pill>
-        </div>
-        <div style={{display:"flex",alignItems:"center",gap:8,marginTop:8,flexWrap:"wrap"}}>
-          {periodOptions.map(o => (
-            <Pill
-              key={o.value}
-              active={selectedPeriodValue === o.value}
-              color={periodMode === "calendar" ? T.blue : T.bronze}
-              onClick={() => {
-                const v = Number(o.value);
-                if (!Number.isFinite(v)) return;
-                if (periodMode === "calendar") setSelectedCalendarYear(v);
-                else setSelectedFiscalStartYear(v);
-              }}
-              small
-            >
-              {o.label}
-            </Pill>
-          ))}
-          <button
-            onClick={() => setSalesCompactMode(v => !v)}
-            style={{height:28,padding:"0 12px",borderRadius:999,border:`1px solid ${T.border}`,background:"#fff",color:T.ink,fontSize:10,cursor:"pointer",fontFamily:"inherit",fontWeight:700}}
-            title={salesCompactMode ? "Afficher toutes les sections d'analyse" : "Réduire le scroll vertical (sections secondaires repliées)"}
-          >
-            {salesCompactMode ? "Vue détaillée" : "Vue compacte"}
-          </button>
-        </div>
-        </>)}
-      </div>
-      {mobile && (() => {
-        // Téléphone (proposition 1b) : un sélecteur Jour / Semaine / Exercice et 3 chiffres, à la place des 10 tuiles.
-        const k = dayWeekKpi?.data || {};
-        const loading = dayWeekKpi.loading;
-        const amt = (v) => (v ? money(toNum(v.amountHt)) : "—");
-        const cmpLabel = weekCmpValue === null || weekCmpValue === undefined ? "N/A" : `${weekCmpValue >= 0 ? "+" : ""}${weekCmpValue.toFixed(1)} %`;
-        const cmpTile = { label: "Comparatif semaine", value: loading ? "--" : cmpLabel, sub: `${weekCmpAmount >= 0 ? "+" : ""}${money(weekCmpAmount)}`, tone: weekCmpValue >= 0 ? T.green : T.red, onClick: () => openPaymentsBreakdown("weekCompare") };
-        // Mois : tous les mois connus, le plus récent en premier ; comparaison au même mois N-1.
-        const frMonth = (ym, opts) => {
-          const [y, m] = String(ym || "").split("-").map(Number);
-          if (!y || !m) return String(ym || "");
-          return new Date(y, m - 1, 1).toLocaleDateString("fr-FR", opts);
-        };
-        const monthOptions = sortedRows.filter(r => /^\d{4}-\d{2}$/.test(String(r.yearMonth || ""))).slice().reverse()
-          .map(r => ({ ...r, month: frMonth(r.yearMonth, { month: "long", year: "numeric" }), monthShort: frMonth(r.yearMonth, { month: "short", year: "2-digit" }) }));
-        const monthRow = monthOptions.find(r => r.yearMonth === mobileMonth) || monthOptions[0] || null;
-        const monthN1 = (() => {
-          const d = monthRow?.monthDate;
-          if (!d) return null;
-          const ym = `${d.getFullYear() - 1}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-          const row = sortedRows.find(x => x.yearMonth === ym);
-          return row ? { ...row, month: frMonth(ym, { month: "long", year: "numeric" }) } : null;
-        })();
-        const monthAmt = toNum(monthRow?.sageAmount || 0);
-        const monthAmtN1 = toNum(monthN1?.sageAmount || 0);
-        const monthDelta = monthAmt - monthAmtN1;
-        const monthDeltaPct = monthAmtN1 > 0 ? (monthDelta / monthAmtN1) * 100 : null;
-        const views = {
-          mois: [
-            { label: `CA Sage · ${monthRow?.month || "--"}`, value: monthRow ? money(monthAmt) : "--", sub: monthRow ? `${fmtUnits(monthRow.sage || 0)} vendues` : "Aucune donnée" },
-            { label: "Même mois N-1", value: monthN1 ? money(monthAmtN1) : "--", sub: monthN1?.month || "Pas de donnée N-1" },
-            { label: "Écart N vs N-1", value: monthDeltaPct === null ? "--" : `${monthDeltaPct >= 0 ? "+" : ""}${monthDeltaPct.toFixed(1)} %`, sub: `${monthDelta >= 0 ? "+" : "-"}${money(Math.abs(monthDelta))}`, tone: monthDelta >= 0 ? T.green : T.red },
-          ],
-          jour: [
-            { label: "Encaissé aujourd'hui", value: dayCashLabel, sub: dayCashDetail, onClick: () => openPaymentsBreakdown("today") },
-            { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
-            cmpTile,
-          ],
-          semaine: [
-            { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
-            { label: "Semaine précédente", value: amt(k.weekPrevious), sub: fmtPaymentCount(k.weekPrevious?.docs), onClick: () => openPaymentsBreakdown("weekPrevious") },
-            cmpTile,
-          ],
-          exercice: [
-            { label: `CA Sage N (${periodShort})`, value: money(totalS), sub: "Toucher pour le détail", onClick: () => openOrdersBreakdown("sage") },
-            { label: "Même période N-1", value: money(totalSageN1), sub: periodShort },
-            { label: "Écart N vs N-1", value: deltaN1Pct === null ? "--" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`, sub: `${deltaN1Amount >= 0 ? "+" : "-"}${money(Math.abs(deltaN1Amount))}`, tone: deltaN1Amount >= 0 ? T.green : T.red },
-          ],
-        };
-        const [main, ...tiles] = views[mobileSummary];
-        const tapStyle = { background: "transparent", border: "none", padding: 0, textAlign: "left", fontFamily: "inherit", color: "inherit", cursor: "pointer", width: "100%" };
-        return (
-          <div style={{ marginBottom: 12, position: "relative" }}>
-            <div role="tablist" style={{ display: "flex", background: "#fff", border: "1px solid #e6e3dd", borderRadius: 12, padding: 3, marginBottom: 10 }}>
-              {[["jour", "Jour"], ["semaine", "Semaine"], ["mois", "Mois"], ["exercice", "Exercice"]].map(([id, label]) => id === "mois" ? (
-                // « Mois » : l'onglet reste « Mois », un appui ouvre la liste des mois juste en dessous.
-                <button key={id} type="button" role="tab" aria-selected={mobileSummary === id} aria-haspopup="listbox" aria-expanded={mobileMonthMenu}
-                  onClick={() => { setMobileSummary("mois"); setMobileMonthMenu(v => !v); }}
-                  style={{ flex: 1, minHeight: 38, borderRadius: 9, border: "none", fontFamily: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 5, background: mobileSummary === id ? "#231f20" : "transparent", color: mobileSummary === id ? "#fff" : "#6b6566" }}>
-                  {label}
-                  <i className="fa-solid fa-chevron-down" aria-hidden="true" style={{ fontSize: 10, transition: "transform .15s ease", transform: mobileMonthMenu ? "rotate(180deg)" : "none" }} />
-                </button>
-              ) : (
-                <button key={id} type="button" role="tab" aria-selected={mobileSummary === id} onClick={() => { setMobileSummary(id); setMobileMonthMenu(false); }}
-                  style={{ flex: 1, minHeight: 38, borderRadius: 9, border: "none", fontFamily: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", background: mobileSummary === id ? "#231f20" : "transparent", color: mobileSummary === id ? "#fff" : "#6b6566" }}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            {mobileMonthMenu && (
-              <>
-                <div onClick={() => setMobileMonthMenu(false)} style={{ position: "fixed", inset: 0, zIndex: 40, background: "rgba(35,31,32,.18)" }} aria-hidden="true" />
-                <div role="listbox" aria-label="Choisir le mois"
-                  style={{ position: "absolute", left: 0, right: 0, top: 46, zIndex: 41, background: "#fff", border: "1px solid #e6e3dd", borderRadius: 14, boxShadow: "0 14px 32px -12px rgba(35,31,32,.45)", maxHeight: 320, overflowY: "auto", padding: 6 }}>
-                  {monthOptions.map((r, i) => {
-                    const year = r.yearMonth.slice(0, 4);
-                    const newYear = i === 0 || monthOptions[i - 1].yearMonth.slice(0, 4) !== year;
-                    const on = r.yearMonth === monthRow?.yearMonth;
-                    const name = frMonth(r.yearMonth, { month: "long" });
-                    return (
-                      <React.Fragment key={r.yearMonth}>
-                        {newYear && <div style={{ fontSize: 11, fontWeight: 800, color: "#6b6566", letterSpacing: 0.6, padding: "8px 10px 4px" }}>{year}</div>}
-                        <button type="button" role="option" aria-selected={on}
-                          onClick={() => { setMobileMonth(r.yearMonth); setMobileSummary("mois"); setMobileMonthMenu(false); }}
-                          style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 44, padding: "0 10px", border: "none", borderRadius: 10, fontFamily: "inherit", cursor: "pointer", textAlign: "left", background: on ? "#FBBA00" : "transparent", color: "#231f20" }}>
-                          <span style={{ flex: 1, fontSize: 15, fontWeight: on ? 800 : 600, textTransform: "capitalize" }}>{name}</span>
-                          <span style={{ fontSize: 13, fontWeight: 700, color: on ? "#231f20" : "#6b6566" }}>{money(toNum(r.sageAmount || 0))}</span>
-                          {on && <i className="fa-solid fa-check" aria-hidden="true" style={{ fontSize: 12 }} />}
-                        </button>
-                      </React.Fragment>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-            <div style={{ background: "#fff", border: "1px solid #e6e3dd", borderRadius: 16, padding: 14 }}>
-              <button type="button" onClick={main.onClick} disabled={!main.onClick} style={tapStyle}>
-                <div style={{ fontSize: 12, color: "#6b6566", fontWeight: 600 }}>{main.label}</div>
-                <div style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.15, color: main.tone || "#231f20" }}>{main.value}</div>
-                <div style={{ fontSize: 12, color: "#6b6566" }}>{main.sub}</div>
-              </button>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8, marginTop: 12 }}>
-                {tiles.map((t) => (
-                  <button key={t.label} type="button" onClick={t.onClick} disabled={!t.onClick} style={{ ...tapStyle, background: "#f6f5f2", borderRadius: 12, padding: "10px 11px", minWidth: 0 }}>
-                    <div style={{ fontSize: 11, color: "#6b6566", fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.label}</div>
-                    <div style={{ fontSize: 17, fontWeight: 800, color: t.tone || "#231f20", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.value}</div>
-                    <div style={{ fontSize: 11, color: "#6b6566", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.sub}</div>
-                  </button>
-                ))}
-              </div>
-              <button type="button" onClick={() => openSalesLiveDashboard()} style={{ marginTop: 10, width: "100%", minHeight: 44, borderRadius: 12, border: "none", background: "#FBBA00", color: "#231f20", fontWeight: 800, fontSize: 14, fontFamily: "inherit", cursor: "pointer" }}>
-                Produits vendus aujourd'hui →
-              </button>
-            </div>
-          </div>
-        );
-      })()}
-      {mobile && (
-        <MobileFold mobile title="B2B · B2C" color="#2699D6"
-          value={salesSegments.loading ? "" : `B2C ${money(parseNum(retailTotals.amountHt))}`}>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr)", gap: 8 }}>
-            <button onClick={() => setSalesSegmentModalOpen(true)} style={{background:"transparent",border:"none",padding:0,textAlign:"left",cursor:"pointer"}}>
-              <KpiCard icon="B2B" label="CA Pro (AO)" value={salesSegments.loading ? "--" : money(parseNum(proTotals.amountHt))} color={T.orange}
-                sub={salesSegments.error ? salesSegments.error : `${Math.round(parseNum(proTotals.docs))} docs · ${proShareSage.toFixed(1)}% du CA Sage`} />
-            </button>
-            <KpiCard icon="B2C" label="CA Particuliers (Sage)" value={salesSegments.loading ? "--" : money(parseNum(retailTotals.amountHt))} color={T.green}
-              sub={salesSegments.error ? "Segmentation indisponible" : `${Math.round(parseNum(retailTotals.docs))} docs · ${fmtUnits(parseNum(retailTotals.qty))}`} />
-          </div>
-        </MobileFold>
-      )}
-      <MobileFold mobile={mobile} title="Promotions" color="#FBBA00" value={`${(promotions || []).length} promo(s)`}>
-      <div style={{ marginBottom: mobile ? 0 : 20 }}>
-        <PromotionPerformanceKpiPanel
-          promotions={promotions}
-          mobile={mobile}
-          title="Performances des promotions"
-        />
-      </div>
-      </MobileFold>
-      {!salesCompactMode && !!customKpiCards.length && (
-        <div style={{marginBottom:20,background:T.panel,border:`1px solid ${T.border}`,borderRadius:14,padding:12}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:10,flexWrap:"wrap"}}>
-            <div style={{fontSize:11,fontWeight:800,color:T.ink,textTransform:"uppercase",letterSpacing:1}}>KPI personnalisés (créés par IA)</div>
-            <div style={{fontSize:10,color:T.ivoryMuted}}>Supprimez un KPI ici ou via Copilote IA.</div>
-          </div>
-          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
-            {customKpiCards.map(card => (
-              <div key={`custom-kpi-card-${card.id}`} style={{position:"relative"}}>
-                <button
-                  onClick={() => onRemoveCustomKpi({ id: card.id })}
-                  title="Supprimer ce KPI"
-                  style={{position:"absolute",top:6,right:6,zIndex:2,width:20,height:20,borderRadius:999,border:`1px solid ${T.border}`,background:"#fff",color:T.red,fontSize:12,lineHeight:1,cursor:"pointer"}}
-                >
-                  ×
-                </button>
-                <KpiCard icon={card.icon} label={card.label} value={card.value} color={card.color} sub={card.sub} />
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-      <div style={{ background: T.panel, borderRadius: 16, border: `1px solid ${T.border}`, padding: mobile ? 14 : 20, marginTop: mobile ? 10 : 0 }}>
-        <h3 style={{ fontFamily: "inherit", fontSize: mobile ? 14 : 16, fontWeight: 600, color: T.ivory, margin: "0 0 14px" }}>
-          {mobile ? "CA mensuel · N vs N-1 (touchez un mois)" : "CA mensuel Sage HT · N vs N-1 (cliquer une barre pour changer la période)"}
-        </h3>
-        <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:8}}>
-          <div style={{display:"flex",alignItems:"center",gap:6}}>
-            <span style={{width:10,height:10,borderRadius:2,background:T.bronze,display:"inline-block"}} />
-            <span style={{fontSize:10,color:T.ivoryMuted}}>N</span>
-          </div>
-          <div style={{display:"flex",alignItems:"center",gap:6}}>
-            <span style={{width:10,height:10,borderRadius:2,background:"#b8c0ca",display:"inline-block"}} />
-            <span style={{fontSize:10,color:T.ivoryMuted}}>N-1</span>
-          </div>
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: mobile ? "52px minmax(0,1fr)" : "96px 1fr", gap: mobile ? 4 : 10, alignItems: "start" }}>
-          <div style={{ position: "relative", height: caChartInnerHeight + caChartLabelBand, flexShrink: 0 }}>
-            <div style={{ position: "absolute", top: -2, left: 0, fontSize: 10, color: T.ivoryMuted, letterSpacing: 0.8, textTransform: "uppercase" }}>
-              Echelle
-            </div>
-            {caScaleTicks.map((tick, i) => (
-              <div
-                key={`tick-label-${i}`}
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  right: 0,
-                  bottom: caChartLabelBand + (tick.ratio * caChartInnerHeight),
-                  transform: "translateY(50%)",
-                  display: "flex",
-                  justifyContent: "flex-end",
-                  paddingRight: 6,
-                }}
-              >
-                <span style={{ fontSize: 10, color: T.ivoryMuted, fontFamily: "'DM Mono',monospace", background: T.panel, padding: "0 3px" }}>
-                  {fmtChartScale(tick.value)} {CURRENCY}
-                </span>
-              </div>
-            ))}
-          </div>
-          <div style={{ position: "relative", height: caChartInnerHeight + caChartLabelBand }}>
-            {caScaleTicks.map((tick, i) => (
-              <div
-                key={`tick-line-${i}`}
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  right: 0,
-                  bottom: caChartLabelBand + (tick.ratio * caChartInnerHeight),
-                  borderTop: `1px dashed ${T.border}`,
-                  pointerEvents: "none",
-                }}
-              />
-            ))}
-            <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: caChartInnerHeight + caChartLabelBand }}>
-              {windowRows.map((d, idx) => {
-                const isSelected = d.yearMonth === selectedYearMonth;
-                const n1 = windowRowsN1[idx];
-                return (
-                <button key={d.yearMonth || d.month} onClick={()=>setSelectedYearMonth(d.yearMonth)} style={{flex:1,height:"100%",display:"flex",flexDirection:"column",justifyContent:"flex-end",alignItems:"center",gap:6,background:"transparent",border:"none",cursor:"pointer",padding:0,outline:"none"}}>
-                  <div style={{ display: "flex", gap: 3, alignItems: "flex-end", width: "100%", justifyContent: "center", height: caChartInnerHeight }}>
-                    <div style={{ width: "44%", height: `${(toNum(d.sageAmount) / maxVal) * caChartInnerHeight}px`, minHeight: 4, background: `linear-gradient(to top,${T.bronze},${T.bronze}66)`, borderRadius: "4px 4px 0 0", opacity:isSelected?1:0.7 }} />
-                    <div style={{ width: "44%", height: `${(toNum(n1?.sageAmount || 0) / maxVal) * caChartInnerHeight}px`, minHeight: 4, background: "linear-gradient(to top,#b8c0ca,#b8c0ca88)", borderRadius: "4px 4px 0 0", opacity:isSelected?1:0.75 }} />
-                  </div>
-                  <div style={{ height: caChartLabelBand - 4, fontSize: 10, color: isSelected ? T.bronze : T.ivoryMuted, fontFamily: "'DM Mono',monospace", fontWeight:isSelected?700:400 }}>
-                    {d.month}
-                  </div>
-                </button>
-              )})}
-            </div>
-          </div>
-        </div>
-      </div>
-      {(mobile || !salesCompactMode) && (
-      <MobileFold mobile={mobile} title="N vs N-1 par mois" color="#00A8BE"
-        value={deltaN1Pct === null ? "" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`}>
-      <div style={{ background: T.panel, borderRadius: 16, border: mobile ? "none" : `1px solid ${T.border}`, padding: mobile ? 8 : 20, marginTop: mobile ? 0 : 14 }}>
-        {!mobile && (
-        <h3 style={{ fontFamily: "inherit", fontSize: 16, fontWeight: 600, color: T.ivory, margin: "0 0 12px" }}>
-          Detail mensuel HT (CA + volume)
-        </h3>
-        )}
-        <div style={{ maxHeight: 240, overflow: "auto", border: `1px solid ${T.border}`, borderRadius: 10 }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
-            <thead>
-              <tr style={{ background: T.panelRaised }}>
-              {["Mois", "CA Sage N", "CA Sage N-1", "Écart", "Écart %"].map(h => (
-                <th key={h} style={{ textAlign: "left", padding: "8px 10px", color: T.ivoryMuted, fontSize: 10, textTransform: "uppercase", letterSpacing: 1 }}>
-                  {h}
-                </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {windowRows.map((d, i) => {
-                const n1 = windowRowsN1[i];
-                const delta = toNum(d.sageAmount || 0) - toNum(n1?.sageAmount || 0);
-                const deltaPct = toNum(n1?.sageAmount || 0) > 0 ? (delta / toNum(n1?.sageAmount || 0)) * 100 : null;
-                return (
-                  <tr key={`${d.yearMonth || d.month}-${i}`} style={{ borderTop: `1px solid ${T.border}`, background:(d.yearMonth===selectedYearMonth)?T.glassHover:"transparent" }}>
-                    <td style={{ padding: "8px 10px", fontWeight: 600 }}>{d.month}</td>
-                    <td style={{ padding: "8px 10px" }}>{money(d.sageAmount)}</td>
-                    <td style={{ padding: "8px 10px" }}>{n1 ? money(n1.sageAmount || 0) : "--"}</td>
-                    <td style={{ padding: "8px 10px", fontWeight: 700, color: delta >= 0 ? T.green : T.red }}>{delta >= 0 ? "+" : "-"}{money(Math.abs(delta))}</td>
-                    <td style={{ padding: "8px 10px", color: deltaPct === null ? T.ivoryMuted : (deltaPct >= 0 ? T.green : T.red) }}>{deltaPct === null ? "--" : `${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(1)}%`}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-      </MobileFold>
-      )}
-      {(mobile || !salesCompactMode) && (
-      <div style={mobile ? {} : {display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginTop:14}}>
-        <MobileFold mobile={mobile} title="Top ventes (12 mois)" color="#6859A3" value={topSales[0] ? `${fmtUnits(topSales[0].sales || 0)}` : ""}>
-        <div style={{ background: T.panel, borderRadius: 16, border: mobile ? "none" : `1px solid ${T.border}`, padding: mobile ? 8 : 20 }}>
-          {!mobile && (
-          <h3 style={{ fontFamily: "inherit", fontSize: 16, fontWeight: 600, color: T.ivory, margin: "0 0 12px" }}>
-            Top ventes (12 mois)
-          </h3>
-          )}
-          <div style={{maxHeight:260,overflow:"auto",border:`1px solid ${T.border}`,borderRadius:10}}>
-            <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
-              <thead>
-                <tr style={{background:T.panelRaised}}>
-                  {["Produit","Ref","Ventes","CA estime"].map(h=><th key={h} style={{textAlign:"left",padding:"8px 10px",color:T.ivoryMuted,fontSize:10,textTransform:"uppercase",letterSpacing:1}}>{h}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {topSales.map(p=>(
-                  <tr key={p.id} style={{borderTop:`1px solid ${T.border}`}}>
-                    <td style={{padding:"8px 10px"}}>{mojibakeFix(p.name)}</td>
-                    <td style={{padding:"8px 10px",fontFamily:"'DM Mono',monospace"}}>{mojibakeFix(p.displayRef || p.ref || "—")}</td>
-                    <td style={{padding:"8px 10px"}}>{fmtUnits(p.sales || 0)}</td>
-                    <td style={{padding:"8px 10px",fontWeight:700}}>{money((toNum(p.sales) || 0) * (toNum(p.priceShop) || 0))}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-        </MobileFold>
-        <MobileFold mobile={mobile} title="Stock dormant à relancer" color="#E30613" value={`${dormant.length} articles`}>
-        <div style={{ background: T.panel, borderRadius: 16, border: mobile ? "none" : `1px solid ${T.border}`, padding: mobile ? 8 : 20 }}>
-          {!mobile && (
-          <h3 style={{ fontFamily: "inherit", fontSize: 16, fontWeight: 600, color: T.ivory, margin: "0 0 12px" }}>
-            Stock dormant a relancer
-          </h3>
-          )}
-          <div style={{maxHeight:260,overflow:"auto",border:`1px solid ${T.border}`,borderRadius:10}}>
-            <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
-              <thead>
-                <tr style={{background:T.panelRaised}}>
-                  {["Produit","Ref","Stock","Jours stock","Ventes"].map(h=><th key={h} style={{textAlign:"left",padding:"8px 10px",color:T.ivoryMuted,fontSize:10,textTransform:"uppercase",letterSpacing:1}}>{h}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {dormant.map(p=>(
-                  <tr key={p.id} style={{borderTop:`1px solid ${T.border}`}}>
-                    <td style={{padding:"8px 10px"}}>{mojibakeFix(p.name)}</td>
-                    <td style={{padding:"8px 10px",fontFamily:"'DM Mono',monospace"}}>{mojibakeFix(p.displayRef || p.ref || "—")}</td>
-                    <td style={{padding:"8px 10px"}}>{toNum(p.stock)}</td>
-                    <td style={{padding:"8px 10px"}}>{toNum(p.daysInStock)}j</td>
-                    <td style={{padding:"8px 10px"}}>{fmtUnits(p.sales || 0)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-        </MobileFold>
-      </div>
-      )}
-      </>)}
+      <SalesCollection
+        apiBase={API_BASE}
+        money={money}
+        products={PRODUCTS}
+        promo={promoKpis}
+        periodMode={periodMode}
+        onPeriodMode={setPeriodMode}
+        periodValue={selectedPeriodValue}
+        periodOptions={periodOptions}
+        onPeriodValue={periodMode === "calendar" ? setSelectedCalendarYear : setSelectedFiscalStartYear}
+        periodLabel={periodLabel}
+        rows={windowRows}
+        rowsN1={windowRowsN1}
+        priorRows={priorRows}
+        total={totalS}
+        totalN1={totalSageN1}
+        totalPresta={totalP}
+        totalPrestaN1={windowRowsN1.reduce((s, d) => s + (d?.prestaAmount || 0), 0)}
+        selectedMonth={selectedYearMonth}
+        onSelectMonth={setSelectedYearMonth}
+        range={salesRangeIso}
+        segments={salesSegments.data}
+        day={{ label: dayCashLabel, detail: dayCashDetail }}
+        onOpenPayments={openPaymentsBreakdown}
+        onOpenSage={() => openOrdersBreakdown("sage")}
+        onOpenWeb={() => openOrdersBreakdown("web")}
+        onOpenSegments={() => setSalesSegmentModalOpen(true)}
+        onOpenLive={openSalesLiveDashboard}
+        topSales={topSales.map(p => ({ ...p, name: mojibakeFix(p.name) }))}
+        fixText={mojibakeFix}
+        customCards={customKpiSection}
+        renderMobileCard={mobile ? renderMobileSummary : null}
+      />
     </div>
   );
 }

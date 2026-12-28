@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#fdfcf9">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/portail/icons/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -11,101 +11,158 @@
   <script src="/portail/pwa.js" defer></script>
   <script src="/portail/vpn.js" defer></script>
   <title>House Store · Outils</title>
-  <link rel="stylesheet" href="/campagnes/vendor/fontawesome/css/all.min.css">
   <style>
-    /* Portail http://house/ : une tuile par outil autorisé. Pas de CDN (réseau du magasin). */
-    :root { --ink: #0f172a; --ink-2: #1e293b; --muted: #64748b; --line: #e2e8f0; --bg: #f1f5f9; --sage: #00a859; --sage-600: #008f4c; --house: #ea580c; --red: #e11d48; }
+    /* Portail http://house/ : grandes tuiles aux couleurs House, une par outil autorisé. Pas de CDN (réseau du magasin). */
+    :root { --noir: #231f20; --jaune: #fdb813; --rouge: #c8102e; --fond: #fdfcf9; --sable: #f0eadd; --gris: #6b6466; --ligne: #e2dacb; }
     * { box-sizing: border-box; }
     html, body { margin: 0; }
-    body { font: 15px/1.45 Inter, "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: var(--ink); background: var(--bg); min-height: 100vh; -webkit-font-smoothing: antialiased; }
+    body { display: flex; flex-direction: column; gap: 24px; min-height: 100vh; min-height: 100dvh; max-width: 1800px; margin: 0 auto; padding: calc(30px + env(safe-area-inset-top)) 36px calc(36px + env(safe-area-inset-bottom)); font: 16px/1.35 Inter, "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: var(--noir); background: var(--fond); -webkit-font-smoothing: antialiased; }
     button, input { font: inherit; color: inherit; }
     [hidden] { display: none !important; }
-    .top { background: var(--ink); color: #fff; padding: 14px 16px; padding-top: calc(14px + env(safe-area-inset-top)); }
-    .top-in { max-width: 1040px; margin: 0 auto; display: flex; align-items: center; gap: 12px; }
-    .logo { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(45deg, var(--sage), var(--house)); display: grid; place-items: center; font-weight: 800; font-size: 19px; flex: none; }
-    .top h1 { margin: 0; font-size: 16px; line-height: 1.2; }
-    .top p { margin: 0; font-size: 12px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .grow { flex: 1; min-width: 0; }
-    .icon-btn { background: transparent; border: 0; color: #cbd5e1; height: 40px; padding: 0 12px; border-radius: 10px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
-    .icon-btn:hover { background: var(--ink-2); color: #fff; }
-    .icon-btn:focus-visible, .tile:focus-visible, .btn:focus-visible { outline: 2px solid var(--sage); outline-offset: 2px; }
-    @media (max-width: 520px) { .icon-btn span { display: none; } }
-    main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 40px; }
-    .hello { margin: 0 0 4px; font-size: 22px; letter-spacing: -.01em; }
-    .sub { margin: 0 0 20px; color: var(--muted); }
-    .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
-    @media (max-width: 600px) { .grid { grid-template-columns: 1fr; gap: 10px; } .hello { font-size: 19px; } }
-    .tile { display: flex; align-items: center; gap: 14px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 16px; color: inherit; text-decoration: none; box-shadow: 0 1px 2px rgba(15,23,42,.06); transition: transform .12s, box-shadow .12s, border-color .12s; min-height: 88px; }
-    .tile:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(15,23,42,.1); border-color: #cbd5e1; }
-    .tile:active { transform: scale(.99); }
-    .tile .ic { width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; color: #fff; font-size: 22px; flex: none; }
-    .tile h2 { margin: 0; font-size: 16px; }
-    .tile p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
-    .tile .go { margin-left: auto; color: #94a3b8; flex: none; }
-    .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
-    .login { max-width: 380px; margin: 8vh auto 0; text-align: center; }
-    .login .logo { margin: 0 auto 12px; width: 52px; height: 52px; font-size: 24px; color: #fff; }
-    .login h2 { margin: 0; font-size: 20px; }
-    .login form { text-align: left; margin-top: 16px; display: grid; gap: 12px; }
-    label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 6px; }
-    .field { width: 100%; background: #f8fafc; border: 1px solid var(--line); border-radius: 12px; padding: 12px; outline: none; font-size: 16px; }
-    .field:focus { border-color: var(--sage); background: #fff; box-shadow: 0 0 0 3px rgba(0,168,89,.15); }
-    .btn { border: 0; border-radius: 12px; padding: 12px 16px; font-weight: 600; background: var(--sage); color: #fff; cursor: pointer; display: inline-flex; justify-content: center; align-items: center; gap: 8px; }
-    .btn:hover { background: var(--sage-600); }
-    .btn:disabled { opacity: .5; cursor: wait; }
-    .btn.alt { background: var(--ink); }
-    .btn.alt:hover { background: var(--ink-2); }
-    .hint { margin: 0; font-size: 12px; text-align: center; }
-    .error { color: var(--red); font-size: 13px; }
+    h1, h2, p { margin: 0; }
+    a:focus-visible, button:focus-visible { outline: 3px solid var(--rouge); outline-offset: 2px; }
+    .haut { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 50px; flex: none; }
+    .haut h1 { font-size: 38px; font-weight: 700; letter-spacing: -.035em; line-height: 1.05; min-width: 0; overflow-wrap: anywhere; }
+    .zone { position: relative; flex: none; }
+    .compte { width: 50px; height: 50px; border: 0; border-radius: 50%; background: var(--noir); color: #fff; font-weight: 600; font-size: 15px; cursor: pointer; }
+    .menu { position: absolute; right: 0; top: calc(100% + 10px); z-index: 20; width: 250px; padding: 18px; border-radius: 22px; background: #fff; box-shadow: 0 18px 50px rgba(35,31,32,.2); }
+    .menu p { font-size: 14px; color: var(--gris); margin-bottom: 14px; overflow-wrap: anywhere; }
+    main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+
+    .grid { flex: 1; display: grid; gap: 14px; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(170px, 1fr); max-height: 988px; }
+    .grid.n1, .grid.n2, .grid.n3, .grid.n4 { max-height: 654px; }
+    .tile { position: relative; isolation: isolate; overflow: hidden; border-radius: 28px; padding: 22px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; color: var(--t, var(--noir)); text-decoration: none; background: var(--f, var(--sable)); transition: transform .2s cubic-bezier(.2,.8,.2,1); animation: tileIn .38s cubic-bezier(.2,.8,.2,1) backwards; }
+    .tile:hover { transform: scale(1.012); }
+    .tile:active { transform: scale(.97); }
+    .tile h2 { font-size: 21px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15; }
+    .tile p { font-size: 15px; max-width: 50%; }
+    .tile svg { position: absolute; z-index: -1; right: -14px; bottom: -22px; width: min(48%, 200px); aspect-ratio: 1; fill: none; stroke: var(--d, #d8ccb2); stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .35s cubic-bezier(.2,.8,.2,1); }
+    .tile:hover svg { transform: translate(-6px, -6px); }
+    .tile:nth-child(2) { animation-delay: .04s; } .tile:nth-child(3) { animation-delay: .08s; } .tile:nth-child(4) { animation-delay: .12s; } .tile:nth-child(n+5) { animation-delay: .16s; }
+    /* Couleurs par outil : fond, dessin, texte. */
+    .t-inventaire { --f: #231f20; --d: #fdb813; --t: #fff; }
+    .t-hflow { --f: #fdb813; --d: #dc9700; }
+    .t-inventaire-direction, .t-house-insight { --f: #f0eadd; --d: #d8ccb2; }
+    .t-hsocial { --f: #fdeeca; --d: #f3d181; }
+    .t-articles { --f: #fbe3e6; --d: #f0b9c1; }
+    .t-campagnes { --f: #c8102e; --d: #e2485f; --t: #fff; }
+    /* Première tuile en grand ; les autres s'élargissent selon leur nombre pour ne pas laisser de trou. */
+    .tile:first-child { grid-column: span 2; grid-row: span 2; }
+    .tile:first-child h2 { font-size: 38px; letter-spacing: -.035em; }
+    .tile:first-child p { font-size: 18px; }
+    .tile:first-child svg { width: min(56%, 420px); right: -10px; bottom: -24px; stroke-width: 1; }
+    .n1 .tile { grid-column: 1 / -1; }
+    .n2 .tile { grid-column: span 2; grid-row: span 2; }
+    .n3 .tile, .n6 .tile:nth-child(n+5), .n7 .tile:last-child { grid-column: span 2; }
+    .n4 .tile:nth-child(2), .n6 .tile:nth-child(2), .n7 .tile:nth-child(2), .n8 .tile:nth-child(2) { grid-column: span 2; }
+
+    .card { width: 100%; max-width: 440px; margin: 5vh auto 0; }
+    .login form { margin-top: 26px; display: grid; gap: 16px; }
+    .login h2, .opening h2 { font-size: 26px; letter-spacing: -.03em; }
+    label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+    .field { width: 100%; min-height: 54px; background: var(--sable); border: 2px solid transparent; border-radius: 18px; padding: 12px 18px; outline: none; font-size: 17px; }
+    .field:focus { border-color: var(--noir); background: #fff; }
+    .btn { width: 100%; min-height: 54px; border: 0; border-radius: 18px; padding: 12px 18px; font-weight: 650; background: var(--jaune); color: var(--noir); cursor: pointer; display: inline-flex; justify-content: center; align-items: center; gap: 10px; }
+    .btn:hover { background: #f2ab00; }
+    .btn:disabled { opacity: .6; cursor: wait; }
+    .btn.alt { background: var(--noir); color: #fff; }
+    .btn.alt:hover { background: #000; }
+    .menu .btn { min-height: 46px; border-radius: 14px; }
+    .hint { font-size: 13px; text-align: center; }
+    .error { color: var(--rouge); font-size: 15px; font-weight: 600; }
     .error:empty { display: none; }
-    .muted { color: var(--muted); }
-    .skeleton { height: 88px; border-radius: 16px; background: linear-gradient(90deg, #e2e8f0, #f1f5f9, #e2e8f0); background-size: 200% 100%; animation: sk 1.2s infinite linear; }
+    .muted { color: var(--gris); }
+    .skeleton { border-radius: 28px; background: linear-gradient(90deg, #f0eadd, #f8f4ea, #f0eadd); background-size: 200% 100%; animation: sk 1.2s infinite linear; }
+    .skeleton:first-child { grid-column: span 2; grid-row: span 2; }
+    .skeleton:nth-child(2) { grid-column: span 2; }
     @keyframes sk { to { background-position: -200% 0; } }
     /* Ouverture d'un outil après connexion (?next=) : barre et étapes. */
-    .opening { max-width: 420px; margin: 8vh auto 0; }
-    .opening h2 { margin: 0 0 14px; font-size: 18px; text-align: center; }
-    .pbar { height: 10px; border-radius: 99px; background: var(--line); overflow: hidden; }
-    .pfill { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, var(--sage), #34d399); transition: width .5s ease; }
-    .psteps { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
-    .psteps li { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
-    .psteps .ic { width: 20px; height: 20px; border-radius: 50%; background: var(--line); flex: none; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 800; }
-    .psteps .run { color: var(--ink); font-weight: 600; }
-    .psteps .run .ic { background: transparent; border: 3px solid #bbf7d0; border-top-color: var(--sage); animation: spin .8s linear infinite; }
-    .psteps .done .ic { background: var(--sage); }
+    .opening h2 { margin-bottom: 20px; }
+    .pbar { height: 12px; border-radius: 99px; background: var(--sable); overflow: hidden; }
+    .pfill { height: 100%; width: 0; border-radius: 99px; background: var(--jaune); transition: width .5s ease; }
+    .psteps { list-style: none; margin: 20px 0 0; padding: 0; display: grid; gap: 12px; }
+    .psteps li { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--gris); }
+    .psteps .ic { width: 22px; height: 22px; border-radius: 50%; background: var(--ligne); flex: none; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 800; }
+    .psteps .run { color: var(--noir); font-weight: 600; }
+    .psteps .run .ic { background: transparent; border: 3px solid var(--ligne); border-top-color: var(--noir); animation: spin .8s linear infinite; }
+    .psteps .done .ic { background: var(--noir); }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
-    /* Tuiles des outils : apparition en cascade ; appui au doigt marqué sur tablette. */
-    .grid > .tile { animation: tileIn .38s cubic-bezier(.2,.8,.2,1) both; }
-    .grid > .tile:nth-child(2) { animation-delay: .04s; } .grid > .tile:nth-child(3) { animation-delay: .08s; }
-    .grid > .tile:nth-child(4) { animation-delay: .12s; } .grid > .tile:nth-child(5) { animation-delay: .16s; }
-    .grid > .tile:nth-child(n+6) { animation-delay: .2s; }
-    .tile .ic { transition: transform .2s cubic-bezier(.3,1.6,.5,1); }
-    .tile:hover .ic { transform: scale(1.06) rotate(-3deg); }
-    @media (pointer: coarse) { .tile:active { transform: scale(.97); } }
-    @keyframes tileIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-    @media (prefers-reduced-motion: reduce) { .tile, .tile .ic, .skeleton, .pfill, .psteps .run .ic, .spin { transition: none; animation: none; } }
+    .spin { width: 16px; height: 16px; border: 2px solid rgba(35,31,32,.3); border-top-color: currentColor; border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes tileIn { from { opacity: 0; transform: translateY(10px); } }
+
+    @media (max-width: 800px) {
+      body { padding: calc(16px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom)); gap: 14px; }
+      .haut { padding: 0 6px; min-height: 44px; }
+      .haut h1 { font-size: 29px; }
+      .compte { width: 44px; height: 44px; }
+      .card { padding: 0 6px; margin-top: 2vh; }
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(128px, 1fr); max-height: none; gap: 9px; }
+      .grid.n1 { max-height: 200px; } .grid.n2 { max-height: 400px; } .grid.n3, .grid.n4, .grid.n5 { max-height: 600px; }
+      .grid .tile:nth-child(n) { grid-column: span 1; grid-row: span 1; border-radius: 22px; padding: 14px; }
+      .grid .tile:first-child, .grid .tile:nth-child(2):nth-last-child(odd) { grid-column: 1 / -1; }
+      /* La 2e tuile prend toute la largeur quand il resterait un trou. */
+      .tile h2 { font-size: 17px; }
+      .tile p { font-size: 13px; line-height: 1.25; max-width: 85%; }
+      .tile:last-child:not(:first-child) p { max-width: 55%; } /* place de la bulle de messagerie */
+      .tile:first-child h2 { font-size: 25px; }
+      .tile:first-child p { font-size: 15px; }
+      .tile svg { top: 36px; bottom: auto; right: -6px; width: 62px; stroke-width: 1.5; }
+      .tile:first-child svg { top: auto; bottom: -16px; width: 42%; max-width: 170px; right: -10px; stroke-width: 1.1; }
+      .skeleton { grid-row: span 1 !important; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
   </style>
   <script src="/chat/widget.js" defer></script>
 </head>
 <body>
-  <header class="top">
-    <div class="top-in">
-      <div class="logo">H</div>
-      <div class="grow">
-        <h1>House Store · Outils</h1>
-        <p id="who">Connexion…</p>
+  <header class="haut">
+    <h1 id="titre">Bonjour</h1>
+    <div class="zone" id="zone" hidden>
+      <button class="compte" id="btnCompte" type="button" aria-label="Mon compte" aria-expanded="false" aria-controls="menuCompte"></button>
+      <div class="menu" id="menuCompte" hidden>
+        <p id="who"></p>
+        <button class="btn alt" id="btnLogout" type="button">Se déconnecter</button>
       </div>
-      <button class="icon-btn" id="btnLogout" type="button" hidden><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i><span>Se déconnecter</span></button>
     </div>
   </header>
   <main id="view" aria-live="polite">
-    <div class="grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+    <div class="grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
   </main>
   <script type="module">
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const view = document.getElementById('view');
     const who = document.getElementById('who');
     const btnLogout = document.getElementById('btnLogout');
+    const titre = document.getElementById('titre');
+    const zone = document.getElementById('zone');
+    const btnCompte = document.getElementById('btnCompte');
+    const menuCompte = document.getElementById('menuCompte');
+
+    // Bouton rond du compte : nom, rôle et déconnexion. Sans nom, il est caché.
+    const setMenu = (ouvert) => { menuCompte.hidden = !ouvert; btnCompte.setAttribute('aria-expanded', String(ouvert)); };
+    function setCompte(nom, detail = '') {
+      setMenu(false);
+      zone.hidden = !nom;
+      btnCompte.textContent = String(nom || '').split(/[\s.]+/).filter(Boolean).slice(0, 2).map((m) => m[0].toUpperCase()).join('');
+      who.textContent = detail;
+    }
+    btnCompte.addEventListener('click', () => setMenu(menuCompte.hidden));
+    document.addEventListener('click', (e) => { if (!zone.contains(e.target)) setMenu(false); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menuCompte.hidden) { setMenu(false); btnCompte.focus(); } });
+
+    // Dessin de chaque outil ; l'ordre de cette liste est celui des tuiles (la première est la plus grande).
+    // Un outil absent d'ici s'affiche à la fin, avec un dessin neutre.
+    const DESSINS = {
+      inventaire: '<path d="M4 10v10h16V10M2 10l3-6h14l3 6zM10 20v-6h4v6"/>',
+      hflow: '<path d="M2 6h12v11H2zM14 10h4l4 4v3h-8"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
+      'inventaire-direction': '<path d="M9 4h6v3H9zM9 5H5v16h14V5h-4M8 14l3 3 5-6"/>',
+      hsocial: '<path d="M4 5h16v16H4zM4 10h16M8 3v4M16 3v4"/>',
+      articles: '<path d="M3 8l9-5 9 5v9l-9 5-9-5zM3 8l9 5 9-5M12 13v9"/>',
+      campagnes: '<path d="M3 10v4h4l10 5V5L7 10zM20 9v6"/>',
+      'house-insight': '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+    };
+    const DESSIN_NEUTRE = '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>';
+    const rang = (a) => { const i = Object.keys(DESSINS).indexOf(a.id); return i < 0 ? 99 : i; };
 
     btnLogout.addEventListener('click', async () => {
       // Deux sessions possibles : celle du portail (campagnes) et celle de House Insight (hi_auth).
@@ -118,32 +175,32 @@
 
     function renderApps({ user, apps }) {
       const name = user.displayName || user.username;
-      who.textContent = `${name} · ${user.roleLabel}`;
-      btnLogout.hidden = false;
-      view.innerHTML = `<h2 class="hello">${greeting()} ${esc(name.split(' ')[0])}</h2>
-        <p class="sub">${apps.length ? 'Choisissez un outil.' : 'Aucun outil n’est encore autorisé pour votre compte : demandez l’accès à l’administrateur.'}</p>
-        <div class="grid">${apps.map((a) => `<a class="tile" href="${esc(a.href)}">
-          <span class="ic" style="background:${esc(a.color)}"><i class="fa-solid ${esc(a.icon)}" aria-hidden="true"></i></span>
-          <span><h2>${esc(a.label)}</h2><p>${esc(a.description)}</p></span>
-          <i class="fa-solid fa-chevron-right go" aria-hidden="true"></i></a>`).join('')}</div>`;
+      setCompte(name, `${name} · ${user.roleLabel}`);
+      titre.textContent = `${greeting()} ${name.split(' ')[0]}`;
+      const liste = [...apps].sort((a, b) => rang(a) - rang(b));
+      view.innerHTML = liste.length
+        ? `<div class="grid n${liste.length}">${liste.map((a) => `<a class="tile t-${esc(a.id)}" href="${esc(a.href)}">
+          <h2>${esc(a.label)}</h2><p>${esc(a.description)}</p>
+          <svg viewBox="0 0 24 24" aria-hidden="true">${DESSINS[a.id] || DESSIN_NEUTRE}</svg></a>`).join('')}</div>`
+        : '<div class="card"><p>Aucun outil n’est encore autorisé pour votre compte : demandez l’accès à l’administrateur.</p></div>';
     }
 
     function renderLogin(message = '') {
-      who.textContent = 'Non connecté';
-      btnLogout.hidden = !message;
+      // Compte connecté mais refusé (message) : la déconnexion reste possible.
+      setCompte(message ? '?' : '', 'Accès refusé pour ce compte.');
+      titre.textContent = greeting();
       view.innerHTML = `<div class="card login">
-        <div class="logo">H</div>
-        <h2>Outils House Store</h2>
-        <p class="muted" style="margin:4px 0 0">Connectez-vous avec votre compte House Insight.</p>
+        <h2>Connectez-vous</h2>
+        <p class="muted" style="margin-top:4px">Avec votre compte Insight.</p>
         <form novalidate>
           <div class="error" role="alert">${esc(message)}</div>
           <div><label for="lgUser">Identifiant</label><input id="lgUser" class="field" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="prenom.nom" required></div>
           <div><label for="lgPass" id="lgPassLabel">Mot de passe</label><input id="lgPass" class="field" type="password" autocomplete="current-password" required></div>
-          <button type="button" id="lgMode" style="border:0;background:none;padding:2px 0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;font-size:13px;justify-self:start">Se connecter avec un code</button>
+          <button type="button" id="lgMode" style="border:0;background:none;padding:10px 0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;font-size:13px;justify-self:start">Se connecter avec un code</button>
           <div class="error" id="lgErr" role="alert"></div>
-          <button class="btn" type="submit"><i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Se connecter</button>
-          <button class="btn alt" type="button" id="lgBio" hidden><i class="fa-solid fa-fingerprint" aria-hidden="true"></i> Se connecter avec l'empreinte</button>
-          <p class="muted hint" id="lgBioHint" hidden>Pas encore activée sur cet appareil ? Activez-la dans House Insight, « Mon profil ».</p>
+          <button class="btn" type="submit">Se connecter</button>
+          <button class="btn alt" type="button" id="lgBio" hidden>Se connecter avec l'empreinte</button>
+          <p class="muted hint" id="lgBioHint" hidden>Pas encore activée sur cet appareil ? Activez-la dans Insight, « Mon profil ».</p>
         </form></div>`;
       const form = view.querySelector('form');
       view.querySelector('#lgUser').focus();
@@ -164,7 +221,7 @@
       view.querySelector('#lgMode').addEventListener('click', () => { byPin = !byPin; try { localStorage.setItem('hi.login.method', byPin ? 'pin' : 'password'); } catch {} applyMode(); passInput.focus(); });
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
-        const btn = form.querySelector('button');
+        const btn = form.querySelector('button[type=submit]');
         const err = view.querySelector('#lgErr');
         const btnHtml = btn.innerHTML;
         err.textContent = '';
@@ -264,8 +321,9 @@
     // La barre avance d'elle-même ; la page est remplacée dès que l'outil répond.
     function renderOpening(next) {
       const id = next.split('/').pop();
-      const name = { hflow: 'H-Flow' }[id] || id;
+      const name = { hflow: 'Retrait', hsocial: 'Lagora' }[id] || id;
       const steps = ['Identifiants vérifiés', `Connexion sécurisée à ${name}`, `Chargement de ${name}`];
+      titre.textContent = greeting();
       view.innerHTML = `<div class="card opening" role="status">
         <h2>Ouverture de ${esc(name)}…</h2>
         <div class="pbar"><div class="pfill"></div></div>
@@ -306,8 +364,9 @@
         }
         renderApps(json);
       } catch (e) {
-        who.textContent = 'Serveur indisponible';
-        view.innerHTML = `<div class="card"><p style="margin:0">House Insight ne répond pas (${esc(e.message)}). <a href="">Réessayer</a></p></div>`;
+        setCompte('');
+        titre.textContent = greeting();
+        view.innerHTML = `<div class="card"><p>Insight ne répond pas (${esc(e.message)}). <a href="">Réessayer</a></p></div>`;
       }
     }
     start();

@@ -3,9 +3,9 @@ export const APPLICATIONS = [
   { key: 'campaigns', label: 'Campagnes', description: 'Planification et promotions' },
   { key: 'store', label: 'Magasin', description: 'Stock, vente Sage et étiquettes' },
   { key: 'inventory', label: 'Inventaire', description: 'Comptage, demandes et validation selon les droits détaillés' },
-  { key: 'insight', label: 'House Insight', description: 'Application complète et menus autorisés' },
+  { key: 'insight', label: 'Insight', description: 'Application complète et menus autorisés' },
   { key: 'articles', label: 'Création d’articles', description: 'Fiches fournisseurs, import PDF et préparation Sage 100' },
-  { key: 'hflow', label: 'H-Flow', description: 'Quai, préparation et remise des commandes' },
+  { key: 'hflow', label: 'Retrait', description: 'Quai, préparation et remise des commandes' },
   { key: 'hsocial', label: 'Lagora', description: 'Planning des réseaux sociaux, Studio et publicités' },
 ];
 export const APPLICATION_KEYS = APPLICATIONS.map(a => a.key);

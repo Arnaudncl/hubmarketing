@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import { ADM, AdmBtn, AdmCheck, AdmTabs, admInput } from './AdminUI.jsx';
 
-// Droits groupés par module puis par élément : une case par action (voir, créer, modifier, supprimer…).
+// Une colonne par type d'action ; un droit qui n'entre dans aucune (transmettre, encaisser, valider…) va dans « Autres ».
+const COLUMNS = [['Voir', /^Voir/], ['Créer', /^(Créer|Ajouter|Déposer|Proposer)/], ['Modifier', /^(Modifier|Saisir|Régler)/], ['Supprimer', /^(Supprimer|Retirer)/]];
+const columnOf = (p) => (COLUMNS.find(([, match]) => match.test(p.action || '')) || ['Autres'])[0];
+const COLUMN_NAMES = [...COLUMNS.map(([name]) => name), 'Autres'];
+
+// Droits groupés par application puis par fonction : un tableau par application, une ligne par fonction.
 function groupPermissions(permissions) {
   const groups = new Map();
   for (const p of permissions) {
@@ -18,6 +23,9 @@ function groupPermissions(permissions) {
 // Droit indispensable à un autre : sans lui, le serveur refuse l'action.
 const REQUIRES = { 'sales.send': 'sales.create', 'articles.create': 'articles.prepare', 'articles.order.create': 'articles.order.prepare' };
 const requiredFor = (p) => (REQUIRES[p.key] || (p.group === 'Campagnes' && p.key !== 'view' ? 'view' : ''));
+
+const headCell = { padding: '6px 6px', fontSize: 12.5, fontWeight: 600, color: ADM.muted, textAlign: 'center' };
+const bodyCell = { padding: '6px 6px', borderTop: `1px solid ${ADM.line}`, fontSize: 14, color: ADM.ink, verticalAlign: 'middle', overflowWrap: 'anywhere' };
 
 // menuOptions : menus de House Insight [{ id, label }] ; menusOfRole(id, role) : ceux que le rôle ouvre aujourd'hui.
 export default function AccessRolesEditor({ roles, users, applications, permissions, menuOptions = [], menusOfRole = () => [], onChange }) {
@@ -154,26 +162,43 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
                         </div>
                       </div>
                     )}
-                    {group.items.map(item => (
-                      <div key={item.label} role="group" aria-label={item.label} style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', padding: '9px 0', borderTop: `1px solid ${ADM.line}` }}>
-                        <span style={{ flex: '1 1 190px', maxWidth: 260, fontSize: 14, color: ADM.muted }}>{item.label}</span>
-                        <div style={{ flex: '3 1 300px', display: 'flex', flexWrap: 'wrap', gap: '6px 20px' }}>
-                          {item.actions.map(p => {
-                            const needs = requiredFor(p);
-                            const blocked = !admin && !!needs && !granted.has(needs);
-                            const need = blocked && permissions.find(x => x.key === needs);
-                            return (
-                              <span key={p.key} title={need ? `Cochez d’abord « ${need.action} » (${need.item}).` : undefined} style={{ opacity: blocked ? 0.5 : 1 }}>
-                                <AdmCheck disabled={admin || blocked} checked={admin || granted.has(p.key)} label={p.action || 'Autoriser'} onChange={checked => {
-                                  if (p.key === 'admin' && checked && !window.confirm('Ce droit donne accès à toutes les applications et à la gestion des comptes. Continuer ?')) return;
-                                  grant([p.key], checked);
-                                }} />
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', minWidth: 620, borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+                        <thead>
+                          <tr>
+                            <th scope="col" style={{ ...headCell, width: '23%', textAlign: 'left' }}>Fonction</th>
+                            {COLUMN_NAMES.map(name => <th key={name} scope="col" style={{ ...headCell, ...(name === 'Autres' ? { width: '23%', textAlign: 'left' } : {}) }}>{name}</th>)}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.items.map(item => (
+                            <tr key={item.label}>
+                              <th scope="row" style={{ ...bodyCell, textAlign: 'left', fontWeight: 400 }}>{item.label}</th>
+                              {COLUMN_NAMES.map(name => (
+                                <td key={name} style={{ ...bodyCell, textAlign: name === 'Autres' ? 'left' : 'center' }}>
+                                  {item.actions.filter(p => columnOf(p) === name).map((p, _i, cell) => {
+                                    const needs = requiredFor(p);
+                                    const blocked = !admin && !!needs && !granted.has(needs);
+                                    const need = blocked && permissions.find(x => x.key === needs);
+                                    const action = p.action || 'Autoriser';
+                                    return (
+                                      <label key={p.key} title={need ? `Cochez d’abord « ${need.action} » (${need.item}).` : undefined} style={{ display: 'flex', flexDirection: name === 'Autres' ? 'row' : 'column', alignItems: 'center', gap: name === 'Autres' ? 9 : 2, padding: '4px 0', opacity: blocked ? 0.5 : 1, cursor: admin || blocked ? 'default' : 'pointer' }}>
+                                        <input type="checkbox" aria-label={`${item.label} : ${action}`} disabled={admin || blocked} checked={admin || granted.has(p.key)} style={{ accentColor: ADM.accent, width: 18, height: 18, margin: 0, flex: 'none' }} onChange={e => {
+                                          const checked = e.target.checked;
+                                          if (p.key === 'admin' && checked && !window.confirm('Ce droit donne accès à toutes les applications et à la gestion des comptes. Continuer ?')) return;
+                                          grant([p.key], checked);
+                                        }} />
+                                        {(action !== name || cell.length > 1) && <span style={{ fontSize: name === 'Autres' ? 13.5 : 12, lineHeight: 1.3 }}>{action}</span>}
+                                      </label>
+                                    );
+                                  })}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </section>
                 );
               })}
