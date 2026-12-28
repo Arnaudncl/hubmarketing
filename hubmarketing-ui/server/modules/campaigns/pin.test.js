@@ -116,3 +116,22 @@ test('administrateur : compte bloqué listé puis débloqué sans changer le cod
   // Un vendeur ne peut pas débloquer.
   assert.equal((await fetch(`${base}/admin/users/anne/unlock`, { method: 'POST' })).status, 401);
 });
+
+test('connexion : la session Insight suit le compte qui se connecte au portail', async (t) => {
+  const { dir, store } = tmpStore(t);
+  store.save({ roles: DEFAULT_ROLES, users: [{ username: 'mimsy', role: 'gerant', auth: 'local' }] }, 'test');
+  store.setPassword('mimsy', 'MotDePasse8');
+  const router = createCampaignsRouter({ dataDir: dir, isServerLocal: () => false, insightSessionCookie: (_req, username) => `hi_auth=${username}; Path=/` });
+  const app = express(); app.use(express.json()); app.use('/c', router);
+  const server = app.listen(0, '127.0.0.1'); await new Promise((r) => server.once('listening', r));
+  t.after(() => server.close());
+  const login = (password) => fetch(`http://127.0.0.1:${server.address().port}/c/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'hi_auth=admin' }, body: JSON.stringify({ username: 'mimsy', password }),
+  });
+  const cookies = (await login('MotDePasse8')).headers.getSetCookie();
+  assert.equal(cookies.length, 2);
+  assert.match(cookies[0], /^hi_campaigns=.+Max-Age=43200$/);
+  assert.equal(cookies[1], 'hi_auth=mimsy; Path=/');
+  // Mot de passe refusé : aucune session n'est touchée.
+  assert.deepEqual((await login('mauvais')).headers.getSetCookie(), []);
+});

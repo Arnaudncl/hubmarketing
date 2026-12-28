@@ -43,6 +43,7 @@ const SALES_CACHE_TTL_MS = 5 * 60 * 1000;
 const IMPORT_MAX_BYTES = 25 * 1024 * 1024;
 const STOCK_AGE_CACHE_TTL_MS = 30 * 60 * 1000;
 const SESSION_COOKIE = 'hi_campaigns';
+export const CLEAR_SESSION_COOKIE = `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 const SESSION_HOURS = 12;
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_LOCK_MS = 5 * 60 * 1000;
@@ -64,6 +65,7 @@ function loadSessionSecret(dataDir) {
 const STATUS_LABELS = { draft: 'Brouillon', validated: 'Validée', published: 'Publiée', done: 'Terminée' };
 
 export function createCampaignsRouter({
+  insightSessionCookie = null, // (req, username) -> cookie de session Insight du compte, ou cookie qui la ferme
   dataDir,
   resolveSession = () => null, // -> { username, mode } ou null
   isServerLocal = () => false, // requête émise depuis le serveur lui-même
@@ -173,11 +175,14 @@ export function createCampaignsRouter({
     if (!result.ok) return res.status(result.status).json({ code: result.code, error: result.error });
     const username = result.username;
     const token = signSession({ u: username, exp: Date.now() + SESSION_HOURS * 3600_000 }, sessionSecret);
-    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}`);
+    // Insight a sa propre session : elle suit le compte qui se connecte ici, sinon celle d'une autre personne
+    // (un administrateur, par exemple) resterait ouverte sur le poste.
+    const insightCookie = insightSessionCookie?.(req, username);
+    res.setHeader('Set-Cookie', [`${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}`, ...(insightCookie ? [insightCookie] : [])]);
     res.json({ ok: true });
   });
   router.post('/auth/logout', (_req, res) => {
-    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    res.setHeader('Set-Cookie', CLEAR_SESSION_COOKIE);
     res.json({ ok: true });
   });
 

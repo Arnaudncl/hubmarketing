@@ -43,6 +43,25 @@ test('comptes House Insight : mot de passe haché, jamais renvoyé, conservé à
   }
 });
 
+test('portail : ordre des tuiles choisi par rôle, conservé et complété', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portail-ordre-'));
+  try {
+    const store = createAccessStore({ dataDir: dir });
+    const users = [{ username: 'ana', role: 'gerant' }, { username: 'bob', role: 'vendeur' }];
+    const order = (name, opts) => resolveAccess(store.get(), name, opts).portalOrder;
+    store.save({ roles: DEFAULT_ROLES, users }, 'test');
+    assert.deepEqual([order('ana')[0], order('bob')[0]], ['insight', 'store']);
+    const roles = { ...DEFAULT_ROLES, admin: { ...DEFAULT_ROLES.admin, portalOrder: ['articles'] }, vendeur: { ...DEFAULT_ROLES.vendeur, portalOrder: ['hflow', 'inconnu', 'hflow', 'campaigns'] } };
+    store.save({ roles, users }, 'test');
+    // Outils inconnus ou en double retirés, outils manquants ajoutés à la fin.
+    assert.deepEqual(order('bob'), ['hflow', 'campaigns', 'store', 'inventory', 'hsocial', 'articles', 'insight']);
+    assert.equal(order('chef', { envAdmins: ['chef'] })[0], 'articles');
+    // Page Campagnes : enregistre sans l'ordre, rien n'est perdu.
+    store.save({ roles: DEFAULT_ROLES, users }, 'test');
+    assert.deepEqual([order('bob')[0], order('chef', { envAdmins: ['chef'] })[0]], ['hflow', 'articles']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('menus House Insight : choisis par rôle, menus propres au compte prioritaires et réversibles', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'menus-role-'));
   try {

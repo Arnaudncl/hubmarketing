@@ -9,6 +9,13 @@ export const APPLICATIONS = [
   { key: 'hsocial', label: 'Lagora', description: 'Planning des réseaux sociaux, Studio et publicités' },
 ];
 export const APPLICATION_KEYS = APPLICATIONS.map(a => a.key);
+// Ordre des tuiles du portail (la première est la plus grande) : choisi par rôle dans l'écran des rôles,
+// sinon l'ordre commun, avec Insight en premier pour les gérants.
+const PORTAL_ORDER = ['store', 'hflow', 'inventory', 'hsocial', 'articles', 'campaigns', 'insight'];
+export function portalOrder(roleId, chosen) {
+  const first = Array.isArray(chosen) ? chosen.filter(k => PORTAL_ORDER.includes(k)) : roleId === 'gerant' ? ['insight'] : [];
+  return [...new Set([...first, ...PORTAL_ORDER])];
+}
 export const HFlowRoles = ['vendeur', 'dock', 'admin'];
 export const applicationFlags = (raw) => Object.fromEntries(APPLICATION_KEYS
   .filter(k => typeof raw?.[k] === 'boolean').map(k => [k, raw[k]]));

@@ -70,6 +70,15 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
     patch({ menus: [...next] });
   };
   const ownMenus = users.filter(u => u.role === id && Array.isArray(u.menus));
+  // Portail : les applications cochées, dans l'ordre du rôle (complet, renvoyé par le serveur).
+  const portalOrder = [...new Set([...(role.portalOrder || []), ...applications.map(a => a.key)])].filter(k => k !== 'portal');
+  const portalApps = portalOrder.filter(k => admin || role.applications?.[k]).map(k => applications.find(a => a.key === k)).filter(Boolean);
+  const movePortalApp = (index, step) => {
+    const from = portalOrder.indexOf(portalApps[index].key), to = portalOrder.indexOf(portalApps[index + step].key);
+    const next = [...portalOrder];
+    [next[from], next[to]] = [next[to], next[from]];
+    patch({ portalOrder: next });
+  };
   const card = { background: '#fff', border: `1px solid ${ADM.line}`, borderRadius: 12, padding: 18, minWidth: 0 };
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(185px,1fr) minmax(0,2.65fr)', gap: 14, alignItems: 'start' }}>
@@ -125,6 +134,22 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
                   <option value="admin">Administrateur H-Flow</option>
                 </select>
               </div>
+            )}
+            {portalApps.length > 1 && (
+              <section aria-label="Ordre sur le portail" style={{ marginTop: 24 }}>
+                <div style={{ fontSize: 14.5, fontWeight: 700, color: ADM.ink }}>Ordre sur le portail</div>
+                <div style={{ fontSize: 13, color: ADM.muted, margin: '4px 0 8px' }}>La première application a la grande tuile.</div>
+                <ol style={{ listStyle: 'none', margin: 0, padding: 0, maxWidth: 420 }}>
+                  {portalApps.map((a, i) => (
+                    <li key={a.key} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderTop: `1px solid ${ADM.line}`, fontSize: 14, color: ADM.ink }}>
+                      <span style={{ width: 20, color: ADM.muted }}>{i + 1}</span>
+                      <span style={{ flex: 1, minWidth: 0, fontWeight: i === 0 ? 700 : 400 }}>{a.label}</span>
+                      <AdmBtn disabled={i === 0} aria-label={`Monter ${a.label}`} title="Monter" onClick={() => movePortalApp(i, -1)}>↑</AdmBtn>
+                      <AdmBtn disabled={i === portalApps.length - 1} aria-label={`Descendre ${a.label}`} title="Descendre" onClick={() => movePortalApp(i, 1)}>↓</AdmBtn>
+                    </li>
+                  ))}
+                </ol>
+              </section>
             )}
           </>
         ) : (

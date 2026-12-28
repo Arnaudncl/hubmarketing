@@ -25,7 +25,7 @@ import { createTemplateGeneratorRouter } from './modules/template-generator/rout
 import { createSupplierImagesRouter } from './modules/supplier-images/router.js';
 import { canonicalScanCode } from './modules/barcode.js';
 import { createArrivalsSelectionRouter } from './modules/arrivals-selection/router.js';
-import { createCampaignsRouter } from './modules/campaigns/router.js';
+import { createCampaignsRouter, CLEAR_SESSION_COOKIE } from './modules/campaigns/router.js';
 import { canAccessApp, effectiveApplications } from './modules/campaigns/applications.js';
 import { appsFor, createTicketStore } from './modules/portal/apps.js';
 import { createArticlePreparationRouter, articleIdentity } from './modules/article-creation/router.js';
@@ -2198,7 +2198,8 @@ function sendLoginSession(req, res, { username, mode, via = 'password' }) {
       console.warn('[auth] login config fallback:', configError?.message || configError);
       logAuthError('login config fallback', configError);
     }
-    res.setHeader('Set-Cookie', authCookieForToken(token, maxAgeSec));
+    // Le portail et ses outils suivent la même connexion : leur session précédente est fermée.
+    res.setHeader('Set-Cookie', [authCookieForToken(token, maxAgeSec), CLEAR_SESSION_COOKIE]);
     return res.json({
       ok: true,
       message: via === 'passkey' ? 'Connexion par empreinte réussie.' : 'Connexion réussie.',
@@ -2408,6 +2409,12 @@ app.use('/api/remotion', createRemotionRouter());
 app.use('/api/template-gen', createTemplateGeneratorRouter());
 const campaignsRouter = createCampaignsRouter({
   dataDir: OFFLINE_CACHE_DIR,
+  // Connexion au portail ou à un outil : Insight s'ouvre avec le même compte, ou se ferme s'il n'y a pas droit.
+  insightSessionCookie: (req, username) => {
+    if (!webAllowedForClient(req) || !canAccessApp(campaignsAccounts?.profileFor(username), 'insight')) return authCookieForToken('', 0);
+    const sessionHours = normalizeSessionHours(accessControlRuntime.sessionHours);
+    return authCookieForToken(createAuthToken({ username, mode: 'local', clientIp: getClientIp(req), sessionHours }), sessionHours * 3600);
+  },
   resolveSession: (req) => {
     const session = verifyAuthToken(getAuthTokenFromReq(req));
     return session ? { username: session.username, mode: session.mode } : null;

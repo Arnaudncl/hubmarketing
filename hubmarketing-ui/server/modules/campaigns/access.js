@@ -4,7 +4,7 @@
 // - CAMPAIGNS_ADMINS (server.env) : comptes toujours administrateurs (évite de se retrouver bloqué).
 // - Le serveur lui-même (loopback / IP de service) est administrateur.
 import fs from 'node:fs';
-import { applicationFlags, effectiveApplications, legacyApplications, HFlowRoles, canAccessApp } from './applications.js';
+import { applicationFlags, effectiveApplications, legacyApplications, HFlowRoles, canAccessApp, portalOrder } from './applications.js';
 import path from 'node:path';
 import process from 'node:process';
 import crypto from 'node:crypto';
@@ -243,6 +243,7 @@ export function sanitizeAccess(raw) {
     };
     // Menus House Insight du rôle (absent = menus par défaut, côté interface).
     if (Array.isArray(r?.menus)) roles[key].menus = cleanMenus(r.menus);
+    roles[key].portalOrder = r?.portalOrder;
   }
   // Droit apparu après le dernier enregistrement : les rôles par défaut (gérant, équipe de vente) le reçoivent
   // une fois. Ensuite la liste est mémorisée et un droit décoché par l'administrateur le reste.
@@ -259,12 +260,13 @@ export function sanitizeAccess(raw) {
     }
   }
   // Le rôle admin garde toujours toutes les permissions ; les rôles lecture et équipe de vente existent toujours.
-  roles.admin = { label: roles.admin?.label || DEFAULT_ROLES.admin.label, permissions: [...PERMISSION_KEYS] };
+  roles.admin = { label: roles.admin?.label || DEFAULT_ROLES.admin.label, permissions: [...PERMISSION_KEYS], portalOrder: roles.admin?.portalOrder };
   if (!roles.lecture) roles.lecture = { ...DEFAULT_ROLES.lecture };
   if (!roles[STORE_ROLE]) roles[STORE_ROLE] = { ...DEFAULT_ROLES[STORE_ROLE] };
   for (const [id, role] of Object.entries(roles)) {
     role.applications = id === 'admin' ? effectiveApplications({ isAdmin: true }) : { ...legacyApplications(role), ...applicationFlags(role.applications) };
     role.hflowRole = id === 'admin' ? 'admin' : (role.hflowRole || 'vendeur');
+    role.portalOrder = portalOrder(id, role.portalOrder);
   }
   const rawUsers = Array.isArray(raw?.users) ? raw.users : [];
   for (const [id, role] of Object.entries(roles)) {
@@ -312,14 +314,15 @@ export function sanitizeAccess(raw) {
 
 export function resolveAccess(access, username, { serverLocal = false, envAdmins = [] } = {}) {
   const all = new Set(PERMISSION_KEYS);
-  if (serverLocal) return { username: normalizeUser(username) || 'serveur', role: 'admin', roleLabel: 'Administrateur (poste serveur)', permissions: all };
+  const adminOrder = access.roles?.admin?.portalOrder;
+  if (serverLocal) return { username: normalizeUser(username) || 'serveur', role: 'admin', roleLabel: 'Administrateur (poste serveur)', permissions: all, portalOrder: adminOrder };
   const name = normalizeUser(username);
   if (!name) return null;
-  if (envAdmins.map(normalizeUser).includes(name)) return { username: name, role: 'admin', roleLabel: 'Administrateur', permissions: all };
+  if (envAdmins.map(normalizeUser).includes(name)) return { username: name, role: 'admin', roleLabel: 'Administrateur', permissions: all, portalOrder: adminOrder };
   const user = (access.users || []).find((u) => u.username === name && u.active);
   const role = user && access.roles[user.role];
   if (!role) return null;
-  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, roleMenus: role.menus || null, permissions: new Set(role.permissions),
+  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, roleMenus: role.menus || null, permissions: new Set(role.permissions), portalOrder: role.portalOrder,
     applications: { ...role.applications, ...user.applicationOverrides }, hflowRole: role.permissions.includes('admin') ? 'admin' : (user.hflowRole || role.hflowRole || 'vendeur') };
 }
 
@@ -375,6 +378,7 @@ export function createAccessStore({ dataDir }) {
           applications: role?.applications ?? previous.roles[id]?.applications,
           hflowRole: role?.hflowRole ?? previous.roles[id]?.hflowRole,
           menus: role?.menus ?? previous.roles[id]?.menus,
+          portalOrder: role?.portalOrder ?? previous.roles[id]?.portalOrder,
         }])),
         users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => {
           const prev = existing.get(normalizeUser(u?.username));

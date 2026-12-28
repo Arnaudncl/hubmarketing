@@ -16,7 +16,7 @@ test('portail : tuiles selon le rôle', () => {
   assert.deepEqual(ids(null), []);
   // Validation seule : la page direction suffit.
   assert.deepEqual(ids({ permissions: new Set(['inventory.validate']) }), ['inventaire-direction', 'house-insight']);
-  assert.ok(appsFor(as('admin')).every((a) => !('allowed' in a)));
+  assert.ok(appsFor(as('admin')).every((a) => !('app' in a)));
 });
 
 test('tickets H-Flow : usage unique et expiration', () => {
