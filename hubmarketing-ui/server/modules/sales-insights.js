@@ -7,15 +7,35 @@ const text = (v) => String(v ?? '').trim();
 export function summarizeWebOrders(orders, { from, to, shopId = '' }) {
   const payments = new Map();
   const articles = new Map();
-  const totals = { orders: 0, amountHt: 0, qty: 0 };
+  const totals = { orders: 0, amountHt: 0, qty: 0, discountsHt: 0, shippingHt: 0, invalidOrders: 0, invalidHt: 0 };
+  const customers = new Map();
+  const tally = (labels) => labels.map((label) => ({ label, orders: 0, amountHt: 0 }));
+  const weekdays = tally(['0', '1', '2', '3', '4', '5', '6']); // 0 = lundi
+  const slots = tally(['0 h – 8 h', '8 h – 12 h', '12 h – 14 h', '14 h – 18 h', '18 h – 24 h']);
+  const baskets = tally(['Moins de 10 000', '10 000 à 25 000', '25 000 à 50 000', '50 000 à 100 000', '100 000 et plus']);
+  const count = (cell, amount) => { if (cell) { cell.orders += 1; cell.amountHt += amount; } };
   (orders || []).forEach((order) => {
     const day = text(order?.date_add).slice(0, 10);
-    if (text(order?.valid) !== '1' || day < from || day > to) return;
+    if (day < from || day > to) return;
     if (shopId && text(order?.id_shop) !== String(shopId)) return;
     // Même montant que le CA mensuel PrestaShop.
     const amountHt = num(order.total_paid_tax_excl || order.total_products);
+    if (text(order?.valid) !== '1') {
+      totals.invalidOrders += 1;
+      totals.invalidHt += amountHt;
+      return;
+    }
     totals.orders += 1;
     totals.amountHt += amountHt;
+    totals.discountsHt += num(order.total_discounts_tax_excl);
+    totals.shippingHt += num(order.total_shipping_tax_excl);
+    const customer = text(order.id_customer);
+    if (customer && customer !== '0') customers.set(customer, (customers.get(customer) || 0) + 1);
+    count(weekdays[(new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7], amountHt);
+    const time = text(order.date_add).slice(11, 13);
+    const hour = Number(time);
+    if (time) count(slots[hour < 8 ? 0 : hour < 12 ? 1 : hour < 14 ? 2 : hour < 18 ? 3 : 4], amountHt);
+    count(baskets[[10000, 25000, 50000, 100000].filter((limit) => amountHt >= limit).length], amountHt);
     const label = text(order.payment) || 'Non précisé';
     const payment = payments.get(label) || { label, orders: 0, amountHt: 0 };
     payment.orders += 1;
@@ -37,6 +57,11 @@ export function summarizeWebOrders(orders, { from, to, shopId = '' }) {
   });
   return {
     ...totals,
+    customers: customers.size,
+    repeatCustomers: [...customers.values()].filter((n) => n > 1).length,
+    weekdays,
+    slots,
+    baskets,
     payments: [...payments.values()].sort((a, b) => b.amountHt - a.amountHt),
     articles: [...articles.values()].sort((a, b) => b.amountHt - a.amountHt).slice(0, 10),
   };

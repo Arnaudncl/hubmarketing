@@ -204,7 +204,7 @@ function MonthlyChart({ money, rows, rowsN1, selected, onSelect, source = "Sage"
   const row = rows[index];
   const prior = rowsN1[index];
   return (
-    <Panel title="Chiffre d’affaires mensuel" sub={`CA ${source} HT · N par rapport à N-1`} data={() => monthlySheet(rows, rowsN1, source)}
+    <Panel title="Chiffre d’affaires mensuel" sub={`CA ${source} HT · sous chaque mois : N, N-1 et évolution`} data={() => monthlySheet(rows, rowsN1, source)}
       aside={<button type="button" className="sc-link" onClick={() => setTable((v) => !v)}>{table ? "Graphique" : "Tableau"}</button>}>
       {table ? (
         <div className="sc-table-wrap"><table><thead><tr>{["Mois", "CA N", "CA N-1", "Écart", "Écart %"].map((h) => <th key={h}>{h}</th>)}</tr></thead>
@@ -220,6 +220,11 @@ function MonthlyChart({ money, rows, rowsN1, selected, onSelect, source = "Sage"
               title={`${monthName(r.yearMonth, { month: "long", year: "numeric" })} : ${money(r.sageAmount)}`}>
               <span className="sc-bars"><i style={{ height: `${(n(r.sageAmount) / max) * 100}%` }} /><i style={{ height: `${(n(rowsN1[i]?.sageAmount) / max) * 100}%` }} /></span>
               <small>{monthName(r.yearMonth, { month: "short" })}</small>
+              <span className="sc-chart-values">
+                <b>{fmt(r.sageAmount)}</b>
+                <span>{rowsN1[i] ? fmt(rowsN1[i].sageAmount) : "—"}</span>
+                <em className={tone(pct(r.sageAmount, rowsN1[i]?.sageAmount))}>{pctLabel(pct(r.sageAmount, rowsN1[i]?.sageAmount))}</em>
+              </span>
             </button>
           ))}
         </div>
@@ -576,6 +581,49 @@ function Promotions({ money, promo }) {
   );
 }
 
+const Bars = ({ items, money }) => {
+  const max = Math.max(1, ...items.map((x) => x.amountHt));
+  return <div>{items.map((x) => (
+    <div className="sc-bar-row" key={x.label}>
+      <span>{x.label}<small className="sc-muted"> · {fmt(x.orders)} cde</small></span><div className="sc-track"><i style={{ width: `${(x.amountHt / max) * 100}%` }} /></div><b>{money(Math.round(x.amountHt))}</b>
+    </div>
+  ))}</div>;
+};
+const barSheet = (title, items) => () => [[title, "Commandes", "CA HT"], ...items.map((x) => [x.label, x.orders, Math.round(x.amountHt)])];
+
+const SLICES = ["#1457c9", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#8a8f98"];
+
+// Anneau des règlements : les 5 premiers modes, le reste regroupé sous « Autres ».
+function PaymentDonut({ payments, money }) {
+  const rest = payments.slice(5);
+  const slices = rest.length > 1
+    ? [...payments.slice(0, 5), rest.reduce((a, p) => ({ ...a, orders: a.orders + p.orders, amountHt: a.amountHt + p.amountHt }), { label: "Autres", orders: 0, amountHt: 0 })]
+    : payments;
+  const total = slices.reduce((s, p) => s + p.amountHt, 0);
+  if (!(total > 0)) return <p className="sc-muted">Aucun règlement sur la période.</p>;
+  let start = 0;
+  return (
+    <div className="sc-donut">
+      <svg viewBox="0 0 120 120" role="img" aria-label="Répartition du CA web par mode de règlement">
+        {slices.map((p, i) => {
+          const share = (p.amountHt / total) * 100;
+          const offset = 25 - start;
+          start += share;
+          return <circle key={p.label} cx="60" cy="60" r="46" pathLength="100" stroke={SLICES[i]} strokeDasharray={`${share} ${100 - share}`} strokeDashoffset={offset}><title>{`${p.label} : ${money(Math.round(p.amountHt))} (${fmt(share, 1)} %)`}</title></circle>;
+        })}
+        <text x="60" y="62">{fmt(slices.reduce((s, p) => s + p.orders, 0))}</text>
+        <text x="60" y="76" className="sc-donut-sub">commandes</text>
+      </svg>
+      <div className="sc-donut-legend">{slices.map((p, i) => (
+        <div className="sc-row" key={p.label}>
+          <div><b><i style={{ background: SLICES[i] }} />{p.label}</b><p>{fmt(p.orders)} commandes · {fmt((p.amountHt / total) * 100, 1)} %</p></div>
+          <b>{money(Math.round(p.amountHt))}</b>
+        </div>
+      ))}</div>
+    </div>
+  );
+}
+
 // Vue PrestaShop : CA mensuel déjà calculé par le SalesModule, commandes et articles lus sur la boutique.
 function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, rows, rowsN1, total, totalN1, totalStore, selectedMonth, onSelectMonth }) {
   const summary = useJson(range ? `${apiBase}/prestashop/sales-summary?from=${range.from}&to=${range.to}` : "");
@@ -597,7 +645,28 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
       <Kpi data={sheet} label="Part du web" value={total + totalStore > 0 ? `${fmt((total / (total + totalStore)) * 100, 1)} %` : "N/D"} foot={`Magasin sur la période : ${money(totalStore)}`} />
       <Kpi data={paymentSheet} label="Panier moyen HT" value={data?.orders ? money(Math.round(data.amountHt / data.orders)) : "—"} foot={data ? `${fmt(data.orders)} commandes · ${fmt(data.qty)} articles` : summary.error || "Chargement…"} />
     </div>
+    {data?.weekdays && (
+      <div className="sc-kpis">
+        <Kpi data={indicator("Clients", data.customers, `${data.repeatCustomers} avec plusieurs commandes`)} label="Clients" value={fmt(data.customers)} foot={`${fmt(data.repeatCustomers)} avec plusieurs commandes`} />
+        <Kpi data={indicator("Articles par commande", data.orders ? Math.round((data.qty / data.orders) * 10) / 10 : "")} label="Articles par commande" value={data.orders ? fmt(data.qty / data.orders, 1) : "—"} foot="Unités / commandes" />
+        <Kpi data={indicator("Remises HT", Math.round(data.discountsHt), `Port HT : ${Math.round(data.shippingHt)}`)} label="Remises accordées HT" value={money(Math.round(data.discountsHt))} foot={`Port facturé : ${money(Math.round(data.shippingHt))}`} />
+        <Kpi data={indicator("Commandes non validées", data.invalidOrders, Math.round(data.invalidHt))} label="Commandes non validées" value={fmt(data.invalidOrders)} foot={`${money(Math.round(data.invalidHt))} HT non encaissés`} />
+      </div>
+    )}
     <MonthlyChart money={money} rows={rows} rowsN1={rowsN1} selected={selectedMonth} onSelect={onSelectMonth} source="Web" />
+    {data?.weekdays && (<>
+      <div className="sc-split">
+        <Panel title="Ventes par jour de la semaine" sub="Date de la commande · CA HT" data={barSheet("Jour", data.weekdays.map((x, i) => ({ ...x, label: DAYS[i] })))}>
+          <Bars money={money} items={data.weekdays.map((x, i) => ({ ...x, label: DAYS[i] }))} />
+        </Panel>
+        <Panel title="Ventes par tranche horaire" sub="Heure de la commande · CA HT" data={barSheet("Tranche", data.slots)}>
+          <Bars money={money} items={data.slots} />
+        </Panel>
+      </div>
+      <Panel title="Montant des paniers" sub="Commandes validées par tranche HT" data={barSheet("Panier HT", data.baskets)}>
+        <Bars money={money} items={data.baskets} />
+      </Panel>
+    </>)}
     <div className="sc-split sc-split-wide">
       <Panel title="Meilleures ventes en ligne" sub="Commandes validées sur la période · CA HT" data={articleSheet}>
         <Status state={summary} />
@@ -610,9 +679,9 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
         ))}</div>
         {data && !articles.length && <p className="sc-muted">Aucune vente en ligne sur la période.</p>}
       </Panel>
-      <Panel title="Modes de paiement" sub="Commandes validées sur la période" data={paymentSheet}>
+      <Panel title="Répartition par mode de règlement" sub="Commandes validées sur la période · CA HT" data={paymentSheet}>
         <Status state={summary} />
-        <div>{(data?.payments || []).map((p) => <div className="sc-row" key={p.label}><div><b>{p.label}</b><p>{fmt(p.orders)} commandes</p></div><b>{money(Math.round(p.amountHt))}</b></div>)}</div>
+        {data && <PaymentDonut payments={data.payments} money={money} />}
       </Panel>
     </div>
     {detail && (

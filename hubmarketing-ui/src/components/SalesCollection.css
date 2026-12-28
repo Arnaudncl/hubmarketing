@@ -162,3 +162,13 @@
 .sc-web .sc-bars i:first-child { background: #cfddf5; }
 .sc-web .sc-chart button.on .sc-bars i:first-child { background: var(--sc-pink); }
 .sc-web .sc-bars i + i { background: var(--sc-prior); }
+.sc-chart-values { display: flex; flex-direction: column; gap: 1px; font-size: 11px; line-height: 1.35; white-space: nowrap; }
+.sc-chart-values span { color: var(--sc-muted); }
+.sc-chart-values em { font-style: normal; }
+.sc-root .sc-chart { height: 280px; }
+.sc-donut { display: flex; flex-direction: column; gap: 12px; }
+.sc-donut svg { width: 100%; max-width: 210px; margin: 0 auto; }
+.sc-donut circle { fill: none; stroke-width: 18; }
+.sc-donut text { text-anchor: middle; font-size: 22px; font-weight: 800; fill: var(--sc-ink); }
+.sc-donut text.sc-donut-sub { font-size: 9px; font-weight: 500; fill: var(--sc-muted); }
+.sc-donut-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; }

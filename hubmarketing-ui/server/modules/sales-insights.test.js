@@ -57,4 +57,9 @@ test('ventes web : commandes validées de la boutique et de la période seulemen
   assert.deepEqual({ orders: result.orders, amountHt: result.amountHt, qty: result.qty }, { orders: 1, amountHt: 300, qty: 2 });
   assert.deepEqual(result.articles, [{ ref: 'a1', designation: 'Lampe', qty: 2, amountHt: 200 }]);
   assert.deepEqual(result.payments, [{ label: 'Carte', orders: 1, amountHt: 300 }]);
+  assert.deepEqual({ invalid: result.invalidOrders, invalidHt: result.invalidHt }, { invalid: 1, invalidHt: 300 });
+  // Le 10/12/2026 est un jeudi ; 9 h tombe le matin.
+  assert.equal(result.weekdays[3].orders, 1);
+  assert.equal(result.slots[1].orders, 1);
+  assert.equal(result.baskets[0].amountHt, 300);
 });
