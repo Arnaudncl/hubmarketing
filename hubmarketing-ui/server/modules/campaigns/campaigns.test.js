@@ -43,6 +43,25 @@ test('comptes House Insight : mot de passe haché, jamais renvoyé, conservé à
   }
 });
 
+test('menus House Insight : choisis par rôle, menus propres au compte prioritaires et réversibles', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'menus-role-'));
+  try {
+    const store = createAccessStore({ dataDir: dir });
+    const roles = { ...DEFAULT_ROLES, lecture: { ...DEFAULT_ROLES.lecture, menus: ['Home', 'products', 'bad id!'] } };
+    const users = [{ username: 'ana', role: 'lecture' }, { username: 'bob', role: 'lecture', menus: ['sales'] }];
+    store.save({ roles, users }, 'test');
+    const who = (name) => resolveAccess(store.get(), name);
+    assert.deepEqual([who('ana').menus, who('ana').roleMenus], [null, ['home', 'products']]);
+    assert.deepEqual(who('bob').menus, ['sales']);
+    // Page Campagnes : enregistre sans les menus, rien n'est perdu.
+    store.save({ roles: DEFAULT_ROLES, users: users.map((u) => ({ username: u.username, role: u.role })) }, 'test');
+    assert.deepEqual([who('bob').menus, who('bob').roleMenus], [['sales'], ['home', 'products']]);
+    // Rôle sans aucun menu : liste vide respectée. menus: null = retour aux menus du rôle.
+    store.save({ roles: { ...roles, lecture: { ...roles.lecture, menus: [] } }, users: [users[0], { ...users[1], menus: null }] }, 'test');
+    assert.deepEqual([who('bob').menus, who('bob').roleMenus], [null, []]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('profils : menus par compte conservés, mot de passe = compte House Insight', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'access-'));
   try {
@@ -229,12 +248,13 @@ test('droits : gérant sans création de promotions, admin forcé, compte inconn
 test('droits : le rôle admin garde toutes les permissions, permissions inconnues ignorées', () => {
   const access = sanitizeAccess({ roles: { admin: { permissions: ['view'] }, x: { label: 'X', permissions: ['view', 'pirate'] } }, users: [{ username: 'a', role: 'nexiste-pas' }] });
   assert.ok(access.roles.admin.permissions.includes('promotions.apply'));
-  assert.deepEqual(access.roles.x.permissions, ['view']);
+  assert.ok(access.roles.x.permissions.includes('view') && !access.roles.x.permissions.includes('pirate'));
   assert.equal(access.users[0].role, 'lecture');
 });
 
 test('droits détachés : anciens rôles repris à l’identique, puis choix de l’administrateur conservés', () => {
-  const old = ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'promotions.apply', 'creation.ai', 'publish', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'inventory.validate', 'sales.create', 'hflow', 'admin'];
+  const newApps = PERMISSIONS.map((p) => p.key).filter((k) => /^(dock|insight|articles)\./.test(k)); // autre reprise, testée dans insight-rights.test.js
+  const old = [...newApps, 'view', 'planning.edit', 'products.edit', 'discounts.edit', 'promotions.apply', 'creation.ai', 'publish', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'inventory.validate', 'sales.create', 'hflow', 'admin'];
   const migrated = sanitizeAccess({ knownPermissions: old, roles: {
     chef: { label: 'Chef', permissions: ['view', 'planning.edit', 'publish', 'inventory.validate'] },
     gerant: { label: 'Gérant', permissions: ['view', 'products.edit'] },
@@ -745,7 +765,7 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
     const call = (p, opts = {}) => fetch(base + p, { ...opts, headers: { 'Content-Type': 'application/json', Cookie: cookie } });
     const me = await (await call('/me')).json();
     assert.equal(me.role, 'vendeur');
-    assert.deepEqual(me.permissions.sort(), ['hflow', 'inventory.additions', 'inventory.count', 'inventory.uncount', 'labels.print', 'sales.checkout', 'sales.create', 'sales.send', 'view']);
+    assert.deepEqual(me.permissions.sort(), ['dock.cancel', 'dock.create', 'dock.scan', 'dock.ship', 'dock.validate', 'hflow', 'inventory.additions', 'inventory.count', 'inventory.uncount', 'labels.print', 'sales.checkout', 'sales.create', 'sales.send', 'view']);
     const listText = await (await call('/')).text();
     const list = JSON.parse(listText).campaigns;
     assert.deepEqual(list.map((c) => c.name), ['Soldes']);
@@ -778,7 +798,7 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
 
 test('rôles : équipe de vente toujours présente, admin avec les étiquettes', () => {
   const access = sanitizeAccess({ roles: { admin: {}, gerant: { label: 'Gérant', permissions: ['view', 'labels.print', 'discounts.edit'] } }, users: [{ username: 'v', role: 'vendeur' }] });
-  assert.deepEqual([...access.roles.vendeur.permissions].sort(), ['hflow', 'inventory.additions', 'inventory.count', 'inventory.uncount', 'labels.print', 'sales.checkout', 'sales.create', 'sales.send', 'view']);
+  assert.deepEqual([...access.roles.vendeur.permissions].sort(), ['dock.cancel', 'dock.create', 'dock.scan', 'dock.ship', 'dock.validate', 'hflow', 'inventory.additions', 'inventory.count', 'inventory.uncount', 'labels.print', 'sales.checkout', 'sales.create', 'sales.send', 'view']);
   assert.equal(access.users[0].role, 'vendeur');
   assert.ok(access.roles.admin.permissions.includes('labels.print'));
   // Défini par les droits : un rôle créé à la main avec les seules étiquettes est traité comme l'équipe de vente.

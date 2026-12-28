@@ -1,7 +1,7 @@
 // API DOCK (/api/dock) : bons de transfert entre dépôts, préparation puis réception par scan,
 // et création du « Mouvement de transfert » Sage quand tout correspond (voir logic.js).
-//  - Accès : comptes ayant l'application Magasin (House Store). Forcer une validation avec écart,
-//    rouvrir ou annuler un bon expédié : direction (inventory.validate) ou administrateur.
+//  - Accès : comptes ayant l'application Magasin (House Store). Chaque geste (créer, scanner,
+//    expédier, valider, annuler, rouvrir, forcer un écart) a son droit dock.* (campaigns/access.js).
 //  - Bons stockés dans <dataDir>/inventaire/dock.json (numéros DK-AAAA-NNNN).
 //  - Sage : client SageStockApi réel seulement si le serveur l'a configuré (DOCK_SAGE_WRITE=1), sinon démo.
 import crypto from 'node:crypto';
@@ -40,16 +40,18 @@ export function createDockRouter({
     next();
   });
   const userOf = (req) => req.dockUser.displayName || req.dockUser.username;
-  const isManager = (req) => req.dockUser.permissions.has('admin') || (req.dockUser.permissions.has('inventory.validate') && canAccessApp(req.dockUser, 'inventory'));
+  const can = (req) => (right) => req.dockUser.permissions.has('admin') || req.dockUser.permissions.has(right);
+  const need = (right) => (req, res, next) => (can(req)(right) ? next()
+    : res.status(403).json({ code: 'RIGHT_FORBIDDEN', error: 'Votre rôle ne permet pas cette action au DOCK. Demandez le droit à l’administrateur.' }));
   const audit = (req, action, t, detail = '') => log({ user: userOf(req), action: `DOCK · ${action}`, campaignName: t?.number || '', detail });
-  const view = (req, t) => ({ transfer: { ...t, statusLabel: DOCK_STATUS[t.status] || t.status }, compare: compareLines(t.lines, { closed: isClosed(t) }), actions: allowedActions(t, { isManager: isManager(req) }) });
+  const view = (req, t) => ({ transfer: { ...t, statusLabel: DOCK_STATUS[t.status] || t.status }, compare: compareLines(t.lines, { closed: isClosed(t) }), actions: allowedActions(t, can(req)) });
   const notifyStore = (req, payload) => { try { notify((who) => canAccessApp(who, 'store'), { url: '/inventaire/?tab=dock', tag: 'dock', ...payload }, { exclude: req.dockUser.username }); } catch { /* jamais bloquant */ } };
   const reply = (res, out, req) => (out?.error ? res.status(out.status || 400).json({ error: out.error }) : res.json(view(req, out.inv)));
 
   router.get('/me', async (req, res) => {
     let sageStatus = null;
     try { sageStatus = await sage.status(); } catch (e) { sageStatus = { ok: false, error: e.message }; }
-    res.json({ user: userOf(req), isManager: isManager(req), depots, mode: sage.mode, database: sage.mode === 'demo' ? 'DÉMO' : database(), sage: sageStatus, statuses: DOCK_STATUS });
+    res.json({ user: userOf(req), canCreate: can(req)('dock.create'), depots, mode: sage.mode, database: sage.mode === 'demo' ? 'DÉMO' : database(), sage: sageStatus, statuses: DOCK_STATUS });
   });
 
   // Journal des transferts (administrateurs) : CSV Excel, une ligne par article et par bon, filtré sur la date de création.
@@ -103,7 +105,7 @@ export function createDockRouter({
     }
   });
 
-  router.post('/transfers', (req, res) => {
+  router.post('/transfers', need('dock.create'), (req, res) => {
     const from = String(req.body?.from || '').trim().toUpperCase();
     const to = String(req.body?.to || '').trim().toUpperCase();
     if (!depots.includes(from) || !depots.includes(to)) return res.status(400).json({ error: `Dépôts possibles : ${depots.join(', ')}.` });
@@ -114,7 +116,7 @@ export function createDockRouter({
   });
 
   // Scan : côté 'sent' en préparation, côté 'received' en réception.
-  router.post('/transfers/:id/scan', (req, res) => {
+  router.post('/transfers/:id/scan', need('dock.scan'), (req, res) => {
     const { ref, name, delta = 1, set = false } = req.body || {};
     const out = store.update(req.params.id, (t, { addHistory }) => {
       const side = t.status === 'preparing' ? 'sent' : ['in_transit', 'receiving'].includes(t.status) ? 'received' : null;
@@ -132,7 +134,7 @@ export function createDockRouter({
     reply(res, out, req);
   });
 
-  router.post('/transfers/:id/ship', (req, res) => {
+  router.post('/transfers/:id/ship', need('dock.ship'), (req, res) => {
     const out = store.update(req.params.id, (t, { addHistory }) => {
       if (!allowedActions(t).ship) return { error: 'Ce bon ne peut pas être expédié.', status: 409 };
       t.status = 'in_transit';
@@ -148,10 +150,9 @@ export function createDockRouter({
     reply(res, out, req);
   });
 
-  router.post('/transfers/:id/reopen', (req, res) => {
-    if (!isManager(req)) return res.status(403).json({ error: 'Réservé à la direction.' });
+  router.post('/transfers/:id/reopen', need('dock.reopen'), (req, res) => {
     const out = store.update(req.params.id, (t, { addHistory }) => {
-      if (!allowedActions(t, { isManager: true }).reopen) return { error: 'Ce bon ne peut pas être rouvert.', status: 409 };
+      if (!allowedActions(t).reopen) return { error: 'Ce bon ne peut pas être rouvert.', status: 409 };
       t.status = 'preparing';
       t.lines = t.lines.filter((l) => l.sent > 0).map((l) => ({ ...l, received: 0 }));
       addHistory(userOf(req), 'Rouvert en préparation', 'quantités reçues remises à zéro');
@@ -162,7 +163,8 @@ export function createDockRouter({
 
   router.post('/transfers/:id/cancel', (req, res) => {
     const out = store.update(req.params.id, (t, { addHistory }) => {
-      if (!allowedActions(t, { isManager: isManager(req) }).cancel) return { error: 'Annulation impossible pour ce bon.', status: 409 };
+      if (allowedActions(t).cancel && !allowedActions(t, can(req)).cancel) return { error: 'Votre rôle ne permet pas d’annuler ce bon.', status: 403 };
+      if (!allowedActions(t).cancel) return { error: 'Annulation impossible pour ce bon.', status: 409 };
       t.status = 'cancelled';
       addHistory(userOf(req), 'Annulé', cleanText(req.body?.reason, 200));
       return {};
@@ -175,15 +177,16 @@ export function createDockRouter({
   // rend la pièce déjà créée au lieu d'en créer une deuxième).
   router.post('/transfers/:id/validate', async (req, res) => {
     const force = Boolean(req.body?.force);
-    if (force && !isManager(req)) return res.status(403).json({ error: 'Valider avec un écart est réservé à la direction.' });
+    if (force && !can(req)('dock.force')) return res.status(403).json({ code: 'RIGHT_FORBIDDEN', error: 'Votre rôle ne permet pas de valider avec un écart.' });
     let request;
     const claimed = store.update(req.params.id, (t, { addHistory }) => {
       // Relance : résultat incertain, ou envoi resté sans réponse (serveur redémarré) depuis plus de 5 minutes.
       const retry = t.status === 'uncertain' || (t.status === 'sending' && Date.now() - Date.parse(t.updatedAt) > 5 * 60000);
       if (t.status === 'sending' && !retry) return { error: 'Envoi à Sage déjà en cours.', status: 409 };
-      if (retry && !isManager(req)) return { error: 'Relance réservée à la direction.', status: 403 };
+      if (retry && !can(req)('dock.force')) return { error: 'Votre rôle ne permet pas de relancer Sage.', status: 403 };
+      if (!retry && !force && !can(req)('dock.validate')) return { error: 'Votre rôle ne permet pas de valider un transfert.', status: 403 };
       if (!retry) {
-        const a = allowedActions(t, { isManager: isManager(req) });
+        const a = allowedActions(t);
         if (!(force ? a.force : a.validate)) return { error: force ? 'Rien à forcer sur ce bon.' : 'Les quantités ne correspondent pas encore.', status: 409 };
         const plan = planTransfer(t, { force });
         if (plan.error) return plan;

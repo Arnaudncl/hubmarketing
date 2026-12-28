@@ -74,19 +74,20 @@ export function planTransfer(transfer, { force = false } = {}) {
 }
 
 // Ce que chacun peut faire selon le statut (les droits de dépôt sont vérifiés par le routeur).
-export function allowedActions(transfer, { isManager = false } = {}) {
+// can(droit) : droits du compte (dock.create, dock.scan…) ; tout permis par défaut.
+export function allowedActions(transfer, can = () => true) {
   const s = transfer.status;
   const cmp = compareLines(transfer.lines);
   const atReception = s === 'in_transit' || s === 'receiving';
   return {
-    prepare: s === 'preparing',
-    ship: s === 'preparing' && transfer.lines.some((l) => l.sent > 0),
-    receive: atReception,
-    validate: atReception && cmp.matches,
-    force: isManager && atReception && !cmp.matches && transfer.lines.some((l) => l.received > 0),
-    reopen: isManager && atReception,
-    retry: isManager && (s === 'uncertain' || s === 'sending'),
-    cancel: s === 'preparing' || (isManager && atReception),
+    prepare: s === 'preparing' && can('dock.scan'),
+    ship: can('dock.ship') && s === 'preparing' && transfer.lines.some((l) => l.sent > 0),
+    receive: atReception && can('dock.scan'),
+    validate: can('dock.validate') && atReception && cmp.matches,
+    force: can('dock.force') && atReception && !cmp.matches && transfer.lines.some((l) => l.received > 0),
+    reopen: can('dock.reopen') && atReception,
+    retry: can('dock.force') && (s === 'uncertain' || s === 'sending'),
+    cancel: (s === 'preparing' && can('dock.cancel')) || (atReception && can('dock.recall')),
   };
 }
 

@@ -132,13 +132,13 @@ export function createDockTab({ view }) {
     return `<section class="stack dock">
       <div class="row between"><h2 class="dock-title"><i class="fa-solid fa-truck-ramp-box"></i> DOCK · Transferts</h2>${modeChip()}</div>
       ${state.error ? `<div class="card warn" role="alert">${esc(state.error)}</div>` : ''}
-      <div class="card stack">
+      ${state.me && !state.me.canCreate ? '' : `<div class="card stack">
         <span class="lbl">Nouveau transfert · dépôt de départ</span>
         <div class="dock-filters">${depots.map((d) => `<button class="dock-filter${d === from ? ' on' : ''}" data-dock="from" data-depot="${esc(d)}"><i class="fa-solid fa-warehouse"></i> ${esc(cap(d))}</button>`).join('')}</div>
         ${from ? `<div class="dock-quick">${dests.slice(0, 1).map((to) => `<button class="btn primary" data-dock="new" data-from="${esc(from)}" data-to="${esc(to)}"${dis}><i class="fa-solid fa-truck-ramp-box"></i> Transférer vers ${esc(cap(to))}</button>`).join('')}</div>
           ${dests.length > 1 ? `<span class="lbl">Autre destination</span><div class="dock-quick">${dests.slice(1).map((to) => `<button class="btn soft" data-dock="new" data-from="${esc(from)}" data-to="${esc(to)}"${dis}>Vers ${esc(cap(to))}</button>`).join('')}</div>` : ''}`
           : '<p class="muted small">Choisissez le dépôt d’où partent les articles.</p>'}
-      </div>
+      </div>`}
       ${body}
     </section>`;
   }
@@ -148,7 +148,7 @@ export function createDockTab({ view }) {
     const st = STATE[r.state] || STATE.pending;
     const stock = state.stock[r.ref]?.[t.from];
     const short = preparing && stock !== undefined && r.sent > stock;
-    const editable = preparing || a.receive;
+    const editable = a.prepare || a.receive;
     const qty = preparing ? r.sent : r.received;
     return `<article class="dock-line ${preparing ? '' : st.cls}">
       <div class="grow"><span class="tag">${esc(r.ref)}</span> <b>${esc(r.name || '')}</b>
@@ -176,7 +176,7 @@ export function createDockTab({ view }) {
       : t.status === 'sending' ? '<div class="card warn"><i class="fa-solid fa-spinner fa-spin"></i> Envoi à Sage en cours…</div>'
       : t.status === 'cancelled' ? '<div class="card warn">Bon annulé.</div>'
       : t.sageError ? `<div class="card warn" role="alert">Dernier refus Sage : ${esc(t.sageError)}</div>` : '';
-    const hint = t.status === 'preparing' ? `Scannez chaque article chargé au départ de ${esc(cap(t.from))}.`
+    const hint = !canScan ? '' : t.status === 'preparing' ? `Scannez chaque article chargé au départ de ${esc(cap(t.from))}.`
       : a.receive ? `Scannez chaque article déchargé à ${esc(cap(t.to))}.` : '';
     const buttons = [
       a.ship && `<button class="btn primary block" data-dock="ship"${dis}><i class="fa-solid fa-paper-plane"></i> Expédier vers ${esc(cap(t.to))}</button>`,

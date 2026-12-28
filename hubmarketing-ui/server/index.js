@@ -55,6 +55,7 @@ import {
   isWriteBlockedInScope,
   sageDbCookie,
 } from './modules/sage-db-scope.js';
+import { rightDenied } from './modules/insight-rights.js';
 import {
   sql,
   getSqlDriver,
@@ -1959,9 +1960,8 @@ app.use('/api', (req, res, next) => {
     });
   }
 
-  if (authPublicPaths.has(req.path)) {
-    return next();
-  }
+  const refuse = (message) => res.status(403).json({ ok: false, code: 'RIGHT_FORBIDDEN', message, error: message });
+  if (authPublicPaths.has(req.path)) return next();
   // /api/campaigns et /api/inventaire appliquent leur propre contrôle (connexion avec mot de passe + droits par rôle).
   if (req.path === '/campaigns' || req.path.startsWith('/campaigns/')) return next();
   if (req.path === '/inventaire' || req.path.startsWith('/inventaire/')) return next();
@@ -1976,7 +1976,10 @@ app.use('/api', (req, res, next) => {
 
   const token = getAuthTokenFromReq(req);
   const session = verifyAuthToken(token);
-  if (!session && !authRequiredForClient(req)) return next();
+  if (!session && !authRequiredForClient(req)) {
+    const denied = rightDenied({ method: req.method, path: req.path, serverLocal: isLoopbackIp(req.hiClientIp) });
+    return denied ? refuse(denied) : next();
+  }
   // La liste allowedUsers ne concerne que les comptes Windows : un compte House Insight est autorisé par son existence.
   if (!session || (session.mode !== 'local' && !isAllowedUser(session.username))) {
     return res.status(401).json({
@@ -1987,6 +1990,8 @@ app.use('/api', (req, res, next) => {
   }
   const profile = campaignsAccounts?.profileFor(session.username);
   if (!canAccessApp(profile, 'insight')) return res.status(403).json({ok:false,code:'APP_FORBIDDEN',message:'Accès House Insight non autorisé pour ce compte.'});
+  const denied = rightDenied({ method: req.method, path: req.path, profile });
+  if (denied) return refuse(denied);
   req.hiAuth = session;
   return next();
 });
@@ -2082,6 +2087,9 @@ app.post('/api/system/access-config', (req, res) => {
   const clientIp = getClientIp(req);
   if (!isLoopbackIp(clientIp) && !session) {
     return res.status(401).json({ ok: false, message: 'Connexion requise pour modifier la diffusion web.' });
+  }
+  if (session && !campaignsAccounts?.profileFor(session.username)?.isAdmin) {
+    return res.status(403).json({ ok: false, code: 'RIGHT_FORBIDDEN', message: 'Action système réservée aux administrateurs.' });
   }
   accessControlRuntime = sanitizeAccessControlConfig({
     ...accessControlRuntime,

@@ -10,6 +10,8 @@ export function articleIdentity(identify,req,res){
   if(!canAccessApp(who,'articles')){res.status(403).json({code:'ARTICLES_FORBIDDEN',error:'Accès Création d’articles non autorisé pour ce compte.'});return null;}
   return who;
 }
+const RIGHTS=['articles.prepare','articles.create','articles.order.prepare','articles.order.create'];
+const hasRight=(who,right)=>!!(who.permissions?.has?.('admin')||who.permissions?.has?.(right));
 const text=v=>String(v??'').trim();
 function database(value){const db=text(value).toUpperCase();if(!DATABASES.includes(db))throw new Error('Base non autorisée.');return db;}
 function mappedRows(raw){
@@ -87,9 +89,9 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
   const root=dataDir&&path.join(dataDir,'requests');
   const write=entry=>{if(!root)throw new Error('Stockage des demandes Sage indisponible.');fs.mkdirSync(root,{recursive:true});const file=path.join(root,entry.id+'.json');fs.writeFileSync(file+'.tmp',JSON.stringify(entry));fs.renameSync(file+'.tmp',file);};
   const read=(id,who)=>{if(!/^[0-9a-f-]{36}$/i.test(text(id))||!root)throw Object.assign(new Error('Demande introuvable.'),{status:404});const file=path.join(root,id+'.json');let entry;try{entry=JSON.parse(fs.readFileSync(file,'utf8'));}catch{throw Object.assign(new Error('Demande introuvable.'),{status:404});}if(entry.owner!==who.username)throw Object.assign(new Error('Demande non autorisée pour ce compte.'),{status:403});return entry;};
-  const route=handler=>async(req,res)=>{const who=articleIdentity(identify,req,res);if(!who)return;try{if(req.method==='POST'&&req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)throw Object.assign(new Error('Origine de la demande non autorisée.'),{status:403});await handler(req,res,who);}catch(e){res.status(e.status||e.statusCode||400).json({ok:false,error:e.message,uncertain:!!e.uncertain});}};
+  const route=(handler,right='')=>async(req,res)=>{const who=articleIdentity(identify,req,res);if(!who)return;if(right&&!hasRight(who,right))return res.status(403).json({ok:false,code:'RIGHT_FORBIDDEN',error:'Votre rôle ne permet pas cette action. Demandez le droit à l’administrateur.'});try{if(req.method==='POST'&&req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)throw Object.assign(new Error('Origine de la demande non autorisée.'),{status:403});await handler(req,res,who);}catch(e){res.status(e.status||e.statusCode||400).json({ok:false,error:e.message,uncertain:!!e.uncertain});}};
   router.get('/progress',route(async(req,res,who)=>{const db=database(req.query.database);res.json({ok:true,database:db,progress:progress.get(who.username+'|'+db)||null});}));
-  router.get('/me',route(async(_req,res,who)=>res.json({username:who.username,displayName:who.displayName||'',databases:DATABASES,defaultDatabase:'HOUSE_TEST',mode:nativeClient?'native':'preparation'})));
+  router.get('/me',route(async(_req,res,who)=>res.json({username:who.username,displayName:who.displayName||'',databases:DATABASES,defaultDatabase:'HOUSE_TEST',mode:nativeClient?'native':'preparation',rights:RIGHTS.filter(r=>hasRight(who,r))})));
   // Lectures SQL de la base choisie : prochaine référence, références fournisseurs déjà connues, propositions de désignations.
   const sql=()=>{if(!sage)throw Object.assign(new Error('Lecture Sage indisponible sur ce serveur.'),{status:503});return sage;};
   router.get('/next-ref',route(async(req,res)=>{const db=database(req.query.database);res.json({ok:true,database:db,nextArRef:String(await sql().nextRef(db))});}));
@@ -139,7 +141,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     const sourceId=text(req.body.sourceId);if(sourceId){const source=read(sourceId,who);if(source.kind==='order'||source.database!==db)throw new Error('Création d’origine introuvable dans cette base.');}
     const entry={id:randomUUID(),kind:'order',owner:who.username,database:db,supplierCtNum,deviseCode:'USD',reference,depot,buyer,createdAt:new Date().toISOString(),state:'prepared',lines,...(sourceId?{sourceId}:{})};write(entry);
     res.json({ok:true,orderId:entry.id,database:db,supplierCtNum,reference,depot,buyer,lines,total:Math.round(lines.reduce((s,l)=>s+l.quantity*l.priceDev,0)*100)/100});
-  }));
+  },'articles.order.prepare'));
   // Consultation d'un bon de commande : résultat conservé ou reçu du pont ; n'envoie jamais rien à Sage.
   router.get('/order/:id',route(async(req,res,who)=>{
     const entry=read(req.params.id,who);if(entry.kind!=='order')throw Object.assign(new Error('Demande introuvable.'),{status:404});
@@ -168,7 +170,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     };
     if(!active.has(entry.id))active.set(entry.id,run().finally(()=>active.delete(entry.id)));
     const result=await active.get(entry.id);res.status(result.ok?200:result.uncertain?409:400).json(result);
-  }));
+  },'articles.order.create'));
   router.post('/suggest',route(async(req,res)=>{
     const db=database(req.body.database);
     const lines=(Array.isArray(req.body.lines)?req.body.lines:[]).slice(0,60).map(l=>({id:text(l.id).slice(0,40),fournisseur:text(l.original).slice(0,200),actuelle:text(l.designation).slice(0,120),dimensions:text(l.dimensions).slice(0,60),matiere:text(l.matiere).slice(0,60),famille:text(l.famille).toUpperCase().slice(0,20)})).filter(l=>l.id&&(l.fournisseur||l.actuelle));
@@ -194,7 +196,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     // Le pont ne renvoie que la référence attribuée et les contrôles : le reste de la ligne (informations libres, PV TTC, catalogue) vient du serveur.
     const preview={id:randomUUID(),owner:who.username,database:db,supplierCtNum,deviseCode,createdAt:new Date().toISOString(),state:'prepared',lines:mergePrepared(lines,result.lines)};write(preview);
     res.json({ok:true,previewId:preview.id,database:db,supplierCtNum,deviseCode,lines:preview.lines,expiresAt:new Date(Date.now()+10*60*1000).toISOString()});
-  }));
+  },'articles.prepare'));
   router.post('/execute',route(async(req,res,who)=>{
     const entry=read(req.body.previewId,who);
     if(text(req.body.confirmDatabase)!==entry.database)throw new Error('La confirmation doit correspondre exactement à la base affichée.');
@@ -213,7 +215,7 @@ export function createArticlePreparationRouter({identify,dataDir,nativeClient,sa
     };
     if(!active.has(entry.id))active.set(entry.id,execute().finally(()=>active.delete(entry.id)));
     const result=await active.get(entry.id);res.status(result.ok?200:result.uncertain?409:400).json(result);
-  }));
+  },'articles.create'));
   router.get('/requests/:id',route(async(req,res,who)=>{const entry=read(req.params.id,who);if(entry.result)return res.json(entry.result);if(entry.state==='prepared')return res.json({ok:true,state:'prepared',database:entry.database,requestId:entry.id});const receipt=await call({operation:'receipt',database:entry.database,requestId:entry.id});if(receipt.ok&&receipt.state==='completed'){entry.result=receipt;entry.state='completed';write(entry);}res.json(receipt);}));
   router.post('/self-test',route(async(req,res,who)=>{
     const ip=String(req.socket.remoteAddress||'').replace(/^::ffff:/,'');

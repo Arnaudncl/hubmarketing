@@ -1,6 +1,6 @@
 import {startProgress} from './progress-ui.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export function createNativePanel({getState,onCreated,onBootstrap=()=>{}}) {
+export function createNativePanel({can=()=>true,getState,onCreated,onBootstrap=()=>{}}) {
   const el=id=>document.getElementById(id);
   let base='',boot=null,preview=null,fingerprint='',busy=false,storage='',pendingId='',loading=null,stopProgress=null;
   const currentFingerprint=()=>JSON.stringify([getState().database,el('sageSupplier').value,getState().rows]);
@@ -29,7 +29,7 @@ export function createNativePanel({getState,onCreated,onBootstrap=()=>{}}) {
       setTimeout(()=>connect(true));
     }
     if(preview&&fingerprint!==currentFingerprint()){preview=null;el('sagePreview').close();}
-    el('sagePrepare').disabled=!boot||!state.rows.some(r=>r.validated&&!r.sageCreated&&!r.sageExisting)||busy;el('sageDatabase').textContent=base;
+    el('sagePrepare').title=can('articles.prepare')?'':'Votre rôle ne permet pas de préparer des articles.';el('sagePrepare').disabled=!can('articles.prepare')||!boot||!state.rows.some(r=>r.validated&&!r.sageCreated&&!r.sageExisting)||busy;el('sageDatabase').textContent=base;
   }
   const connect=quiet=>{
     if(loading?.base===base)return loading.promise;
@@ -60,10 +60,10 @@ export function createNativePanel({getState,onCreated,onBootstrap=()=>{}}) {
       const result=await request('/prepare',{database:base,supplierCtNum:el('sageSupplier').value,deviseCode:'USD',rows:candidates});if(!result.ok)throw new Error(result.error||'Préparation refusée.');preview=result;fingerprint=currentFingerprint();
       el('sagePreviewTitle').textContent='Créer '+result.lines.length+' article(s) dans '+base;el('sagePreviewInfo').textContent='Fournisseur '+result.supplierCtNum+' · tarifs USD · aucun mouvement de stock ni commande';
       el('sagePreviewRows').innerHTML=result.lines.map(l=>`<tr><td>${escape(l.articleRef)}</td><td>${escape(l.supplierRef)}</td><td>${escape(l.designation)}</td><td>${escape(l.familyCode)}</td><td>${escape(l.priceDev)}</td><td>${escape(l.conflict||'Nouvel article')}</td></tr>`).join('');
-      el('sageConfirm').disabled=result.lines.some(l=>!l.isNew||l.conflict);el('sageConfirm').textContent='Créer dans '+base;el('sageConfirmDatabase').value=base==='HOUSE_TEST'?'HOUSE_TEST':'';el('sageConfirmDatabase').readOnly=base==='HOUSE_TEST';el('sageConfirmLabel').textContent=base==='HOUSE'?'Saisir HOUSE pour confirmer la création en production':'Base de test confirmée';if(base==='HOUSE')el('sageConfirm').disabled=true;el('sagePreview').showModal();
+      el('sageConfirm').title=can('articles.create')?'':'Votre rôle ne permet pas de créer des articles dans Sage.';el('sageConfirm').disabled=!can('articles.create')||result.lines.some(l=>!l.isNew||l.conflict);el('sageConfirm').textContent='Créer dans '+base;el('sageConfirmDatabase').value=base==='HOUSE_TEST'?'HOUSE_TEST':'';el('sageConfirmDatabase').readOnly=base==='HOUSE_TEST';el('sageConfirmLabel').textContent=base==='HOUSE'?'Saisir HOUSE pour confirmer la création en production':'Base de test confirmée';if(base==='HOUSE')el('sageConfirm').disabled=true;el('sagePreview').showModal();
     }catch(e){el('sageResult').textContent=e.message;}finally{setBusy(false);refresh();}
   };
-  el('sageConfirmDatabase').oninput=()=>{el('sageConfirm').disabled=!preview||preview.lines.some(l=>!l.isNew||l.conflict)||el('sageConfirmDatabase').value!==base;};
+  el('sageConfirmDatabase').oninput=()=>{el('sageConfirm').disabled=!can('articles.create')||!preview||preview.lines.some(l=>!l.isNew||l.conflict)||el('sageConfirmDatabase').value!==base;};
   el('sageCancel').onclick=()=>el('sagePreview').close();
   el('sageConfirm').onclick=async()=>{
     if(!preview||fingerprint!==currentFingerprint()||el('sageConfirmDatabase').value!==base)return;

@@ -157,13 +157,13 @@ export function createCampaignsRouter({
   };
   router.isEnvAdmin = (name) => envAdmins.map(normalizeUser).includes(resolveLoginName(accessStore.get(), name));
   router.resolveLoginName = (name) => resolveLoginName(accessStore.get(), name);
-  // Profil de l'interface principale pour un compte : rôle, administrateur ou non, menus choisis (null = défaut du rôle).
+  // Profil de l'interface principale pour un compte : rôle, administrateur ou non, menus du compte (null = ceux du rôle) et du rôle (null = défaut).
   router.profileFor = (name, { serverLocal = false } = {}) => {
     const who = resolveAccess(accessStore.get(), name, { serverLocal, envAdmins });
     if (!who) return null;
     return {
       username: who.username, displayName: who.displayName || '', role: who.role, roleLabel: who.roleLabel,
-      isAdmin: who.permissions.has('admin'), menus: who.menus || null, applications: effectiveApplications(who), hflowRole: who.hflowRole || (who.permissions.has('admin') ? 'admin' : 'vendeur'),
+      isAdmin: who.permissions.has('admin'), menus: who.menus || null, roleMenus: who.roleMenus || null, permissions: [...who.permissions], applications: effectiveApplications(who), hflowRole: who.hflowRole || (who.permissions.has('admin') ? 'admin' : 'vendeur'),
     };
   };
 

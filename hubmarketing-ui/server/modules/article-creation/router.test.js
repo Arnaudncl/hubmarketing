@@ -65,6 +65,16 @@ test('création native : confirmation de la base, contenu serveur immuable et do
   assert.equal(state.calls.find(c=>c.operation==='execute').database,'HOUSE_TEST');assert.equal(state.calls.find(c=>c.operation==='execute').lines[0].articleRef,'100001');
   assert.equal((await call('/execute',body)).body.requestId,id);assert.equal(state.executions,1);assert.equal((await call('/requests/'+id)).body.ok,true);
 });
+test('articles : préparer et créer sont des droits distincts, comme articles et commandes',async t=>{
+  const {call,payload,user,state}=await apiFixture(t);const as=(...rights)=>{user.permissions=new Set(rights);user.applications={articles:true};};
+  as('articles.create');assert.equal((await call('/prepare',payload)).status,403);
+  as('articles.prepare');const prepared=await call('/prepare',payload);assert.equal(prepared.status,200);
+  const body={previewId:prepared.body.previewId,confirmDatabase:'HOUSE_TEST'};
+  assert.equal((await call('/execute',body)).status,403);assert.equal(state.executions,0);
+  for(const route of ['/order/prepare','/order/execute'])assert.equal((await call(route,{database:'HOUSE_TEST'})).body.code,'RIGHT_FORBIDDEN');
+  assert.deepEqual((await call('/me')).body.rights,['articles.prepare']);
+  as('articles.create');assert.equal((await call('/execute',body)).status,200);assert.equal(state.executions,1);
+});
 test('création native : accès par compte, entrées, doublons, origine et base inconnue',async t=>{
   const {call,payload,state,user}=await apiFixture(t);
   assert.equal((await call('/prepare',{...payload,database:'master'})).status,400);assert.equal((await call('/prepare',{...payload,rows:[{...payload.rows[0],qty:''}]})).status,400);

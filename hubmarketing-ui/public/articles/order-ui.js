@@ -5,7 +5,7 @@ const money=value=>new Intl.NumberFormat('fr-FR',{minimumFractionDigits:2,maximu
 export function orderLines(rows){
   return rows.filter(r=>(r.sageCreated||r.sageExisting)&&Number(r.qty)>0&&r.houseRef).map(r=>({id:r.id,articleRef:r.houseRef,ref:r.ref,designation:r.designation,qty:Number(r.qty),price:Number(r.price)||0,status:r.sageCreated?'Créé':'Existant'}));
 }
-export function createOrderPanel({getState,getSupplier,onOrdered}){
+export function createOrderPanel({can=()=>true,getState,getSupplier,onOrdered}){
   const el=id=>document.getElementById(id);
   // source : création de l'historique choisie (sinon le brouillon actuel) ; history : dernières créations de la base.
   let options=null,preview=null,busy=false,stopProgress=null,source=null,history=[];
@@ -32,7 +32,7 @@ export function createOrderPanel({getState,getSupplier,onOrdered}){
     el('orderRows').innerHTML=lines.map(l=>`<tr><td>${escape(l.articleRef)}</td><td>${escape(l.ref)}</td><td>${escape(l.designation)}</td><td><span class="pill ${l.status==='Créé'?'ok':'existing'}">${l.status}</span></td><td>${l.qty.toLocaleString('fr-FR')}</td><td>${money(l.price)}</td><td>${money(l.qty*l.price)}</td></tr>`).join('')||'<tr><td colspan="7" class="hint">Aucune ligne présente dans Sage : créez les articles (étape 4) ou vérifiez les références (étape 3).</td></tr>';
     el('orderQty').textContent=lines.reduce((s,l)=>s+l.qty,0).toLocaleString('fr-FR');el('orderTotal').textContent=money(lines.reduce((s,l)=>s+l.qty*l.price,0));
     const excluded=rows.length-lines.length;el('orderExcluded').textContent=excluded?`${excluded} ligne(s) de la proforma pas encore dans Sage ou sans quantité : non commandée(s).`:'';
-    el('orderPrepare').disabled=busy||!lines.length||!options||!el('orderSupplier').value||!el('orderDepot').value||!el('orderBuyer').value||!!lastOrder?.piece;
+    el('orderPrepare').title=can('articles.order.prepare')?'':'Votre rôle ne permet pas de préparer une commande.';el('orderPrepare').disabled=!can('articles.order.prepare')||busy||!lines.length||!options||!el('orderSupplier').value||!el('orderDepot').value||!el('orderBuyer').value||!!lastOrder?.piece;
     el('orderReceipt').hidden=!lastOrder?.orderId;
     if(lastOrder?.piece&&!el('orderResult').textContent)el('orderResult').textContent=`Bon de commande ${lastOrder.piece} déjà créé pour ce brouillon.`;
     if(options)el('orderState').textContent=lastOrder?.piece?`Bon ${lastOrder.piece} créé. Videz le brouillon pour une nouvelle proforma.`:`${lines.length} ligne(s) à commander.`+(source?.orders?.length?` Déjà commandé depuis cette création : ${source.orders.map(o=>o.piece).join(', ')} ; un nouveau bon sera créé.`:'');
@@ -71,10 +71,10 @@ export function createOrderPanel({getState,getSupplier,onOrdered}){
       el('orderPreviewTitle').textContent=`Créer le bon de commande dans ${database}`;
       el('orderPreviewInfo').textContent=`Fournisseur ${preview.supplierCtNum} · dépôt ${preview.depot.label} · acheteur ${[preview.buyer.nom,preview.buyer.prenom].filter(Boolean).join(' ')} · ${preview.lines.length} ligne(s) · ${money(preview.total)} USD${preview.reference?' · réf. '+preview.reference:''}. Un bon de commande ne crée aucun mouvement de stock.`;
       el('orderConfirmDatabase').value=database==='HOUSE_TEST'?'HOUSE_TEST':'';el('orderConfirmDatabase').readOnly=database==='HOUSE_TEST';
-      el('orderConfirmLabel').textContent=database==='HOUSE'?'Saisir HOUSE pour confirmer la création en production':'Base de test confirmée';el('orderConfirm').disabled=database==='HOUSE';el('orderPreview').showModal();
+      el('orderConfirmLabel').textContent=database==='HOUSE'?'Saisir HOUSE pour confirmer la création en production':'Base de test confirmée';el('orderConfirm').title=can('articles.order.create')?'':'Votre rôle ne permet pas de créer une commande dans Sage.';el('orderConfirm').disabled=!can('articles.order.create')||database==='HOUSE';el('orderPreview').showModal();
     }catch(e){el('orderResult').textContent=e.message;el('orderResult').className='native-result failure';}finally{setBusy(false);refresh();}
   };
-  el('orderConfirmDatabase').oninput=()=>{el('orderConfirm').disabled=!preview||el('orderConfirmDatabase').value!==getState().database;};
+  el('orderConfirmDatabase').oninput=()=>{el('orderConfirm').disabled=!can('articles.order.create')||!preview||el('orderConfirmDatabase').value!==getState().database;};
   el('orderCancel').onclick=()=>el('orderPreview').close();
   el('orderConfirm').onclick=async()=>{
     const {database}=getState();if(!preview||el('orderConfirmDatabase').value!==database)return;

@@ -16,9 +16,11 @@ function groupPermissions(permissions) {
   return [...groups].map(([name, items]) => ({ name, items: [...items].map(([label, actions]) => ({ label, actions })) }));
 }
 // Droit indispensable à un autre : sans lui, le serveur refuse l'action.
-const requiredFor = (p) => (p.key === 'sales.send' ? 'sales.create' : p.group === 'Campagnes' && p.key !== 'view' ? 'view' : '');
+const REQUIRES = { 'sales.send': 'sales.create', 'articles.create': 'articles.prepare', 'articles.order.create': 'articles.order.prepare' };
+const requiredFor = (p) => (REQUIRES[p.key] || (p.group === 'Campagnes' && p.key !== 'view' ? 'view' : ''));
 
-export default function AccessRolesEditor({ roles, users, applications, permissions, onChange }) {
+// menuOptions : menus de House Insight [{ id, label }] ; menusOfRole(id, role) : ceux que le rôle ouvre aujourd'hui.
+export default function AccessRolesEditor({ roles, users, applications, permissions, menuOptions = [], menusOfRole = () => [], onChange }) {
   const [selected, setSelected] = useState('vendeur');
   const [tab, setTab] = useState('apps');
   const [renaming, setRenaming] = useState(false);
@@ -32,7 +34,7 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
     let n = 1; while (roles['role_' + n]) n++;
     const next = 'role_' + n;
     const source = copy ? role : { permissions: [], applications: Object.fromEntries(applications.map(a => [a.key, false])), hflowRole: 'vendeur' };
-    onChange({ ...roles, [next]: { ...source, permissions: [...(source.permissions || [])], applications: { ...source.applications }, label: copy ? source.label + ' (copie)' : 'Nouveau rôle' } });
+    onChange({ ...roles, [next]: { ...source, menus: copy ? menusOfRole(id, role) : [], permissions: [...(source.permissions || [])], applications: { ...source.applications }, label: copy ? source.label + ' (copie)' : 'Nouveau rôle' } });
     setSelected(next); setRenaming(true);
   }
   function remove() {
@@ -53,6 +55,13 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
     keys.forEach(k => (checked ? next.add(k) : next.delete(k)));
     patch({ permissions: [...next] });
   }
+  const menus = new Set(menusOfRole(id, role));
+  const setMenus = (ids, checked) => {
+    const next = new Set(menus);
+    ids.forEach(m => (checked ? next.add(m) : next.delete(m)));
+    patch({ menus: [...next] });
+  };
+  const ownMenus = users.filter(u => u.role === id && Array.isArray(u.menus));
   const card = { background: '#fff', border: `1px solid ${ADM.line}`, borderRadius: 12, padding: 18, minWidth: 0 };
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(185px,1fr) minmax(0,2.65fr)', gap: 14, alignItems: 'start' }}>
@@ -116,15 +125,35 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
             <div style={{ display: 'grid', gap: 18 }}>
               {groupPermissions(permissions).map(group => {
                 const keys = group.items.flatMap(i => i.actions.map(p => p.key));
-                const all = keys.every(k => granted.has(k));
+                const insight = group.name === 'House Insight' && menuOptions.length > 0;
+                const all = keys.every(k => granted.has(k)) && (!insight || menuOptions.every(m => menus.has(m.id)));
                 return (
                   <section key={group.name} aria-label={group.name}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 32 }}>
                       <span style={{ fontSize: 14.5, fontWeight: 700, color: ADM.ink }}>{group.name}</span>
                       {!admin && !keys.includes('admin') && (
-                        <button type="button" onClick={() => grant(keys, !all)} aria-label={`${all ? 'Tout décocher' : 'Tout cocher'} : ${group.name}`} style={{ border: 'none', background: 'transparent', padding: '6px 0', fontFamily: ADM.font, fontSize: 13, color: ADM.accent, cursor: 'pointer' }}>{all ? 'Tout décocher' : 'Tout cocher'}</button>
+                        <button type="button" onClick={() => {
+                          const next = new Set(granted);
+                          keys.forEach(k => (all ? next.delete(k) : next.add(k)));
+                          patch({ permissions: [...next], ...(insight ? { menus: all ? [] : menuOptions.map(m => m.id) } : {}) });
+                        }} aria-label={`${all ? 'Tout décocher' : 'Tout cocher'} : ${group.name}`} style={{ border: 'none', background: 'transparent', padding: '6px 0', fontFamily: ADM.font, fontSize: 13, color: ADM.accent, cursor: 'pointer' }}>{all ? 'Tout décocher' : 'Tout cocher'}</button>
                       )}
                     </div>
+                    {insight && (
+                      <div role="group" aria-label="Menus House Insight visibles" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', padding: '9px 0', borderTop: `1px solid ${ADM.line}` }}>
+                        <span style={{ flex: '1 1 190px', maxWidth: 260, fontSize: 14, color: ADM.muted }}>Menus visibles</span>
+                        <div style={{ flex: '3 1 300px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(180px,1fr))', gap: '6px 20px' }}>
+                          {menuOptions.map(m => (
+                            <AdmCheck key={m.id} disabled={admin} checked={admin || menus.has(m.id)} label={m.label} onChange={v => setMenus([m.id], v)} />
+                          ))}
+                          {!admin && ownMenus.length > 0 && (
+                            <div style={{ gridColumn: '1 / -1', fontSize: 12.5, color: ADM.muted }}>
+                              Ne s’applique pas aux comptes qui ont leurs propres menus : {ownMenus.map(u => u.displayName || u.username).join(', ')}. Pour chacun, « Reprendre les menus du rôle » se trouve dans sa fiche.
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     {group.items.map(item => (
                       <div key={item.label} role="group" aria-label={item.label} style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', padding: '9px 0', borderTop: `1px solid ${ADM.line}` }}>
                         <span style={{ flex: '1 1 190px', maxWidth: 260, fontSize: 14, color: ADM.muted }}>{item.label}</span>

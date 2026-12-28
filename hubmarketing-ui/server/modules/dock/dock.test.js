@@ -36,8 +36,8 @@ test('comparaison et plan Sage', () => {
   const closed = compareLines(partial, { closed: true });
   assert.deepEqual(closed.rows.map((r) => r.state), ['ok', 'missing']);
   assert.equal(closed.missing, 1);
-  assert.equal(allowedActions({ status: 'receiving', lines }, { isManager: false }).force, false);
-  assert.equal(allowedActions({ status: 'receiving', lines }, { isManager: true }).force, true);
+  assert.equal(allowedActions({ status: 'receiving', lines }, (k) => k !== 'dock.force').force, false);
+  assert.equal(allowedActions({ status: 'receiving', lines }, () => true).force, true);
 });
 
 const perms = (list) => new Set(list);
@@ -61,7 +61,7 @@ async function startApp(sage, who) {
 }
 
 test('parcours complet en démo : préparation, expédition, réception, MT', async () => {
-  const seller = { username: 'v', displayName: 'Vendeur', permissions: perms(['inventory.count']), applications: { store: true } };
+  const seller = { username: 'v', displayName: 'Vendeur', permissions: perms(['dock.create', 'dock.scan', 'dock.ship', 'dock.validate', 'dock.cancel']), applications: { store: true } };
   const { call, setWho, close } = await startApp(createDemoTransferClient(), seller);
   try {
     const art = await call('/article?code=952660');
@@ -71,8 +71,16 @@ test('parcours complet en démo : préparation, expédition, réception, MT', as
     const id = r.data.transfer.id;
     assert.match(r.data.transfer.number, /^DK-\d{4}-0001$/);
     await call(`/transfers/${id}/scan`, { ref: '952660', name: 'TABOURET', delta: 16, set: true });
+    setWho({ ...seller, permissions: perms(['dock.scan']) });
+    assert.equal((await call('/transfers', { from: 'NORMANDIE', to: 'MAGENTA' })).status, 403);
+    assert.equal((await call(`/transfers/${id}/ship`, {})).status, 403);
+    assert.equal((await call(`/transfers/${id}/cancel`, {})).status, 403);
+    setWho(seller);
     r = await call(`/transfers/${id}/ship`, {});
     assert.equal(r.data.transfer.status, 'in_transit');
+    assert.equal(r.data.actions.cancel, false, 'annuler un bon expédié : droit distinct');
+    assert.equal((await call(`/transfers/${id}/cancel`, {})).status, 403);
+    assert.equal((await call(`/transfers/${id}/reopen`, {})).status, 403);
     r = await call(`/transfers/${id}/scan`, { ref: '952660', delta: 15, set: true });
     assert.equal(r.data.transfer.status, 'receiving');
     assert.equal((await call(`/transfers/${id}/validate`, {})).status, 409);

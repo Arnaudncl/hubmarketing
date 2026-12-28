@@ -89,7 +89,38 @@ export const PERMISSIONS = [
   perm('inventory.validate', 'Inventaire', 'Écarts et ajouts', 'Valider et ajuster Sage'),
   perm('inventory.reject', 'Inventaire', 'Écarts et ajouts', 'Rejeter'),
   { key: 'hflow', label: 'Ancien droit H-Flow (les accès sont désormais gérés dans Applications)' },
-  perm('admin', 'Administration', 'Comptes, rôles et tableau de bord', 'Gérer', 'Administration (droits, tableau de bord)'),
+  perm('dock.create', 'DOCK', 'Bons de transfert', 'Créer'),
+  perm('dock.scan', 'DOCK', 'Bons de transfert', 'Scanner'),
+  perm('dock.ship', 'DOCK', 'Bons de transfert', 'Expédier'),
+  perm('dock.validate', 'DOCK', 'Bons de transfert', 'Valider dans Sage'),
+  perm('dock.cancel', 'DOCK', 'Bons de transfert', 'Annuler avant expédition'),
+  perm('dock.reopen', 'DOCK', 'Bons déjà expédiés', 'Rouvrir'),
+  perm('dock.recall', 'DOCK', 'Bons déjà expédiés', 'Annuler'),
+  perm('dock.force', 'DOCK', 'Bons déjà expédiés', 'Forcer un écart, relancer Sage'),
+  perm('insight.prices', 'House Insight', 'Prix Sage et PrestaShop', 'Modifier'),
+  perm('insight.products.view', 'House Insight', 'Fiches produits PrestaShop', 'Voir le détail'),
+  perm('insight.products.sync', 'House Insight', 'Fiches produits PrestaShop', 'Créer et synchroniser'),
+  perm('insight.products.edit', 'House Insight', 'Fiches produits PrestaShop', 'Modifier'),
+  perm('insight.products.publish', 'House Insight', 'Fiches produits PrestaShop', 'Publier'),
+  perm('insight.products.delete', 'House Insight', 'Fiches produits PrestaShop', 'Supprimer'),
+  perm('insight.photos.add', 'House Insight', 'Photos', 'Ajouter'),
+  perm('insight.photos.delete', 'House Insight', 'Photos', 'Supprimer'),
+  perm('insight.combinations.create', 'House Insight', 'Déclinaisons', 'Créer'),
+  perm('insight.combinations.edit', 'House Insight', 'Déclinaisons', 'Modifier'),
+  perm('insight.combinations.delete', 'House Insight', 'Déclinaisons', 'Supprimer'),
+  perm('insight.categories.active', 'House Insight', 'Catégories PrestaShop', 'Activer ou désactiver'),
+  perm('insight.categories.delete', 'House Insight', 'Catégories PrestaShop', 'Supprimer'),
+  perm('insight.promotions.create', 'House Insight', 'Promotions Sage', 'Créer'),
+  perm('insight.promotions.add', 'House Insight', 'Promotions Sage', 'Ajouter des articles'),
+  perm('insight.promotions.remove', 'House Insight', 'Promotions Sage', 'Retirer des articles'),
+  perm('insight.exclusions', 'House Insight', 'Exclusions de rupture', 'Modifier'),
+  perm('insight.report.config', 'House Insight', 'Rapport d’encaissement', 'Régler'),
+  perm('insight.report.send', 'House Insight', 'Rapport d’encaissement', 'Envoyer'),
+  perm('articles.prepare', 'Création d’articles', 'Articles Sage', 'Préparer'),
+  perm('articles.create', 'Création d’articles', 'Articles Sage', 'Créer dans Sage'),
+  perm('articles.order.prepare', 'Création d’articles', 'Commandes fournisseurs', 'Préparer'),
+  perm('articles.order.create', 'Création d’articles', 'Commandes fournisseurs', 'Créer dans Sage'),
+  perm('admin', 'Administration', 'Comptes, rôles, tableau de bord et système', 'Gérer', 'Administration (droits, tableau de bord, système)'),
 ];
 // Droits détachés d'un droit plus large : à la première lecture d'un ancien fichier, un rôle reçoit le
 // nouveau droit s'il avait l'un des droits d'origine. Aucun compte ne gagne ni ne perd de possibilité.
@@ -112,6 +143,11 @@ const PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
 // Droits existant avant l'ajout de l'inventaire : un fichier de droits enregistré sans liste
 // « knownPermissions » ne connaissait que ceux-là (voir sanitizeAccess).
 const LEGACY_PERMISSION_KEYS = ['view', 'planning.edit', 'products.edit', 'discounts.edit', 'promotions.apply', 'creation.ai', 'publish', 'outlook.sync', 'labels.print', 'admin'];
+
+// Droits des applications qui n'avaient que l'accès oui / non : à la première lecture d'un ancien fichier,
+// un rôle reçoit ceux des applications qu'il ouvre (lui-même, ou l'un de ses comptes par exception).
+const DOCK_MANAGER = ['dock.reopen', 'dock.recall', 'dock.force'];
+const appOfPermission = (p) => (p.startsWith('insight.') ? 'insight' : p.startsWith('articles.') ? 'articles' : p.startsWith('dock.') ? 'store' : '');
 
 export const DEFAULT_ROLES = {
   admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
@@ -189,6 +225,10 @@ export function resolveLoginName(access, raw) {
   return users.find((u) => (u.aliases || []).includes(name))?.username || name;
 }
 
+// Menus de House Insight : liste d'identifiants (ceux de CORE_MODULES dans src/App.jsx), ou undefined si non choisis.
+const cleanMenus = (list) => (Array.isArray(list)
+  ? [...new Set(list.map((m) => str(m, 40).toLowerCase()).filter((m) => /^[a-z0-9_-]+$/.test(m)))].slice(0, 60) : undefined);
+
 export function sanitizeAccess(raw) {
   const roles = {};
   const srcRoles = raw?.roles && typeof raw.roles === 'object' ? raw.roles : {};
@@ -201,6 +241,8 @@ export function sanitizeAccess(raw) {
       hflowRole: HFlowRoles.includes(r?.hflowRole) ? r.hflowRole : 'vendeur',
       permissions: [...new Set((Array.isArray(r?.permissions) ? r.permissions : []).filter((p) => PERMISSION_KEYS.includes(p)))],
     };
+    // Menus House Insight du rôle (absent = menus par défaut, côté interface).
+    if (Array.isArray(r?.menus)) roles[key].menus = cleanMenus(r.menus);
   }
   // Droit apparu après le dernier enregistrement : les rôles par défaut (gérant, équipe de vente) le reçoivent
   // une fois. Ensuite la liste est mémorisée et un droit décoché par l'administrateur le reste.
@@ -224,9 +266,21 @@ export function sanitizeAccess(raw) {
     role.applications = id === 'admin' ? effectiveApplications({ isAdmin: true }) : { ...legacyApplications(role), ...applicationFlags(role.applications) };
     role.hflowRole = id === 'admin' ? 'admin' : (role.hflowRole || 'vendeur');
   }
+  const rawUsers = Array.isArray(raw?.users) ? raw.users : [];
+  for (const [id, role] of Object.entries(roles)) {
+    const opens = (app) => role.applications[app] || role.permissions.includes('admin')
+      || rawUsers.some((u) => (roles[str(u?.role, 30)] ? str(u.role, 30) : 'lecture') === id && u?.applicationOverrides?.[app] === true);
+    for (const p of PERMISSION_KEYS) {
+      const app = appOfPermission(p);
+      if (!app || known.has(p) || role.permissions.includes(p) || !opens(app)) continue;
+      // Gestes de la direction au DOCK : réservés jusqu'ici à qui valide les inventaires.
+      if (DOCK_MANAGER.includes(p) && !role.permissions.includes('admin') && !(role.permissions.includes('inventory.validate') && opens('inventory'))) continue;
+      role.permissions.push(p);
+    }
+  }
   const seen = new Set();
   const users = [];
-  for (const u of Array.isArray(raw?.users) ? raw.users : []) {
+  for (const u of rawUsers) {
     const username = normalizeUser(u?.username);
     if (!username || seen.has(username)) continue;
     seen.add(username);
@@ -241,8 +295,8 @@ export function sanitizeAccess(raw) {
     if (aliases.length) user.aliases = aliases;
     // Profil H-Flow propre au compte (absent = celui du rôle).
     if (HFlowRoles.includes(u?.hflowRole)) user.hflowRole = u.hflowRole;
-    // Menus de l'interface principale visibles pour ce compte (absent = menus par défaut du rôle, côté interface).
-    if (Array.isArray(u?.menus)) user.menus = [...new Set(u.menus.map((m) => str(m, 40).toLowerCase()).filter((m) => /^[a-z0-9_-]+$/.test(m)))].slice(0, 60);
+    // Menus de l'interface principale visibles pour ce compte (absent = menus du rôle).
+    if (Array.isArray(u?.menus)) user.menus = cleanMenus(u.menus);
     users.push(user);
   }
   // Un alias pris par un identifiant principal ou par un compte précédent est retiré (l'enregistrement le refuse avant).
@@ -265,7 +319,7 @@ export function resolveAccess(access, username, { serverLocal = false, envAdmins
   const user = (access.users || []).find((u) => u.username === name && u.active);
   const role = user && access.roles[user.role];
   if (!role) return null;
-  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, permissions: new Set(role.permissions),
+  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, roleMenus: role.menus || null, permissions: new Set(role.permissions),
     applications: { ...role.applications, ...user.applicationOverrides }, hflowRole: role.permissions.includes('admin') ? 'admin' : (user.hflowRole || role.hflowRole || 'vendeur') };
 }
 
@@ -309,7 +363,8 @@ export function createAccessStore({ dataDir }) {
       return { ...sanitizeAccess(raw || { roles: DEFAULT_ROLES, users: [] }), updatedAt: raw?.updatedAt || null, updatedBy: raw?.updatedBy || '' };
     },
     // Les mots de passe ne transitent jamais par cette sauvegarde : on reprend les hachages existants.
-    // Les menus sont repris aussi quand l'écran qui enregistre ne les gère pas (page Campagnes).
+    // Les menus sont repris aussi quand l'écran qui enregistre ne les gère pas (page Campagnes) ;
+    // menus: null = le compte revient aux menus de son rôle.
     save(raw, by) {
       const previous = this.get();
       const existing = new Map((previous.users || []).map((u) => [u.username, u]));
@@ -319,10 +374,11 @@ export function createAccessStore({ dataDir }) {
         roles: Object.fromEntries(Object.entries(raw?.roles || {}).map(([id, role]) => [id, { ...role,
           applications: role?.applications ?? previous.roles[id]?.applications,
           hflowRole: role?.hflowRole ?? previous.roles[id]?.hflowRole,
+          menus: role?.menus ?? previous.roles[id]?.menus,
         }])),
         users: (Array.isArray(raw?.users) ? raw.users : []).map((u) => {
           const prev = existing.get(normalizeUser(u?.username));
-          return { ...u, passwordHash: prev?.passwordHash, pinHash: prev?.pinHash, menus: Array.isArray(u?.menus) ? u.menus : prev?.menus, email: u?.email ?? prev?.email, aliases: Array.isArray(u?.aliases) ? u.aliases : prev?.aliases,
+          return { ...u, passwordHash: prev?.passwordHash, pinHash: prev?.pinHash, menus: Array.isArray(u?.menus) || u?.menus === null ? u.menus : prev?.menus, email: u?.email ?? prev?.email, aliases: Array.isArray(u?.aliases) ? u.aliases : prev?.aliases,
             applicationOverrides: u?.applicationOverrides && typeof u.applicationOverrides === 'object' ? u.applicationOverrides : prev?.applicationOverrides };
         }),
       };

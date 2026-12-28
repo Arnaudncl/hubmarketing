@@ -1,3 +1,4 @@
+import { hiCan } from "../rights.js";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import CatalogueInsights from "./CatalogueInsights.jsx";
 import SearchSelect from "./SearchSelect.jsx";
@@ -1048,14 +1049,14 @@ export default function CatalogueBetaView({
               <span style={{ fontSize: 12.5, fontWeight: 600, color: T.primary }}>{selectedPhotoshopRows.length} sélectionné{selectedPhotoshopRows.length > 1 ? "s" : ""}</span>
               <button
                 onClick={showPriceComparison ? syncSelectedPrices : syncSelectedRowsToPresta}
-                disabled={showPriceComparison ? priceFixState.loading || !selectedCatalogPriceRows.length : catalogBulkSyncState.loading}
+                disabled={!hiCan(showPriceComparison ? "insight.prices" : "insight.products.sync") || (showPriceComparison ? priceFixState.loading || !selectedCatalogPriceRows.length : catalogBulkSyncState.loading)}
                 style={{ height: 30, padding: "0 12px", borderRadius: 8, border: "none", background: T.primary, color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}
               >
                 {(showPriceComparison ? priceFixState.loading : catalogBulkSyncState.loading) ? "Sync…" : showPriceComparison ? "Synchroniser les prix sélectionnés" : "Synchroniser la sélection"}
               </button>
               <button
                 onClick={() => updateSelectedRowsPublication(!selectionIsPublished)}
-                disabled={catalogBulkPublishState.loading || selectedPrestaRows.length === 0}
+                disabled={!hiCan("insight.products.publish") || (catalogBulkPublishState.loading || selectedPrestaRows.length === 0)}
                 title={selectedPrestaRows.length === 0 ? "Aucun article de la sélection n'est lié à PrestaShop" : undefined}
                 style={{
                   height: 30, padding: "0 12px", borderRadius: 8,
@@ -1107,7 +1108,7 @@ export default function CatalogueBetaView({
               {typeof updateSelectedRowsDesignationPresta === "function" && (
                 <button
                   onClick={updateSelectedRowsDesignationPresta}
-                  disabled={catalogManualDesignationState.loading}
+                  disabled={!hiCan("insight.products.edit") || (catalogManualDesignationState.loading)}
                   title="Modifier la désignation PrestaShop pour la sélection"
                   style={{ ...selBtn, opacity: catalogManualDesignationState.loading ? 0.6 : 1 }}
                 >
@@ -1117,7 +1118,7 @@ export default function CatalogueBetaView({
               {typeof openCategoryBulkModal === "function" && (
                 <button
                   onClick={openCategoryBulkModal}
-                  disabled={categoryBulkState.loading}
+                  disabled={!hiCan("insight.products.edit") || (categoryBulkState.loading)}
                   title="Changer la catégorie PrestaShop pour la sélection"
                   style={{ ...selBtn, opacity: categoryBulkState.loading ? 0.6 : 1 }}
                 >

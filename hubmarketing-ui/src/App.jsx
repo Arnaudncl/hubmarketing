@@ -33,6 +33,7 @@ import SalesCollection from "./components/SalesCollection.jsx";
 import CashDigestPopup from "./components/CashDigestPopup.jsx";
 import NotificationsAdmin from "./components/NotificationsAdmin.jsx";
 import { groupZipImageEntries, buildProductMatcher, mimeForImageName } from "./components/supplierImagesMatch.js";
+import { hiCan, setHiRights, showRightDenied } from "./rights.js";
 import { loginWithPasskey, passkeyHostOk, passkeySupported, enrolledUser, PASSKEY_URL } from "./passkey.js";
 
 const PACK_FORMATS = ["Post Carre (1:1)", "Story (9:16)", "Banniere Web"];
@@ -4177,7 +4178,20 @@ const QuickInfoGrid = ({ items = [], columns = 4, style = {} }) => (
 );
 
 /* ─── PRODUCT MODAL ──────────────────────────────────────────────────────────── */
-function ProductModal({
+// Droit « Voir le détail » : contrôlé ici, car toutes les fiches complètes (et le panneau du Catalogue) passent par ce composant.
+const PRODUCT_DETAIL_DENIED = "Votre rôle ne permet pas de voir le détail des produits. Demandez le droit à l’administrateur.";
+function ProductModal(props) {
+  const allowed = hiCan("insight.products.view");
+  const { docked, onClose } = props;
+  useEffect(() => {
+    if (allowed || docked) return;
+    showRightDenied(PRODUCT_DETAIL_DENIED);
+    if (typeof onClose === "function") onClose();
+  }, [allowed, docked, onClose]);
+  if (allowed) return <ProductModalContent {...props} />;
+  return docked ? <p role="note" style={{margin:0,padding:20,fontSize:14,lineHeight:1.5,color:T.ivoryMuted}}>{PRODUCT_DETAIL_DENIED}</p> : null;
+}
+function ProductModalContent({
   product,
   onClose,
   promoMeta = null,
@@ -6044,7 +6058,7 @@ function ProductModal({
                 <button
                   type="button"
                   onClick={syncPriceToPresta}
-                  disabled={!canSyncProductPrice || priceSyncState.loading}
+                  disabled={!hiCan("insight.prices") || (!canSyncProductPrice || priceSyncState.loading)}
                   style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 40, padding: "0 16px", borderRadius: 12, border: "1px solid rgba(255,255,255,.2)", background: "rgba(255,255,255,.1)", color: "#fff", fontSize: 11.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.6, cursor: (!canSyncProductPrice || priceSyncState.loading) ? "not-allowed" : "pointer", opacity: canSyncProductPrice ? 1 : 0.55 }}
                 >
                   <i className="fa-solid fa-tag" style={{ color: "#b8afa3" }} />
@@ -6136,7 +6150,7 @@ function ProductModal({
                           ) : (
                             <UiFeedback tone="warning">Catégories PrestaShop non chargées.</UiFeedback>
                           )}
-                          <UiActionButton tone="secondary" size="md" onClick={syncCategoryToPresta} disabled={!product?.presta || toNum(selectedCategoryId || 0) <= 0} loading={categoryState.loading}>
+                          <UiActionButton tone="secondary" size="md" onClick={syncCategoryToPresta} disabled={!hiCan("insight.products.edit") || (!product?.presta || toNum(selectedCategoryId || 0) <= 0)} loading={categoryState.loading}>
                             {categoryState.loading ? "Mise à jour..." : "Mettre à jour catégorie Presta"}
                           </UiActionButton>
                           {categoryState.error && <UiFeedback tone="error">{categoryState.error}</UiFeedback>}
@@ -6167,7 +6181,7 @@ function ProductModal({
                         {priceSyncHint}
                       </div>
                       <div style={{ marginTop: 10 }}>
-                        <UiActionButton tone="primary" size="lg" block onClick={syncPriceToPresta} disabled={!canSyncProductPrice} loading={priceSyncState.loading}>
+                        <UiActionButton tone="primary" size="lg" block onClick={syncPriceToPresta} disabled={!hiCan("insight.prices") || (!canSyncProductPrice)} loading={priceSyncState.loading}>
                           {priceSyncCtaLabel}
                         </UiActionButton>
                       </div>
@@ -6379,7 +6393,7 @@ function ProductModal({
                   <UiActionButton tone="primary" size="lg" block onClick={syncStockToPresta} disabled={!canSyncProductStock} loading={stockSyncState.loading}>
                     {stockSyncCtaLabel}
                   </UiActionButton>
-                  <UiActionButton tone="primary" size="lg" block onClick={syncPriceToPresta} disabled={!canSyncProductPrice} loading={priceSyncState.loading}>
+                  <UiActionButton tone="primary" size="lg" block onClick={syncPriceToPresta} disabled={!hiCan("insight.prices") || (!canSyncProductPrice)} loading={priceSyncState.loading}>
                     {priceSyncCtaLabel}
                   </UiActionButton>
                   <UiFeedback tone={hasStockMismatch ? "warning" : "info"}>
@@ -6447,7 +6461,7 @@ function ProductModal({
                         <UiActionButton tone="secondary" size="lg" onClick={generateCopyFromAi} loading={copyAiState.loading}>
                           {copyAiState.loading ? "Génération IA..." : "Générer IA"}
                         </UiActionButton>
-                        <UiActionButton tone="primary" size="lg" onClick={syncCopyToPresta} disabled={!product?.presta} loading={copySyncState.loading}>
+                        <UiActionButton tone="primary" size="lg" onClick={syncCopyToPresta} disabled={!hiCan("insight.products.edit") || (!product?.presta)} loading={copySyncState.loading}>
                           {copySyncState.loading ? "Synchronisation..." : "Synchroniser le texte"}
                         </UiActionButton>
                       </div>
@@ -6491,7 +6505,7 @@ function ProductModal({
                             <select
                               value={toNum(product?.taxRulesGroupId || 0)}
                               onChange={(e) => updateTaxRuleGroup(e.target.value)}
-                              disabled={taxRateState.loading}
+                              disabled={!hiCan("insight.prices") || (taxRateState.loading)}
                               style={{ height: 42, borderRadius: 14, border: "1px solid rgba(203,213,225,.95)", padding: "0 12px", fontSize: 12, fontFamily: "inherit", background: "#fff", color: "#334155" }}
                             >
                               <option value={0}>Aucune taxe sélectionnée</option>
@@ -6535,7 +6549,7 @@ function ProductModal({
                                 <input value={manualPriceHt} readOnly placeholder="0" style={{ height: 42, borderRadius: 14, border: "1px solid rgba(203,213,225,.95)", padding: "0 12px", fontSize: 12, fontFamily: "inherit", background: "#f8fafc", color: "#64748b" }} />
                               </label>
                             </div>
-                            <UiActionButton tone="primary" size="lg" block onClick={applyManualPrestaPrice} loading={manualPriceApplyState.loading}>
+                            <UiActionButton tone="primary" size="lg" block disabled={!hiCan("insight.prices")} onClick={applyManualPrestaPrice} loading={manualPriceApplyState.loading}>
                               {manualPriceApplyState.loading ? "Mise à jour..." : "Appliquer le prix sur PrestaShop"}
                             </UiActionButton>
                             {manualPriceApplyState.error && <UiFeedback tone="error">{manualPriceApplyState.error}</UiFeedback>}
@@ -6552,7 +6566,7 @@ function ProductModal({
                         <input type="checkbox" checked={publishToPresta} onChange={(e) => setPublishToPresta(e.target.checked)} />
                         Publier sur PrestaShop
                       </label>
-                      <UiActionButton tone="secondary" size="lg" block onClick={syncPublishToPresta} disabled={!product?.presta} loading={publishState.loading}>
+                      <UiActionButton tone="secondary" size="lg" block onClick={syncPublishToPresta} disabled={!hiCan("insight.products.publish") || (!product?.presta)} loading={publishState.loading}>
                         {publishState.loading ? "Mise à jour..." : "Mettre à jour publication"}
                       </UiActionButton>
                       {publishState.error && <UiFeedback tone="error">{publishState.error}</UiFeedback>}
@@ -6563,7 +6577,7 @@ function ProductModal({
                         size="lg"
                         block
                         onClick={syncDesignationToPresta}
-                        disabled={!String(product?.sageDesignation || product?.name || "").trim()}
+                        disabled={!hiCan("insight.products.edit") || (!String(product?.sageDesignation || product?.name || "").trim())}
                         loading={designationSyncState.loading}
                       >
                         {designationSyncState.loading ? "Synchronisation..." : "Synchroniser désignation Sage"}
@@ -6584,7 +6598,7 @@ function ProductModal({
                       ) : (
                         <UiFeedback tone="warning">Catégories PrestaShop non chargées.</UiFeedback>
                       )}
-                      <UiActionButton tone="secondary" size="lg" block onClick={syncCategoryToPresta} disabled={!product?.presta} loading={categoryState.loading}>
+                      <UiActionButton tone="secondary" size="lg" block onClick={syncCategoryToPresta} disabled={!hiCan("insight.products.edit") || (!product?.presta)} loading={categoryState.loading}>
                         {categoryState.loading ? "Mise à jour..." : "Mettre à jour catégorie"}
                       </UiActionButton>
                       {categoryState.error && <UiFeedback tone="error">{categoryState.error}</UiFeedback>}
@@ -6594,7 +6608,7 @@ function ProductModal({
 
                   {product?.presta && (
                     <GlassSection title="Danger zone" subtitle="Suppression contrôlée du produit web.">
-                      <UiActionButton tone="danger" size="lg" block onClick={deleteProductOnPresta} loading={deleteState.loading}>
+                      <UiActionButton tone="danger" size="lg" block disabled={!hiCan("insight.products.delete")} onClick={deleteProductOnPresta} loading={deleteState.loading}>
                         {deleteState.loading ? "Suppression..." : "Supprimer sur PrestaShop"}
                       </UiActionButton>
                       {deleteState.error && <UiFeedback tone="error" style={{ marginTop: 10 }}>{deleteState.error}</UiFeedback>}
@@ -6614,7 +6628,7 @@ function ProductModal({
                       <select
                         value={toNum(product?.taxRulesGroupId || 0)}
                         onChange={(e) => updateTaxRuleGroup(e.target.value)}
-                        disabled={taxRateState.loading || !product?.presta}
+                        disabled={!hiCan("insight.prices") || (taxRateState.loading || !product?.presta)}
                         style={{ height: 34, fontSize: 11, padding: "0 8px", borderRadius: 6, border: "1px solid rgba(203,213,225,.95)", background: "#fff", color: "#334155", fontFamily: "inherit" }}
                       >
                         <option value={0}>Sélectionner...</option>
@@ -6657,7 +6671,7 @@ function ProductModal({
                         Référence (optionnel)
                         <input value={addDeclinationState.reference} onChange={(e) => setAddDeclinationState(prev => ({ ...prev, reference: e.target.value }))} style={{ fontSize: 11, fontFamily: "'DM Mono',monospace", padding: "5px 8px", borderRadius: 6, border: "1px solid rgba(203,213,225,.95)", width: 130 }} />
                       </label>
-                      <UiActionButton tone="primary" size="sm" onClick={submitAddDeclination} disabled={addDeclinationState.loading}>
+                      <UiActionButton tone="primary" size="sm" onClick={submitAddDeclination} disabled={!hiCan("insight.combinations.create") || (addDeclinationState.loading)}>
                         {addDeclinationState.loading ? "Ajout..." : "Ajouter"}
                       </UiActionButton>
                       <UiActionButton tone="ghost" size="sm" onClick={() => setAddDeclinationState({ open: false, selected: null, reference: "", priceImpactHt: "0", quantity: "0", loading: false, error: "", success: "" })}>
@@ -6732,7 +6746,7 @@ function ProductModal({
                                   <button
                                     type="button"
                                     onClick={() => saveCombinationEdit(v)}
-                                    disabled={!!rowState.loading}
+                                    disabled={!hiCan("insight.combinations.edit") || (!!rowState.loading)}
                                     style={{ fontSize: 10, padding: "4px 8px", borderRadius: 6, border: "1px solid #3b82f6", background: "#eff6ff", color: "#3b82f6", fontWeight: 700, cursor: rowState.loading ? "not-allowed" : "pointer" }}
                                   >
                                     {rowState.loading ? "..." : "Enregistrer"}
@@ -6741,7 +6755,7 @@ function ProductModal({
                                 <button
                                   type="button"
                                   onClick={() => deleteCombination(v)}
-                                  disabled={!!rowState.loading}
+                                  disabled={!hiCan("insight.combinations.delete") || (!!rowState.loading)}
                                   title="Supprimer cette déclinaison"
                                   style={{ fontSize: 12, padding: "4px 8px", borderRadius: 6, border: "1px solid rgba(239,68,68,.4)", background: "#fff", color: "#ef4444", cursor: rowState.loading ? "not-allowed" : "pointer" }}
                                 >
@@ -6756,7 +6770,7 @@ function ProductModal({
                                 name="combo-default-desktop"
                                 checked={!!v.isDefault}
                                 onChange={() => setCombinationDefault(v)}
-                                disabled={!!rowState.loading}
+                                disabled={!hiCan("insight.combinations.edit") || (!!rowState.loading)}
                               />
                             </td>
                           </tr>
@@ -7008,7 +7022,7 @@ function ProductModal({
                   size="lg"
                   block
                   onClick={syncPriceToPresta}
-                  disabled={!canSyncProductPrice}
+                  disabled={!hiCan("insight.prices") || (!canSyncProductPrice)}
                   loading={priceSyncState.loading}
                   title="Synchroniser le prix PrestaShop depuis le prix Sage"
                 >
@@ -7174,7 +7188,7 @@ function ProductModal({
                 </button>
                 <button
                   onClick={syncCopyToPresta}
-                  disabled={copySyncState.loading || !product?.presta}
+                  disabled={!hiCan("insight.products.edit") || (copySyncState.loading || !product?.presta)}
                   style={{flex:1,padding:"8px 10px",borderRadius:8,border:`1px solid ${T.bronze}55`,background:(!product?.presta || copySyncState.loading)?"#f5f6f8":T.bronze+"15",color:(!product?.presta || copySyncState.loading)?T.ivoryMuted:T.bronzeLight,fontSize:11,fontWeight:700,cursor:(!product?.presta || copySyncState.loading)?"not-allowed":"pointer"}}
                 >
                   {copySyncState.loading ? "Sync texte..." : "Synchroniser texte PrestaShop"}
@@ -7213,7 +7227,7 @@ function ProductModal({
                 <div style={{marginTop:8}}>
                   <button
                     onClick={syncPublishToPresta}
-                    disabled={publishState.loading}
+                    disabled={!hiCan("insight.products.publish") || (publishState.loading)}
                     style={{
                       width:"100%",
                       padding:"8px",
@@ -7233,7 +7247,7 @@ function ProductModal({
                   {publishState.success && <div style={{marginTop:6,fontSize:11,color:T.green}}>{publishState.success}</div>}
                   <button
                     onClick={deleteProductOnPresta}
-                    disabled={deleteState.loading}
+                    disabled={!hiCan("insight.products.delete") || (deleteState.loading)}
                     style={{
                       width:"100%",
                       marginTop:8,
@@ -7257,7 +7271,7 @@ function ProductModal({
               <div style={{marginTop:8}}>
                 <button
                   onClick={syncDesignationToPresta}
-                  disabled={designationSyncState.loading || !String(product?.sageDesignation || product?.name || "").trim()}
+                  disabled={!hiCan("insight.products.edit") || (designationSyncState.loading || !String(product?.sageDesignation || product?.name || "").trim())}
                   style={{
                     width:"100%",
                     padding:"8px",
@@ -7294,7 +7308,7 @@ function ProductModal({
                   <div style={{marginTop:8}}>
                     <button
                       onClick={syncCategoryToPresta}
-                      disabled={categoryState.loading}
+                      disabled={!hiCan("insight.products.edit") || (categoryState.loading)}
                       style={{
                         width:"100%",
                         padding:"8px",
@@ -14490,7 +14504,7 @@ function ProductsModule({
                                 {p?.presta ? (
                                   <button
                                     onClick={() => pushGeneratedDescription(p)}
-                                    disabled={pushState.loading || !(gen.recap || gen.desc)}
+                                    disabled={!hiCan("insight.products.edit") || (pushState.loading || !(gen.recap || gen.desc))}
                                     style={{padding:"5px 8px",borderRadius:8,border:"none",background:(gen.recap || gen.desc) ? T.green : T.border,color:"#fff",fontSize:10,fontWeight:700,cursor:(pushState.loading || !(gen.recap || gen.desc))?"not-allowed":"pointer"}}
                                   >
                                     {pushState.loading ? "Envoi..." : "Envoyer"}
@@ -14498,7 +14512,7 @@ function ProductsModule({
                                 ) : (
                                   <button
                                     onClick={() => createProductFromMissingDescription(p)}
-                                    disabled={createState.loading || !(gen.recap || gen.desc)}
+                                    disabled={!hiCan("insight.products.sync") || (createState.loading || !(gen.recap || gen.desc))}
                                     title="Crée la fiche sur PrestaShop (non publiée) avec la description générée"
                                     style={{padding:"5px 8px",borderRadius:8,border:"none",background:(gen.recap || gen.desc) ? "#7c3aed" : T.border,color:"#fff",fontSize:10,fontWeight:700,cursor:(createState.loading || !(gen.recap || gen.desc))?"not-allowed":"pointer"}}
                                   >
@@ -14876,7 +14890,7 @@ function ProductsModule({
               </button>
               <button
                 onClick={confirmColorSyncToPresta}
-                disabled={colorSyncModal.loading || !!colorSyncModal.error || colorSyncSendState.loading || !colorSyncModal.sizes.length}
+                disabled={!hiCan("insight.products.sync") || (colorSyncModal.loading || !!colorSyncModal.error || colorSyncSendState.loading || !colorSyncModal.sizes.length)}
                 style={{padding:"7px 14px",borderRadius:8,border:"none",background:colorSyncModal.sizes.length ? T.bronze : T.border,color:"#fff",fontSize:12,fontWeight:700,cursor:(colorSyncModal.loading || colorSyncSendState.loading || !colorSyncModal.sizes.length)?"not-allowed":"pointer"}}
               >
                 {colorSyncSendState.loading ? "Création..." : "Créer la fiche PrestaShop"}
@@ -15105,7 +15119,7 @@ function ProductsModule({
               </button>
               <button
                 onClick={confirmGroupSyncToPresta}
-                disabled={groupSyncSendState.loading || !groupSyncModal.variants.length}
+                disabled={!hiCan("insight.products.sync") || (groupSyncSendState.loading || !groupSyncModal.variants.length)}
                 style={{padding:"7px 14px",borderRadius:8,border:"none",background:groupSyncModal.variants.length ? T.bronze : T.border,color:"#fff",fontSize:12,fontWeight:700,cursor:(groupSyncSendState.loading || !groupSyncModal.variants.length)?"not-allowed":"pointer"}}
               >
                 {groupSyncSendState.loading
@@ -17235,7 +17249,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
             />
             <button
               onClick={createPromoDraftBatch}
-              disabled={promoBatchState.loading || promoDrafts.filter((d) => d?.selected !== false).length === 0}
+              disabled={!hiCan("insight.promotions.create") || (promoBatchState.loading || promoDrafts.filter((d) => d?.selected !== false).length === 0)}
               style={{padding:"7px 10px",borderRadius:9,border:"none",background:promoUi.green,color:"#fff",fontSize:11,fontWeight:700,cursor:promoBatchState.loading?"not-allowed":"pointer",opacity:promoBatchState.loading?0.7:1,boxShadow:"0 2px 8px rgba(5,150,105,.25)"}}
             >
               {promoBatchState.loading ? "Création..." : "Créer promos + sync prix"}
@@ -40462,7 +40476,7 @@ function ServicesModule({
         <div style={{display:"grid",gridTemplateColumns:"repeat(4,minmax(140px,1fr))",gap:8,marginBottom:8}}>
           <button
             onClick={saveEmailReportConfig}
-            disabled={emailReportState.saving}
+            disabled={!hiCan("insight.report.config") || (emailReportState.saving)}
             style={{padding:"8px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"#eef6ff",color:T.blue,fontSize:12,cursor:emailReportState.saving?"wait":"pointer",fontWeight:700}}
           >
             {emailReportState.saving ? "Enregistrement..." : "Enregistrer"}
@@ -40476,14 +40490,14 @@ function ServicesModule({
           </button>
           <button
             onClick={()=>sendEmailReportAction("send-test")}
-            disabled={emailReportState.sending}
+            disabled={!hiCan("insight.report.send") || (emailReportState.sending)}
             style={{padding:"8px 10px",borderRadius:8,border:"1px solid rgba(120,196,255,0.35)",background:"rgba(120,196,255,0.12)",color:"#3d88d9",fontSize:12,cursor:emailReportState.sending?"wait":"pointer",fontWeight:700}}
           >
             Email test
           </button>
           <button
             onClick={()=>sendEmailReportAction("send-now")}
-            disabled={emailReportState.sending}
+            disabled={!hiCan("insight.report.send") || (emailReportState.sending)}
             style={{padding:"8px 10px",borderRadius:8,border:"1px solid rgba(96,211,148,0.35)",background:"rgba(96,211,148,0.12)",color:"#2e9a63",fontSize:12,cursor:emailReportState.sending?"wait":"pointer",fontWeight:700}}
           >
             Envoyer maintenant
@@ -40499,7 +40513,7 @@ function ServicesModule({
         <div style={{marginTop:8,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
           <button
             onClick={pushToCahierNow}
-            disabled={cahierPushState.pushing}
+            disabled={!hiCan("insight.report.send") || (cahierPushState.pushing)}
             style={{padding:"8px 10px",borderRadius:8,border:"1px solid rgba(175,134,78,0.4)",background:"rgba(175,134,78,0.1)",color:"#7c5b0f",fontSize:12,cursor:cahierPushState.pushing?"wait":"pointer",fontWeight:700}}
           >
             {cahierPushState.pushing ? "Push en cours (~1 min)..." : "Pousser vers le Cahier"}
@@ -40545,7 +40559,7 @@ function ServicesModule({
                     <td style={{padding:"7px 8px"}}>
                       <button
                         onClick={()=>sendEmailReportAction("send-now", { day: String(row?.daySql || "") })}
-                        disabled={emailReportState.sending || !String(row?.daySql || "").trim()}
+                        disabled={!hiCan("insight.report.send") || (emailReportState.sending || !String(row?.daySql || "").trim())}
                         style={{height:24,padding:"0 8px",borderRadius:8,border:"1px solid rgba(96,211,148,0.35)",background:"rgba(96,211,148,0.12)",color:"#2e9a63",fontSize:10,cursor:(emailReportState.sending || !String(row?.daySql || "").trim())?"not-allowed":"pointer",fontWeight:700,opacity:(emailReportState.sending || !String(row?.daySql || "").trim())?0.7:1}}
                       >
                         Envoyer
@@ -40857,8 +40871,9 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
     setDirty(true);
   };
   const toggleMenu = (menuId, checked) => {
-    const base = new Set(menusForAccount(current));
+    const base = new Set(menusForAccount(current, roles[current?.role]?.menus));
     if (checked) base.add(menuId); else base.delete(menuId);
+    if (menuId === "daycash") { if (checked) base.delete("no-daycash"); else base.add("no-daycash"); }
     patch({ menus: [...base] });
   };
   const save = async () => {
@@ -40915,7 +40930,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
   const roleEntries = Object.entries(roles);
   const isNew = current && (!!current._key || !savedNames.has(current.username));
   const currentIsAdmin = roleIsAdmin(current?.role);
-  const currentMenus = new Set(menusForAccount(current));
+  const currentMenus = new Set(menusForAccount(current, roles[current?.role]?.menus));
   const hasPwd = current && current.auth === "local" && current.hasPassword;
   const removePin = async () => {
     if (!current || isNew || !current.hasPin) return;
@@ -40999,7 +41014,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
       ) : accTab === "imprimantes" ? (
         <PrintersAdmin apiBase={API_BASE} users={users} roles={roles} />
       ) : accTab === "roles" ? (
-        <AccessRolesEditor roles={roles} users={users} applications={accessMetadata.applications} permissions={accessMetadata.permissions} onChange={next=>{setRoles(next);setDirty(true);}} />
+        <AccessRolesEditor roles={roles} users={users} applications={accessMetadata.applications} permissions={accessMetadata.permissions} menuOptions={menuAccessOptions} menusOfRole={menusOfRole} onChange={next=>{setRoles(next);setDirty(true);}} />
       ) : (accDetail && current) ? (
         <>
           <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
@@ -41141,7 +41156,8 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
               </>);
             })()}
           </AdmCard>
-          <AdmCard title="Menus House Insight visibles" sub={currentIsAdmin ? "Le rôle Administrateur voit toujours tous les menus." : (!Array.isArray(current.menus) ? "Menus par défaut du rôle : cochez ou décochez pour les personnaliser." : "")}>
+          <AdmCard title="Menus House Insight visibles" sub={currentIsAdmin ? "Le rôle Administrateur voit toujours tous les menus." : (!Array.isArray(current.menus) ? "Menus du rôle : cochez ou décochez pour les personnaliser pour ce compte." : "Menus propres à ce compte : ceux du rôle ne s’appliquent pas.")}
+            right={!currentIsAdmin && Array.isArray(current.menus) ? <AdmBtn onClick={() => patch({ menus: null })}>Reprendre les menus du rôle</AdmBtn> : null}>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(190px,1fr))",gap:"14px 24px"}}>
               {menuAccessOptions.map(opt => (
                 <AdmCheck key={opt.id} checked={currentIsAdmin || currentMenus.has(opt.id)} disabled={currentIsAdmin} onChange={v => toggleMenu(opt.id, v)} label={opt.label} />
@@ -43591,17 +43607,22 @@ const isTabletSidebarWidth = () => typeof window !== "undefined" && window.inner
 const webDesktopSidebarKey = () => (isTabletSidebarWidth() ? `${WEB_DESKTOP_SIDEBAR_COLLAPSED_KEY}:tablet` : WEB_DESKTOP_SIDEBAR_COLLAPSED_KEY);
 const LIVE_BOOT_SNAPSHOT_STORAGE_KEY = "hubmarketing:live-boot-snapshot:v1";
 const LIVE_BOOT_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
-// Menus d'un compte House Insight dont l'administrateur n'a pas encore choisi les menus (par rôle).
+// Menus d'un rôle dont l'administrateur n'a pas encore choisi les menus.
 const DEFAULT_MENUS_BY_ROLE = {
   gerant: ["home", "products", "inventory", "purchases", "sales", "arrivals", "reporting", "labels"],
   vendeur: ["home", "products", "labels"],
   lecture: ["home", "products", "sales"],
 };
 const DEFAULT_MENUS_FALLBACK = ["home", "products"];
-const menusForAccount = (account) => {
-  if (Array.isArray(account?.menus)) return account.menus.map(v => String(v));
-  return DEFAULT_MENUS_BY_ROLE[String(account?.role || "")] || DEFAULT_MENUS_FALLBACK;
-};
+// Encaissement du jour : ajouté après les autres menus, il suit les Ventes tant que personne ne l'a décoché.
+// « no-daycash » mémorise ce choix dans les menus propres à un compte, dont les anciens n'ont pas ce menu.
+const withDayCash = (ids) => (ids.includes("sales") && !ids.includes("daycash") && !ids.includes("no-daycash") ? [...ids, "daycash"] : ids);
+const menusOfRole = (roleId, role) => (Array.isArray(role?.menus)
+  ? role.menus.map(v => String(v))
+  : withDayCash(DEFAULT_MENUS_BY_ROLE[String(roleId || "")] || DEFAULT_MENUS_FALLBACK));
+const menusForAccount = (account, roleMenus = account?.roleMenus) => (Array.isArray(account?.menus)
+  ? withDayCash(account.menus.map(v => String(v)))
+  : menusOfRole(account?.role, { menus: roleMenus }));
 
 // ── Mode standalone : fenêtre dédiée à un seul module ────────────────────────
 const resolveStandaloneModuleFromLocation = () => {
@@ -44053,7 +44074,11 @@ export default function App() {
   const [productContextMenu, setProductContextMenu] = useState({ open: false, x: 0, y: 0, product: null });
   const [globalProductModal, setGlobalProductModal] = useState(null);
   // Fiche produit latérale (gauche), ouverte depuis n'importe quel écran ; la modale complète reste accessible depuis le panneau.
-  const [productSheet, setProductSheet] = useState(null);
+  const [productSheet, setProductSheetState] = useState(null);
+  const setProductSheet = useCallback((next) => {
+    if (next && !hiCan("insight.products.view")) { showRightDenied(PRODUCT_DETAIL_DENIED); return; }
+    setProductSheetState(next);
+  }, []);
   const syncInFlightRef = useRef(false);
   const hasLiveDataRef = useRef(false);
   const bootSnapshotHydratedRef = useRef(false);
@@ -44176,6 +44201,7 @@ export default function App() {
   const setRuptureExclusions = useCallback((refKeys = [], excluded = true) => {
     const keys = [...new Set((refKeys || []).map(normalizeRuptureRefKey).filter(Boolean))];
     if (!keys.length) return;
+    if (!hiCan("insight.exclusions")) { showRightDenied(); return; }
     const nextSet = new Set(ruptureExcludeRefsRef.current || []);
     keys.forEach((k) => (excluded ? nextSet.add(k) : nextSet.delete(k)));
     applyRuptureExcludeSet(nextSet);
@@ -44199,7 +44225,7 @@ export default function App() {
         const serverSet = new Set(json.refs.map(normalizeRuptureRefKey).filter(Boolean));
         // Migration : les exclusions faites avant sur ce navigateur sont envoyées au serveur.
         const localOnly = [...(ruptureExcludeRefsRef.current || [])].filter((k) => !serverSet.has(k));
-        if (localOnly.length) {
+        if (localOnly.length && hiCan("insight.exclusions")) {
           localOnly.forEach((k) => serverSet.add(k));
           fetch(`${API_BASE}/system/rupture-exclusions`, {
             method: "POST",
@@ -46111,6 +46137,7 @@ export default function App() {
   // Profil = compte House Insight connecté (renvoyé par le serveur avec la session).
   // Sans compte (poste serveur, ou connexion désactivée par l'administrateur) : accès complet comme avant.
   const sessionProfile = authSessionState.profile || null;
+  setHiRights(sessionProfile); // avant le rendu des modules, qui grisent leurs boutons avec hiCan()
   const currentProfile = useMemo(() => {
     if (!sessionProfile) return { id: "admin", name: authSessionState.username || "Administrateur", isAdmin: true, menus: MENU_ACCESS_OPTIONS.map(m => m.id) };
     return {
@@ -46132,8 +46159,6 @@ export default function App() {
   );
   const allowedMenuIds = useMemo(() => {
     const next = new Set(profileAllowedMenuIds);
-    // Encaissement du jour : ouvert d'office à qui voit les Ventes (comptes existants sans ce menu coché).
-    if (next.has("sales")) next.add("daycash");
     runtimeHiddenModuleIds.forEach((id) => next.delete(id));
     next.add("profiles");
     return next;

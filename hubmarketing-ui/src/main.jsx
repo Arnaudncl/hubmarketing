@@ -1,5 +1,6 @@
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { watchRightDenials } from './rights.js'
 import './index.css'
 import '@fortawesome/fontawesome-free/css/all.min.css'
 import './styles/dashboard-visual-overrides.css'
@@ -73,6 +74,7 @@ function VersionSwitchButton() {
 // Appli installable (PWA) : service worker partagé /sw.js, bouton « Installer », diagnostic ?pwa=diag.
 if (import.meta.env.PROD) initPwa()
 
+watchRightDenials()
 const root = createRoot(document.getElementById('root'))
 
 if (getStandaloneModule() === 'bulle') {
