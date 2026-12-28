@@ -20619,6 +20619,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           total={totalS}
           totalN1={totalSageN1}
           totalPresta={totalP}
+          totalPrestaN1={windowRowsN1.reduce((s, d) => s + (d?.prestaAmount || 0), 0)}
           selectedMonth={selectedYearMonth}
           onSelectMonth={setSelectedYearMonth}
           range={salesRangeIso}
@@ -20626,10 +20627,11 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           day={{ label: dayCashLabel, detail: dayCashDetail }}
           onOpenPayments={openPaymentsBreakdown}
           onOpenSage={() => openOrdersBreakdown("sage")}
+          onOpenWeb={() => openOrdersBreakdown("web")}
           onOpenSegments={() => setSalesSegmentModalOpen(true)}
           onOpenLive={openSalesLiveDashboard}
           topSales={topSales.map(p => ({ ...p, name: mojibakeFix(p.name) }))}
-          dormant={dormant.map(p => ({ ...p, name: mojibakeFix(p.name) }))}
+          fixText={mojibakeFix}
           customCards={customKpiSection}
         />
       )}

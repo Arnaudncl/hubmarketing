@@ -1,0 +1,74 @@
+/* Bilan vendeur : mise en page du modèle PDF fourni. */
+.sf { --sf-ink: #221f2e; --sf-muted: #6e6b7b; --sf-pink: #c2006d; --sf-prior: #b0adbb; --sf-soft: #f5f4f8; --sf-line: #e9e7ee; container-type: inline-size; background: #fff; color: var(--sf-ink); font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; line-height: 1.35; padding: 8px 8px 4px; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.sc-root .sf h2 { margin: 0; font-family: inherit; font-size: 32px; font-weight: 700; line-height: 1.1; letter-spacing: -.3px; }
+.sc-root .sf h3 { margin: 0; font-size: 19px; font-weight: 700; display: flex; align-items: center; gap: 12px; }
+.sf h3::before { content: ""; width: 5px; height: 20px; border-radius: 3px; background: var(--sf-pink); }
+.sc-root .sf p { margin: 0; color: inherit; }
+
+.sf-header { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.sf-initials { width: 60px; height: 60px; border-radius: 14px; background: #fce4f1; color: var(--sf-pink); display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 700; }
+.sf-who span { display: block; font-size: 12px; font-weight: 700; color: var(--sf-pink); }
+.sf-period { margin-left: auto; text-align: right; }
+.sf-period b { display: block; font-size: 17px; }
+.sf-period span { color: var(--sf-muted); }
+
+.sf-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 24px; }
+.sf-kpi { background: var(--sf-soft); border-radius: 14px; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; }
+.sf-kpi > span { font-size: 14px; color: var(--sf-muted); }
+.sf-kpi strong { font-size: clamp(22px, 4cqi, 31px); font-weight: 700; line-height: 1.15; white-space: nowrap; }
+.sf-kpi > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--sf-muted); }
+.sf-kpi.main { background: var(--sf-ink); color: #fff; }
+.sf-kpi.main > span, .sf-kpi.main > div { color: #d9d7e2; }
+
+.sf-pill { display: inline-block; min-width: 74px; text-align: center; padding: 3px 8px; border-radius: 7px; background: var(--sf-soft); color: var(--sf-muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.sf-pill.up { background: #e3f5ee; color: #0f7351; }
+.sf-pill.down { background: #fcebed; color: #b32d42; }
+
+.sc-root .sf p.sf-margin { display: flex; align-items: baseline; flex-wrap: wrap; gap: 16px; padding: 16px 2px; border-bottom: 1px solid var(--sf-line); }
+.sf-margin em { font-style: normal; font-weight: 700; font-size: 15px; color: var(--sf-pink); }
+.sf-margin span { color: var(--sf-muted); margin-left: 14px; }
+
+.sf section { padding: 18px 0; border-bottom: 1px solid var(--sf-line); }
+.sf-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.sf-title > span { color: var(--sf-muted); }
+.sf-legend { display: inline-flex; align-items: center; gap: 8px; color: var(--sf-muted); }
+.sf-legend i { width: 20px; height: 7px; border-radius: 4px; background: var(--sf-pink); }
+.sf-legend i.before { background: var(--sf-prior); margin-left: 20px; }
+
+.sf-family { display: grid; grid-template-columns: 190px minmax(60px, 1fr) 120px 82px; align-items: center; gap: 14px; min-height: 33px; font-weight: 600; }
+.sf-family > :nth-child(3), .sf-family > :nth-child(4) { text-align: right; white-space: nowrap; }
+.sf-family.head, .sc-root .sf th { font-size: 11.5px; font-weight: 700; color: var(--sf-muted); }
+.sf-bars { display: flex; flex-direction: column; gap: 2px; }
+.sf-bars i { display: block; height: 7px; min-width: 2px; border-radius: 4px; background: var(--sf-pink); }
+.sf-bars i.before { height: 4px; background: var(--sf-prior); }
+
+.sf-articles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: column; column-gap: 28px; }
+.sf-articles li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--sf-line); }
+.sf-articles li > b { white-space: nowrap; }
+.sf-articles div b { display: block; font-weight: 600; }
+.sf-articles div span { font-size: 12px; color: var(--sf-muted); }
+.sf-rank { width: 28px; height: 28px; border-radius: 8px; background: var(--sf-soft); color: var(--sf-muted); display: flex; align-items: center; justify-content: center; font-weight: 700; }
+.sf-rank.top { background: #fce4f1; color: var(--sf-pink); }
+
+.sf-monthly { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); gap: 32px; align-items: start; }
+.sf-chart { display: flex; gap: 8px; height: 160px; margin-top: 12px; }
+.sf-chart > div { flex: 1; display: flex; flex-direction: column; gap: 8px; text-align: center; color: var(--sf-muted); }
+.sf-chart span { flex: 1; display: flex; align-items: flex-end; justify-content: center; gap: 3px; }
+.sf-chart i { width: 40%; max-width: 15px; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--sf-pink); }
+.sf-chart i.before { background: var(--sf-prior); }
+.sc-root .sf table { width: 100%; border-collapse: collapse; }
+.sc-root .sf th, .sc-root .sf td { border: 0; padding: 4px 0 4px 10px; text-align: right; white-space: nowrap; }
+.sc-root .sf th:first-child, .sc-root .sf td:first-child { text-align: left; padding-left: 0; font-weight: 700; }
+.sc-root .sf td { color: var(--sf-muted); }
+.sc-root .sf td:first-child, .sc-root .sf td b { color: var(--sf-ink); }
+.sc-root .sf .sf-flat .sf-pill { background: none; min-width: 0; padding: 0; }
+.sc-root .sf p.sf-foot { padding-top: 12px; font-size: 12px; color: var(--sf-muted); }
+
+/* La fiche suit la largeur du panneau, pas celle de l'écran. */
+@container (max-width: 640px) {
+  .sf-kpis, .sf-monthly { grid-template-columns: minmax(0, 1fr); }
+  .sf-articles { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); grid-template-rows: none !important; }
+  .sf-family { grid-template-columns: minmax(0, 1fr) 110px 82px; }
+  .sf-family > :nth-child(2) { display: none; }
+  .sf-period { margin-left: 0; text-align: left; }
+}

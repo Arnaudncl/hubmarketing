@@ -3,6 +3,45 @@
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const text = (v) => String(v ?? '').trim();
 
+// Ventes PrestaShop d'une période : commandes validées de la boutique, articles et modes de paiement.
+export function summarizeWebOrders(orders, { from, to, shopId = '' }) {
+  const payments = new Map();
+  const articles = new Map();
+  const totals = { orders: 0, amountHt: 0, qty: 0 };
+  (orders || []).forEach((order) => {
+    const day = text(order?.date_add).slice(0, 10);
+    if (text(order?.valid) !== '1' || day < from || day > to) return;
+    if (shopId && text(order?.id_shop) !== String(shopId)) return;
+    // Même montant que le CA mensuel PrestaShop.
+    const amountHt = num(order.total_paid_tax_excl || order.total_products);
+    totals.orders += 1;
+    totals.amountHt += amountHt;
+    const label = text(order.payment) || 'Non précisé';
+    const payment = payments.get(label) || { label, orders: 0, amountHt: 0 };
+    payment.orders += 1;
+    payment.amountHt += amountHt;
+    payments.set(label, payment);
+    const rows = order?.associations?.order_rows?.order_row || order?.associations?.order_rows || [];
+    [].concat(rows).forEach((row) => {
+      const qty = num(row?.product_quantity);
+      const ref = text(row?.product_reference);
+      const designation = text(row?.product_name) || ref;
+      const key = ref.toUpperCase() || designation;
+      if (!key || qty <= 0) return;
+      const article = articles.get(key) || { ref, designation, qty: 0, amountHt: 0 };
+      article.qty += qty;
+      article.amountHt += qty * num(row.unit_price_tax_excl || row.product_price);
+      totals.qty += qty;
+      articles.set(key, article);
+    });
+  });
+  return {
+    ...totals,
+    payments: [...payments.values()].sort((a, b) => b.amountHt - a.amountHt),
+    articles: [...articles.values()].sort((a, b) => b.amountHt - a.amountHt).slice(0, 10),
+  };
+}
+
 // Cases jour (0 = lundi) x heure à partir de lignes { day: 'AAAA-MM-JJ', hour, tickets, amountHt }.
 export function weekdayHourGrid(rows) {
   const cells = new Map();
@@ -46,16 +85,101 @@ export function stockSignals(rows) {
   };
 }
 
-export async function loadSalesInsights({ runQuery, runReportingQuery, tables, salesFilter, dateColumn, payments, from, to }) {
+// Même période un an plus tôt, arrêtée à aujourd'hui si la période est en cours (comparaison à dates égales).
+export function comparablePeriods(from, to, today) {
+  const yearBefore = (day) => {
+    const [y, m, d] = day.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(y - 1, m, 0)).getUTCDate();
+    return `${y - 1}-${String(m).padStart(2, '0')}-${String(Math.min(d, lastDay)).padStart(2, '0')}`;
+  };
+  const end = to > today && today >= from ? today : to;
+  return { from, to: end, previousFrom: yearBefore(from), previousTo: yearBefore(end) };
+}
+
+const between = (column, a, b) => `${column} >= CONVERT(date, @${a}, 23) AND ${column} < DATEADD(day, 1, CONVERT(date, @${b}, 23))`;
+
+// Regroupe les lignes d'un vendeur : totaux, familles, articles et mois, en N et N-1.
+export function summarizeSeller(rows, docRows, labels = new Map()) {
+  const blank = () => ({ amountHt: 0, previousHt: 0 });
+  const add = (target, row) => { target[num(row.isPrevious) ? 'previousHt' : 'amountHt'] += num(row.amountHt); };
+  const totals = { ...blank(), docs: 0, previousDocs: 0, costedHt: 0, costHt: 0 };
+  const families = new Map();
+  const articles = new Map();
+  const months = new Map();
+  (rows || []).forEach((row) => {
+    add(totals, row);
+    // Mois N-1 rangé sous le mois N correspondant.
+    const [y, m] = text(row.month).split('-').map(Number);
+    const month = `${num(row.isPrevious) ? y + 1 : y}-${String(m).padStart(2, '0')}`;
+    if (!months.has(month)) months.set(month, { month, ...blank() });
+    add(months.get(month), row);
+    const code = text(row.familyCode).toUpperCase();
+    const label = labels.get(code) || code || 'Autre';
+    if (!families.has(label)) families.set(label, { label, ...blank(), qty: 0 });
+    add(families.get(label), row);
+    if (num(row.isPrevious)) return;
+    families.get(label).qty += num(row.qty);
+    if (num(row.costHt) > 0) { totals.costedHt += num(row.amountHt); totals.costHt += num(row.costHt); }
+    const ref = text(row.ref);
+    if (!ref) return;
+    const article = articles.get(ref) || { ref, designation: text(row.designation) || ref, qty: 0, amountHt: 0 };
+    article.qty += num(row.qty);
+    article.amountHt += num(row.amountHt);
+    articles.set(ref, article);
+  });
+  (docRows || []).forEach((row) => { totals[num(row.isPrevious) ? 'previousDocs' : 'docs'] += num(row.docs); });
+  return {
+    totals: {
+      amountHt: totals.amountHt, previousHt: totals.previousHt, docs: totals.docs, previousDocs: totals.previousDocs,
+      marginPct: totals.costedHt > 0 ? ((totals.costedHt - totals.costHt) / totals.costedHt) * 100 : null,
+      costCoveragePct: totals.amountHt > 0 ? (totals.costedHt / totals.amountHt) * 100 : 0,
+    },
+    families: [...families.values()].sort((a, b) => b.amountHt - a.amountHt || b.previousHt - a.previousHt),
+    articles: [...articles.values()].sort((a, b) => b.amountHt - a.amountHt).slice(0, 10),
+    months: [...months.values()].sort((a, b) => a.month.localeCompare(b.month)),
+  };
+}
+
+export async function loadSellerDetail({ runReportingQuery, tables, salesFilter, dateColumn, sellerId, from, to, today }) {
+  const periods = comparablePeriods(from, to, today);
+  const params = { ...periods, seller: sellerId };
+  const lineFilter = salesFilter.replace(/\b(DO_Domaine|DO_Type)\b/g, 'l.$1');
+  const date = `l.${dateColumn}`;
+  const isPrevious = `CASE WHEN ${date} < CONVERT(date, @from, 23) THEN 1 ELSE 0 END`;
+  const source = `FROM ${tables.lines} l
+    JOIN ${tables.headers} h ON h.DO_Domaine = l.DO_Domaine AND h.DO_Type = l.DO_Type AND h.DO_Piece = l.DO_Piece
+    LEFT JOIN ${tables.products} a ON a.AR_Ref = l.AR_Ref
+    WHERE ${lineFilter} AND ISNULL(h.CO_No, 0) = @seller
+      AND ((${between(date, 'from', 'to')}) OR (${between(date, 'previousFrom', 'previousTo')}))`;
+  const [rows, docRows, familyRows] = await Promise.all([
+    runReportingQuery(`
+      SELECT ${isPrevious} AS isPrevious, CONVERT(varchar(7), ${date}, 23) AS month, l.AR_Ref AS ref,
+             MAX(a.AR_Design) AS designation, MAX(a.FA_CodeFamille) AS familyCode,
+             SUM(l.DL_Qte) AS qty, SUM(l.DL_MontantHT) AS amountHt,
+             SUM(l.DL_Qte * COALESCE(NULLIF(l.DL_PrixRU, 0), NULLIF(l.DL_CMUP, 0), a.AR_PrixAch, 0)) AS costHt
+      ${source}
+      GROUP BY ${isPrevious}, CONVERT(varchar(7), ${date}, 23), l.AR_Ref`, params),
+    runReportingQuery(`SELECT ${isPrevious} AS isPrevious, COUNT(DISTINCT l.DO_Piece) AS docs ${source} GROUP BY ${isPrevious}`, params),
+    runReportingQuery(`SELECT FA_CodeFamille AS code, FA_Intitule AS label FROM ${tables.families}`),
+  ]);
+  const labels = new Map((familyRows || []).map((f) => [text(f.code).toUpperCase(), text(f.label)]));
+  return { periods, ...summarizeSeller(rows, docRows, labels) };
+}
+
+export async function loadSalesInsights({ runQuery, runReportingQuery, tables, salesFilter, dateColumn, payments, from, to, today }) {
+  const periods = comparablePeriods(from, to, today);
   const lineFilter = salesFilter.replace(/\b(DO_Domaine|DO_Type)\b/g, 'l.$1');
   const inPeriod = `l.${dateColumn} >= CONVERT(date, @from, 23) AND l.${dateColumn} < DATEADD(day, 1, CONVERT(date, @to, 23))`;
   const [sellerRows, staffRows, hourRows, stockRows, saleRows, familyRows] = await Promise.all([
     runReportingQuery(`
-      SELECT h.CO_No AS sellerId, SUM(l.DL_MontantHT) AS amountHt, COUNT(DISTINCT l.DO_Piece) AS docs
+      SELECT h.CO_No AS sellerId,
+             SUM(CASE WHEN ${between(`l.${dateColumn}`, 'from', 'to')} THEN l.DL_MontantHT ELSE 0 END) AS amountHt,
+             SUM(CASE WHEN ${between(`l.${dateColumn}`, 'previousFrom', 'previousTo')} THEN l.DL_MontantHT ELSE 0 END) AS previousHt,
+             COUNT(DISTINCT CASE WHEN ${between(`l.${dateColumn}`, 'from', 'to')} THEN l.DO_Piece END) AS docs
       FROM ${tables.lines} l
       JOIN ${tables.headers} h ON h.DO_Domaine = l.DO_Domaine AND h.DO_Type = l.DO_Type AND h.DO_Piece = l.DO_Piece
-      WHERE ${lineFilter} AND ${inPeriod}
-      GROUP BY h.CO_No`, { from, to }),
+      WHERE ${lineFilter} AND ((${between(`l.${dateColumn}`, 'from', 'to')}) OR (${between(`l.${dateColumn}`, 'previousFrom', 'previousTo')}))
+      GROUP BY h.CO_No`, periods),
     // F_COLLABORATEUR n'est pas copiée dans la base de reporting.
     runQuery('SELECT CO_No AS sellerId, CO_Prenom AS firstName, CO_Nom AS lastName FROM F_COLLABORATEUR'),
     // Heure du passage en caisse : les tickets ne couvrent pas les ventes livrées puis facturées.
@@ -83,8 +207,8 @@ export async function loadSalesInsights({ runQuery, runReportingQuery, tables, s
 
   const staff = new Map((staffRows || []).map((s) => [num(s.sellerId), [text(s.firstName), text(s.lastName)].filter(Boolean).join(' ')]));
   const sellers = (sellerRows || [])
-    .map((r) => ({ id: num(r.sellerId), name: staff.get(num(r.sellerId)) || 'Sans vendeur', amountHt: num(r.amountHt), docs: num(r.docs) }))
-    .filter((r) => r.amountHt > 0)
+    .map((r) => ({ id: num(r.sellerId), name: staff.get(num(r.sellerId)) || 'Sans vendeur', amountHt: num(r.amountHt), previousHt: num(r.previousHt), docs: num(r.docs) }))
+    .filter((r) => r.amountHt > 0 || r.previousHt > 0)
     .sort((a, b) => b.amountHt - a.amountHt);
   const hours = weekdayHourGrid(hourRows);
 
@@ -98,5 +222,5 @@ export async function loadSalesInsights({ runQuery, runReportingQuery, tables, s
     stockValue: stock.get(key(row.ref))?.stockValue,
   })));
 
-  return { sellers, hours, stock: signals };
+  return { periods, sellers, hours, stock: signals };
 }

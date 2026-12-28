@@ -17,7 +17,7 @@ import selfsigned from 'selfsigned';
 import nodemailer from 'nodemailer';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
-import { loadSalesInsights } from './modules/sales-insights.js';
+import { loadSalesInsights, loadSellerDetail, summarizeWebOrders } from './modules/sales-insights.js';
 import { createPhotoshopConnectorRouter } from './modules/photoshop-connector/router.js';
 import { createAutopilotRouter } from './modules/autopilot/router.js';
 import { createRemotionRouter } from './modules/remotion/router.js';
@@ -14722,14 +14722,17 @@ Pour la rotation ou le stock dormant, croise avec <code>/api/sage/margin</code> 
 </body></html>`;
 app.get(['/aide-claude', '/aide-claude/'], (_req, res) => res.type('html').send(CLAUDE_HELP_HTML));
 
+const localIsoDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 // Vendeurs, activité par jour et heure, rotation et ruptures de l'écran Ventes (lecture seule).
 app.get('/api/sage/sales-insights', async (req, res) => {
   try {
     const from = parseIsoDayValue(req.query.from || '');
     const to = parseIsoDayValue(req.query.to || '');
     if (!from || !to || from > to) return res.status(400).json({ ok: false, source: 'sage', message: 'Période from/to invalide.' });
+    const todayIso = localIsoDay();
     const payload = await cachedFetch({
-      key: makeCacheKey('sage/sales-insights', `${from}|${to}`),
+      key: makeCacheKey('sage/sales-insights', `${from}|${to}|${todayIso}`),
       ttlMs: CACHE_TTL_MS,
       skipCache: req.query.nocache === '1',
       fetcher: () => loadSalesInsights({
@@ -14741,11 +14744,42 @@ app.get('/api/sage/sales-insights', async (req, res) => {
         dateColumn: SAGE_SALES_DATE_SQL,
         from,
         to,
+        today: todayIso,
       }),
     });
     return res.json({ ok: true, source: 'sage', from, to, ...payload });
   } catch (error) {
     return res.status(500).json({ ok: false, source: 'sage', message: error?.message || 'Analyse des ventes indisponible.' });
+  }
+});
+
+// Fiche d'un vendeur : familles, articles et mois, comparés à la même période N-1 (lecture seule).
+app.get('/api/sage/sales-seller', async (req, res) => {
+  try {
+    const from = parseIsoDayValue(req.query.from || '');
+    const to = parseIsoDayValue(req.query.to || '');
+    const sellerId = Number(req.query.seller);
+    if (!from || !to || from > to || !Number.isInteger(sellerId) || sellerId < 0) {
+      return res.status(400).json({ ok: false, source: 'sage', message: 'Vendeur ou période invalide.' });
+    }
+    const todayIso = localIsoDay();
+    const payload = await cachedFetch({
+      key: makeCacheKey('sage/sales-seller', `${sellerId}|${from}|${to}|${todayIso}`),
+      ttlMs: CACHE_TTL_MS,
+      fetcher: () => loadSellerDetail({
+        runReportingQuery,
+        tables: { lines: TABLE_SALES_LINES, headers: TABLE_DOC_HEADERS, products: TABLE_PRODUCTS, families: TABLE_FAMILIES },
+        salesFilter: SAGE_SALES_FILTER,
+        dateColumn: SAGE_SALES_DATE_SQL,
+        sellerId,
+        from,
+        to,
+        today: todayIso,
+      }),
+    });
+    return res.json({ ok: true, source: 'sage', ...payload });
+  } catch (error) {
+    return res.status(500).json({ ok: false, source: 'sage', message: error?.message || 'Fiche vendeur indisponible.' });
   }
 });
 
@@ -18992,6 +19026,26 @@ app.get('/api/prestashop/orders', async (req, res) => {
       },
     });
     res.json({ ok: true, count: orders.length, rows: orders });
+  } catch (error) {
+    res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
+  }
+});
+
+app.get('/api/prestashop/sales-summary', async (req, res) => {
+  const from = String(req.query.from || '');
+  const to = String(req.query.to || '');
+  if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))) return res.status(400).json({ ok: false, message: 'Période invalide' });
+  try {
+    const orders = await cachedFetch({
+      key: makeCacheKey('ps/orders-summary', 'all'),
+      ttlMs: CACHE_TTL_SHORT_MS,
+      skipCache: req.query.nocache === '1',
+      fetcher: async () => {
+        const data = await psGet('orders', { output_format: 'JSON', display: 'full', limit: '0,50000', sort: '[id_DESC]' });
+        return toArray(data?.prestashop?.orders?.order || data?.orders || []);
+      },
+    });
+    res.json({ ok: true, ...summarizeWebOrders(orders, { from, to, shopId: PS_SHOP_ID }) });
   } catch (error) {
     res.status(500).json({ ok: false, source: 'prestashop', message: error.message });
   }
