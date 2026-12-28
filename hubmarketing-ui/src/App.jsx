@@ -18064,6 +18064,10 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     return sortedRows.find(x => x.yearMonth === ym) || null;
   }), [windowRows, sortedRows]);
 
+  // Tous les mois de la période précédente, y compris ceux pas encore atteints cette année (objectifs).
+  const priorStart = periodMode === "calendar" ? new Date((selectedCalendarYear ?? 0) - 1, 0, 1) : new Date((selectedFiscalStartYear ?? 0) - 1, 6, 1);
+  const priorEnd = new Date(priorStart.getFullYear() + 1, priorStart.getMonth(), 1);
+  const priorRows = sortedRows.filter(r => r.monthDate && r.monthDate >= priorStart && r.monthDate < priorEnd);
   const totalS = windowRows.reduce((s, d) => s + d.sageAmount, 0);
   const totalSageN1 = windowRowsN1.reduce((s, d) => s + (d?.sageAmount || 0), 0);
   const totalP = windowRows.reduce((s, d) => s + d.prestaAmount, 0);
@@ -20616,6 +20620,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           periodLabel={periodLabel}
           rows={windowRows}
           rowsN1={windowRowsN1}
+          priorRows={priorRows}
           total={totalS}
           totalN1={totalSageN1}
           totalPresta={totalP}

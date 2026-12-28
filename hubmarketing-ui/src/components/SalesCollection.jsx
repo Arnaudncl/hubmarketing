@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import SellerSheet from "./SellerSheet.jsx";
 import { ExportMenu } from "./kpiExport.jsx";
 import { dormantStock } from "./dormantStock.js";
+import { salesGoals } from "./salesGoals.js";
 import "./SalesCollection.css";
 
 const TABS = [["synthese", "Synthèse"], ["objectifs", "Objectifs"], ["quotidien", "Quotidien"], ["analyse", "Analyse"], ["promotions", "Promotions"]];
@@ -255,34 +256,44 @@ function ChannelShare({ money, segments, onOpen }) {
   );
 }
 
-function Goals({ money, totals, insights }) {
-  const read = (key, fallback) => { try { return n(localStorage.getItem(key)) || fallback; } catch { return fallback; } };
-  const [annual, setAnnual] = useState(() => read("housePremiumAnnualGoal", 240000000));
-  const [month, setMonth] = useState(() => read("housePremiumMonthlyGoal", 20000000));
-  const save = (key, setter) => (e) => {
-    const value = n(e.target.value);
-    setter(value);
-    if (value > 0) { try { localStorage.setItem(key, String(value)); } catch { /* stockage indisponible */ } }
+// Objectifs calculés sur N-1 ; seule la progression visée est saisie, et gardée sur ce poste.
+function Goals({ money, rows, priorRows, source }) {
+  const key = `houseGoalGrowth-${source}`;
+  const [growth, setGrowth] = useState(() => { try { return localStorage.getItem(key) ?? "5"; } catch { return "5"; } });
+  const change = (e) => {
+    setGrowth(e.target.value);
+    try { localStorage.setItem(key, e.target.value); } catch { /* stockage indisponible */ }
   };
-  const line = (label, actual, target, onChange) => (
-    <div className="sc-goal">
-      <label><span>{label}</span><input type="number" min="1" step="100000" value={target || ""} onChange={onChange} /></label>
-      {target > 0 && <div className="sc-box">
-        <div className="sc-tile-line"><strong>{fmt((actual / target) * 100, 1)} %</strong><span className="sc-muted">{money(actual)} / {money(target)}</span></div>
-        <div className="sc-track"><i style={{ width: `${Math.min(100, (actual / target) * 100)}%` }} /></div>
-        <span className="sc-muted">{actual >= target ? "Objectif atteint" : `Reste ${money(target - actual)}`}</span>
-      </div>}
-    </div>
-  );
+  const goals = salesGoals(rows, priorRows, growth);
+  const long = (ym) => monthName(ym, { month: "long", year: "numeric" });
+  const rate = (actual, target) => (target > 0 ? (actual / target) * 100 : null);
+  const line = (label, { actual, target }) => {
+    const reached = rate(actual, target);
+    return (
+      <div className="sc-box" key={label}>
+        <span className="sc-muted">{label}</span>
+        <div className="sc-tile-line"><strong>{reached === null ? "N/D" : `${fmt(reached, 1)} %`}</strong><span className="sc-muted">{money(Math.round(actual))} / {money(Math.round(target))}</span></div>
+        <div className="sc-track"><i style={{ width: `${Math.min(100, reached || 0)}%` }} /></div>
+        <span className="sc-muted">{reached === null ? "Pas de vente N-1 pour fixer un objectif" : actual >= target ? "Objectif atteint" : `Reste ${money(Math.round(target - actual))}`}</span>
+      </div>
+    );
+  };
+  const sheet = () => [["Mois", "CA HT N-1", "Objectif", "Réalisé", "Atteint %"], ...goals.months.map((m) => [m.yearMonth, Math.round(m.prior), Math.round(m.target), m.actual === null ? "" : Math.round(m.actual), m.actual === null || !(m.target > 0) ? "" : Math.round(rate(m.actual, m.target) * 10) / 10])];
   return (
     <div className="sc-split">
-      <Panel title="Objectifs commerciaux" sub="Enregistrés sur ce poste" data={() => [["Objectif", "Réalisé", "Cible", "Atteint %"], ...[["Période", totals.period, annual], [totals.monthLabel, totals.month, month]].map(([k, actual, target]) => [k, Math.round(actual), target, target > 0 ? Math.round((actual / target) * 1000) / 10 : ""])]}>
-        {line("Objectif de la période", totals.period, annual, save("housePremiumAnnualGoal", setAnnual))}
-        {line(`Objectif ${totals.monthLabel}`, totals.month, month, save("housePremiumMonthlyGoal", setMonth))}
+      <Panel title="Objectifs sur N-1" sub="Même mois de l’an dernier, augmenté de la progression visée" data={sheet}
+        aside={<label className="sc-growth">Progression visée <input type="number" step="1" value={growth} onChange={change} /> %</label>}>
+        {line("Période entière", goals.period)}
+        {line("À date · mois commencés", goals.toDate)}
+        {goals.month && line(long(goals.month.yearMonth), goals.month)}
       </Panel>
-      <Panel title="À surveiller" sub={`${insights.length} point(s)`} data={() => [["Point", "Détail", "Valeur"], ...insights.map((i) => [i.title, i.text, i.value])]}>
-        {insights.map((item) => <div className="sc-row" key={item.title}><div><b>{item.title}</b><p>{item.text}</p></div><b className={item.tone}>{item.value}</b></div>)}
-        {!insights.length && <p className="sc-muted">Rien à signaler.</p>}
+      <Panel title="Objectifs par mois" sub="CA HT · mois N-1 complets" data={sheet}>
+        <div className="sc-table-wrap"><table><thead><tr>{["Mois", "N-1", "Objectif", "Réalisé", "Atteint"].map((h) => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>{goals.months.map((m) => {
+            const reached = m.actual === null ? null : rate(m.actual, m.target);
+            return <tr key={m.yearMonth}><td>{long(m.yearMonth)}</td><td>{money(Math.round(m.prior))}</td><td>{money(Math.round(m.target))}</td><td>{m.actual === null ? "—" : money(Math.round(m.actual))}</td><td className={reached === null ? "" : reached >= 100 ? "sc-up" : "sc-down"}>{reached === null ? "—" : `${fmt(reached, 1)} %`}</td></tr>;
+          })}</tbody></table></div>
+        {!goals.months.length && <p className="sc-muted">Aucune donnée N-1 pour cette période.</p>}
       </Panel>
     </div>
   );
@@ -625,7 +636,7 @@ function PaymentDonut({ payments, money }) {
 }
 
 // Vue PrestaShop : CA mensuel déjà calculé par le SalesModule, commandes et articles lus sur la boutique.
-function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, rows, rowsN1, total, totalN1, totalStore, selectedMonth, onSelectMonth }) {
+function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, rows, rowsN1, priorRows, total, totalN1, totalStore, selectedMonth, onSelectMonth }) {
   const summary = useJson(range ? `${apiBase}/prestashop/sales-summary?from=${range.from}&to=${range.to}` : "");
   const [detail, setDetail] = useState(null);
   const data = summary.data;
@@ -653,6 +664,7 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
         <Kpi data={indicator("Commandes non validées", data.invalidOrders, Math.round(data.invalidHt))} label="Commandes non validées" value={fmt(data.invalidOrders)} foot={`${money(Math.round(data.invalidHt))} HT non encaissés`} />
       </div>
     )}
+    <Goals money={money} rows={rows} priorRows={priorRows} source="Web" />
     <MonthlyChart money={money} rows={rows} rowsN1={rowsN1} selected={selectedMonth} onSelect={onSelectMonth} source="Web" />
     {data?.weekdays && (<>
       <div className="sc-split">
@@ -696,13 +708,14 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
 export default function SalesCollection({
   apiBase, money, products, onOpenProduct, promo, periodMode, onPeriodMode, periodValue, periodOptions, onPeriodValue, periodLabel,
   rows, rowsN1, total, totalN1, totalPresta, selectedMonth, onSelectMonth, range, segments, day, onOpenPayments, onOpenSage, onOpenWeb, onOpenSegments, onOpenLive,
-  totalPrestaN1, customCards, fixText = (v) => v,
+  totalPrestaN1, priorRows = [], customCards, fixText = (v) => v,
 }) {
   const [tab, setTab] = useState("synthese");
   const [channel, setChannel] = useState("store"); // store (Sage) | web (PrestaShop)
   const isWeb = channel === "web";
   const webRows = rows.map((r) => ({ ...r, sageAmount: r.prestaAmount }));
   const webRowsN1 = rowsN1.map((r) => r && { ...r, sageAmount: r.prestaAmount });
+  const webPriorRows = priorRows.map((r) => ({ ...r, sageAmount: r.prestaAmount }));
   const delta = total - totalN1;
   const deltaPct = pct(total, totalN1);
   const latest = rows[rows.length - 1] || {};
@@ -750,7 +763,7 @@ export default function SalesCollection({
       </div>
 
       {isWeb && <Web apiBase={apiBase} money={money} products={products} onOpenProduct={onOpenProduct} onOpenOrders={onOpenWeb} range={range}
-        rows={webRows} rowsN1={webRowsN1} total={totalPresta} totalN1={totalPrestaN1} totalStore={total} selectedMonth={selectedMonth} onSelectMonth={onSelectMonth} />}
+        rows={webRows} rowsN1={webRowsN1} priorRows={webPriorRows} total={totalPresta} totalN1={totalPrestaN1} totalStore={total} selectedMonth={selectedMonth} onSelectMonth={onSelectMonth} />}
       {!isWeb && tab === "synthese" && (<>
         <div className="sc-kpis">
           <Kpi data={() => monthlySheet(rows, rowsN1)} label="Chiffre d’affaires Sage" value={money(total)} foot="CA HT · voir les pièces" feature onClick={onOpenSage} />
@@ -765,7 +778,13 @@ export default function SalesCollection({
         </div>
         {customCards}
       </>)}
-      {!isWeb && tab === "objectifs" && <Goals money={money} totals={{ period: total, month: n(latest.sageAmount), monthLabel }} insights={insights} />}
+      {!isWeb && tab === "objectifs" && (<>
+        <Goals money={money} rows={rows} priorRows={priorRows} source="Magasin" />
+        <Panel title="À surveiller" sub={`${insights.length} point(s)`} data={() => [["Point", "Détail", "Valeur"], ...insights.map((i) => [i.title, i.text, i.value])]}>
+          {insights.map((item) => <div className="sc-row" key={item.title}><div><b>{item.title}</b><p>{item.text}</p></div><b className={item.tone}>{item.value}</b></div>)}
+          {!insights.length && <p className="sc-muted">Rien à signaler.</p>}
+        </Panel>
+      </>)}
       {!isWeb && tab === "quotidien" && <Daily apiBase={apiBase} money={money} day={day} onOpenPayments={onOpenPayments} onOpenLive={onOpenLive} currentMonth={latest} />}
       {!isWeb && tab === "analyse" && <Analysis apiBase={apiBase} money={money} range={range} segments={segmentTotals} products={products} fixText={fixText} />}
       {!isWeb && tab === "promotions" && <Promotions money={money} promo={promo} />}

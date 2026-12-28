@@ -172,3 +172,5 @@
 .sc-donut text { text-anchor: middle; font-size: 22px; font-weight: 800; fill: var(--sc-ink); }
 .sc-donut text.sc-donut-sub { font-size: 9px; font-weight: 500; fill: var(--sc-muted); }
 .sc-donut-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; }
+.sc-growth { display: flex; align-items: center; gap: 7px; font-weight: 650; white-space: nowrap; }
+.sc-root .sc-growth input { width: 82px; }
