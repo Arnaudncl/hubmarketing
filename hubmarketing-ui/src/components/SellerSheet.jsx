@@ -27,17 +27,19 @@ const FAMILY_NAMES = {
 const familyName = (label) => FAMILY_NAMES[String(label).trim().toUpperCase()]
   || String(label).charAt(0).toUpperCase() + String(label).slice(1).toLowerCase();
 
-const Change = ({ now, before }) => {
+// lowerIsBetter : une hausse des remises est signalée en rouge.
+const Change = ({ now, before, lowerIsBetter }) => {
   if (!(n(before) > 0)) return <span className="sf-pill">N/D</span>;
   const change = ((n(now) - n(before)) / n(before)) * 100;
-  const tone = change > 0 ? " up" : change < 0 ? " down" : "";
+  const better = lowerIsBetter ? -change : change;
+  const tone = better > 0 ? " up" : better < 0 ? " down" : "";
   return <span className={`sf-pill${tone}`}>{change > 0 ? "+" : ""}{fmt(change, 1)} %</span>;
 };
 
 const Legend = ({ now, before }) => <span className="sf-legend"><i />{now}<i className="before" />{before}</span>;
 
 export default function SellerSheet({ sheetRef, name, data, money }) {
-  const { periods, totals, families, articles, months } = data;
+  const { periods, totals, families, articles, months, discounts } = data;
   const now = yearLabel(periods.from, periods.to);
   const before = yearLabel(periods.previousFrom, periods.previousTo);
   const amount = (v) => money(Math.round(n(v)));
@@ -49,6 +51,8 @@ export default function SellerSheet({ sheetRef, name, data, money }) {
     ["Panier moyen HT", totals.docs > 0 ? amount(average(totals.amountHt, totals.docs)) : "—", totals.previousDocs > 0 ? amount(average(totals.previousHt, totals.previousDocs)) : "—",
       average(totals.amountHt, totals.docs), average(totals.previousHt, totals.previousDocs)],
   ];
+  const historyFrom = discounts?.historyFrom;
+  const comparable = !historyFrom || periods.previousFrom >= historyFrom;
   const top = families.slice(0, 10);
   const familyMax = Math.max(1, ...top.map((f) => Math.max(f.amountHt, f.previousHt)));
   const monthMax = Math.max(1, ...months.map((m) => Math.max(m.amountHt, m.previousHt)));
@@ -128,6 +132,36 @@ export default function SellerSheet({ sheetRef, name, data, money }) {
           </table>
         </div>
       </section>
+      {discounts && (
+        <section>
+          <div className="sf-title"><h3>Remises hors promotion</h3><span>Au-delà de la promotion et du tarif client</span></div>
+          <div className="sf-discounts">
+            <div><span>Montant HT {now}</span><b>{amount(discounts.amountHt)}</b></div>
+            <div><span>Part du CA</span><b>{totals.amountHt > 0 ? `${fmt((discounts.amountHt / totals.amountHt) * 100, 1)} %` : "—"}</b></div>
+            <div><span>Pièces concernées</span><b>{fmt(discounts.docs)}</b></div>
+            <div>{comparable
+              ? <><span>{before}&nbsp;&nbsp;{amount(discounts.previousHt)} · {fmt(discounts.previousDocs)} p.</span><Change now={discounts.amountHt} before={discounts.previousHt} lowerIsBetter /></>
+              : <><span>{before}</span><b>Non comparable</b></>}</div>
+          </div>
+          {historyFrom && (!comparable || periods.from < historyFrom) && (
+            <p className="sf-warning">Sage ne conserve pas les promotions terminées avant le {longDay(historyFrom)} : sur les ventes antérieures, des remises de promotion seraient comptées à tort.</p>
+          )}
+          {discounts.rates.length > 0 && (
+            <p className="sf-rates">{discounts.rates.slice(0, 8).map((r) => <span key={r.rate}><b>{fmt(r.rate, 2)} %</b> {amount(r.amountHt)} · {fmt(r.lines)} l.</span>)}</p>
+          )}
+          {discounts.sales.length > 0 && (
+            <table className="sf-sales">
+              <thead><tr><th>PIÈCE</th><th>CLIENT</th><th>ARTICLE</th><th>REMISE</th><th>MONTANT HT</th></tr></thead>
+              <tbody>{discounts.sales.map((s, i) => (
+                <tr key={`${s.piece}-${s.ref}-${i}`}>
+                  <td>{s.piece}</td><td title={s.client}>{s.client}</td><td title={s.designation}>{s.designation}</td>
+                  <td>{fmt(s.rate, 2)} %{s.allowedRate > 0 && ` (prévu ${fmt(s.allowedRate, 2)} %)`}</td><td><b>{amount(s.amountHt)}</b></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+        </section>
+      )}
       <p className="sf-foot">Les montants sont exprimés en F HT. Ventes facturées uniquement.</p>
     </div>
   );

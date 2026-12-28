@@ -165,7 +165,83 @@ export function summarizeSeller(rows, docRows, labels = new Map()) {
   };
 }
 
-export async function loadSellerDetail({ runReportingQuery, tables, salesFilter, dateColumn, sellerId, from, to, today }) {
+// Remises accordées hors promotion : part du taux de la ligne au-delà de ce que prévoient la promotion
+// Sage de l'article à la date de vente et le tarif du client (le vendeur ne décide ni l'un ni l'autre).
+export function summarizeDiscounts(lines, { promos = [], tariffs = [], clients = [] }) {
+  const key = (v) => text(v).toUpperCase();
+  const promosByRef = new Map();
+  promos.forEach((p) => {
+    const ref = key(p.ref);
+    if (!promosByRef.has(ref)) promosByRef.set(ref, []);
+    promosByRef.get(ref).push(p);
+  });
+  const clientByCode = new Map(clients.map((c) => [key(c.code), c]));
+  // Tarif propre à un client (CT_Num renseigné) ou à sa catégorie tarifaire.
+  const tariffKey = (ref, client, category) => `${key(ref)}|${client ? `C:${key(client)}` : `K:${num(category)}`}`;
+  const tariffRates = new Map(tariffs.map((t) => [tariffKey(t.ref, text(t.client), t.category), num(t.rate)]));
+  const promoRate = (ref, day) => Math.max(0, ...(promosByRef.get(key(ref)) || [])
+    .filter((p) => (!p.debut || p.debut <= day) && (!p.fin || p.fin >= day))
+    // Promotion sans pourcentage (prix ou montant fixe) : toute la remise de la ligne lui est attribuée.
+    .map((p) => (num(p.rateType) === 1 && num(p.rate) > 0 ? num(p.rate) : 100)));
+
+  const totals = { amountHt: 0, previousHt: 0 };
+  const docs = new Set();
+  const previousDocs = new Set();
+  const rates = new Map();
+  const sales = [];
+  (lines || []).forEach((line) => {
+    const net = num(line.amountHt);
+    const gross = num(line.grossHt);
+    // Remise en pourcentage telle que saisie ; en montant ou à l'unité, taux effectif de la ligne.
+    const rate = num(line.rateType) === 1 ? num(line.rate) : gross ? Math.round((1 - net / gross) * 1000) / 10 : 0;
+    if (!(rate > 0)) return;
+    const client = clientByCode.get(key(line.client));
+    const allowedRate = Math.max(
+      promoRate(line.ref, text(line.day)),
+      tariffRates.get(tariffKey(line.ref, line.client)) || 0,
+      tariffRates.get(tariffKey(line.ref, '', client?.category)) || 0,
+    );
+    const excess = rate - allowedRate;
+    if (excess <= 0.01) return;
+    // Ligne offerte (100 %) : le montant net est nul, on repart du montant avant remise.
+    const amountHt = rate < 100 ? (net * excess) / (100 - rate) : (gross * excess) / 100;
+    if (num(line.isPrevious)) {
+      totals.previousHt += amountHt;
+      previousDocs.add(line.piece);
+      return;
+    }
+    totals.amountHt += amountHt;
+    docs.add(line.piece);
+    const bucket = rates.get(rate) || { rate, amountHt: 0, lines: 0 };
+    bucket.amountHt += amountHt;
+    bucket.lines += 1;
+    rates.set(rate, bucket);
+    sales.push({
+      piece: text(line.piece), day: text(line.day), client: text(client?.name) || text(line.client),
+      ref: text(line.ref), designation: text(line.designation) || text(line.ref), rate, allowedRate, amountHt,
+    });
+  });
+  // Sage ne garde pas les promotions anciennes : avant la première fin de promotion connue, on ne peut
+  // pas distinguer une remise de promotion d'une remise accordée par le vendeur.
+  const ends = promos.map((p) => p.fin).filter(Boolean).sort();
+  return {
+    historyFrom: ends[0] || null,
+    ...totals,
+    docs: docs.size,
+    previousDocs: previousDocs.size,
+    rates: [...rates.values()].sort((a, b) => b.amountHt - a.amountHt),
+    sales: sales.sort((a, b) => b.amountHt - a.amountHt).slice(0, 8),
+  };
+}
+
+const isoDay = (col) => `CASE WHEN ${col} < '19000101' THEN NULL ELSE CONVERT(char(10), ${col}, 23) END`;
+const PROMO_RATES_SQL = `SELECT s.TS_Ref AS ref, ${isoDay('t.TF_Debut')} AS debut, ${isoDay('t.TF_Fin')} AS fin,
+  t.TF_Remise01REM_Valeur AS rate, t.TF_Remise01REM_Type AS rateType
+  FROM F_TARIF t JOIN F_TARIFSELECT s ON s.TF_No = t.TF_No`;
+const TARIFF_RATES_SQL = 'SELECT AR_Ref AS ref, AC_Categorie AS category, CT_Num AS client, AC_Remise AS rate FROM F_ARTCLIENT WHERE AC_Remise <> 0';
+const CLIENTS_SQL = 'SELECT CT_Num AS code, CT_Intitule AS name, N_CatTarif AS category FROM F_COMPTET WHERE CT_Type = 0';
+
+export async function loadSellerDetail({ runQuery, runReportingQuery, tables, salesFilter, dateColumn, sellerId, from, to, today }) {
   const periods = comparablePeriods(from, to, today);
   const params = { ...periods, seller: sellerId };
   const lineFilter = salesFilter.replace(/\b(DO_Domaine|DO_Type)\b/g, 'l.$1');
@@ -176,7 +252,7 @@ export async function loadSellerDetail({ runReportingQuery, tables, salesFilter,
     LEFT JOIN ${tables.products} a ON a.AR_Ref = l.AR_Ref
     WHERE ${lineFilter} AND ISNULL(h.CO_No, 0) = @seller
       AND ((${between(date, 'from', 'to')}) OR (${between(date, 'previousFrom', 'previousTo')}))`;
-  const [rows, docRows, familyRows] = await Promise.all([
+  const [rows, docRows, familyRows, discountRows, promos, tariffs, clients] = await Promise.all([
     runReportingQuery(`
       SELECT ${isPrevious} AS isPrevious, CONVERT(varchar(7), ${date}, 23) AS month, l.AR_Ref AS ref,
              MAX(a.AR_Design) AS designation, MAX(a.FA_CodeFamille) AS familyCode,
@@ -186,9 +262,19 @@ export async function loadSellerDetail({ runReportingQuery, tables, salesFilter,
       GROUP BY ${isPrevious}, CONVERT(varchar(7), ${date}, 23), l.AR_Ref`, params),
     runReportingQuery(`SELECT ${isPrevious} AS isPrevious, COUNT(DISTINCT l.DO_Piece) AS docs ${source} GROUP BY ${isPrevious}`, params),
     runReportingQuery(`SELECT FA_CodeFamille AS code, FA_Intitule AS label FROM ${tables.families}`),
+    // Lignes remisées, tarifs, promotions et clients : lus dans la base Sage (requête limitée à un vendeur).
+    runQuery(`
+      SELECT ${isPrevious} AS isPrevious, l.DO_Piece AS piece, CONVERT(char(10), ${date}, 23) AS day, l.AR_Ref AS ref,
+             l.DL_Design AS designation, l.CT_Num AS client, l.DL_Remise01REM_Valeur AS rate, l.DL_Remise01REM_Type AS rateType,
+             l.DL_MontantHT AS amountHt,
+             l.DL_Qte * l.DL_PrixUnitaire / CASE WHEN l.DL_TTC = 1 THEN 1 + l.DL_Taxe1 / 100.0 ELSE 1 END AS grossHt
+      ${source} AND l.DL_Remise01REM_Valeur > 0 AND ISNULL(l.AR_Ref, '') <> ''`, params),
+    runQuery(PROMO_RATES_SQL),
+    runQuery(TARIFF_RATES_SQL),
+    runQuery(CLIENTS_SQL),
   ]);
   const labels = new Map((familyRows || []).map((f) => [text(f.code).toUpperCase(), text(f.label)]));
-  return { periods, ...summarizeSeller(rows, docRows, labels) };
+  return { periods, ...summarizeSeller(rows, docRows, labels), discounts: summarizeDiscounts(discountRows, { promos, tariffs, clients }) };
 }
 
 export async function loadSalesInsights({ runQuery, runReportingQuery, tables, salesFilter, dateColumn, payments, from, to, today }) {

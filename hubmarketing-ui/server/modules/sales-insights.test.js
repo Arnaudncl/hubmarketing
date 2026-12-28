@@ -1,6 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { weekdayHourGrid, stockSignals, comparablePeriods, summarizeSeller, summarizeWebOrders } from './sales-insights.js';
+import { weekdayHourGrid, stockSignals, comparablePeriods, summarizeSeller, summarizeWebOrders, summarizeDiscounts } from './sales-insights.js';
+
+test('remises hors promotion : promo et tarif client exclus, seul le dépassement compte', () => {
+  const line = (over) => ({ isPrevious: 0, piece: 'FA1', day: '2026-12-10', ref: 'A', designation: 'Lit', client: 'C1', rate: 20, rateType: 1, amountHt: 800, grossHt: 1000, ...over });
+  const result = summarizeDiscounts([
+    line(),
+    line({ piece: 'FA2', ref: 'PROMO' }),
+    line({ piece: 'FA3', ref: 'PROMO', rate: 30, amountHt: 700 }),
+    line({ piece: 'FA4', client: 'PRO', rate: 10, amountHt: 900 }),
+    line({ piece: 'FA5', ref: 'PROMO', day: '2027-02-01', rate: 50, amountHt: 500 }),
+    line({ piece: 'FA6', rate: 100, amountHt: 0 }),
+    line({ piece: 'FA7', isPrevious: 1, day: '2025-12-10' }),
+    line({ piece: 'FA8', rate: 0, amountHt: 1000 }),
+  ], {
+    promos: [{ ref: 'promo', debut: '2025-01-01', fin: '2026-12-31', rate: 20, rateType: 1 }],
+    tariffs: [{ ref: 'A', category: 2, client: '', rate: 10 }],
+    clients: [{ code: 'C1', name: 'Client Un', category: 1 }, { code: 'PRO', name: 'Pro', category: 2 }],
+  });
+  // FA1 200 ; FA3 100 (10 points de dépassement) ; FA5 500 (promo finie) ; FA6 1000 (offert).
+  assert.equal(result.historyFrom, '2026-12-31');
+  assert.equal(result.amountHt, 1800);
+  assert.equal(result.previousHt, 200);
+  assert.deepEqual({ docs: result.docs, previousDocs: result.previousDocs }, { docs: 4, previousDocs: 1 });
+  assert.deepEqual(result.rates.map((r) => [r.rate, r.amountHt]), [[100, 1000], [50, 500], [20, 200], [30, 100]]);
+  assert.deepEqual(result.sales[0], { piece: 'FA6', day: '2026-12-10', client: 'Client Un', ref: 'A', designation: 'Lit', rate: 100, allowedRate: 0, amountHt: 1000 });
+  assert.equal(result.sales.find((s) => s.piece === 'FA3').allowedRate, 20);
+});
+
+test('remises hors promotion : promotion sans dates ou à prix fixe, remise en montant', () => {
+  const base = { isPrevious: 0, day: '2026-12-10', designation: '', client: 'C1' };
+  const result = summarizeDiscounts([
+    { ...base, piece: 'FA1', ref: 'FIXE', rate: 40, rateType: 1, amountHt: 600, grossHt: 1000 },
+    { ...base, piece: 'FA2', ref: 'PERMANENT', rate: 30, rateType: 1, amountHt: 700, grossHt: 1000 },
+    { ...base, piece: 'FA3', ref: 'B', rate: 150, rateType: 0, amountHt: 850, grossHt: 1000 },
+  ], { promos: [{ ref: 'FIXE', debut: null, fin: null, rate: 0, rateType: 0 }, { ref: 'PERMANENT', debut: null, fin: null, rate: 30, rateType: 1 }], tariffs: [], clients: [] });
+  assert.equal(result.amountHt, 150);
+  assert.equal(result.sales[0].rate, 15);
+  assert.equal(result.sales[0].client, 'C1');
+});
 
 test('jour 0 = lundi, cumul par case, lignes sans heure ignorées', () => {
   const grid = weekdayHourGrid([

@@ -14767,6 +14767,7 @@ app.get('/api/sage/sales-seller', async (req, res) => {
       key: makeCacheKey('sage/sales-seller', `${sellerId}|${from}|${to}|${todayIso}`),
       ttlMs: CACHE_TTL_MS,
       fetcher: () => loadSellerDetail({
+        runQuery,
         runReportingQuery,
         tables: { lines: TABLE_SALES_LINES, headers: TABLE_DOC_HEADERS, products: TABLE_PRODUCTS, families: TABLE_FAMILIES },
         salesFilter: SAGE_SALES_FILTER,

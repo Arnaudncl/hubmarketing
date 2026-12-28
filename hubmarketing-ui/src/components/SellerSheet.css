@@ -64,8 +64,24 @@
 .sc-root .sf .sf-flat .sf-pill { background: none; min-width: 0; padding: 0; }
 .sc-root .sf p.sf-foot { padding-top: 12px; font-size: 12px; color: var(--sf-muted); }
 
+.sf-discounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.6fr); gap: 14px; }
+.sf-discounts > div { background: var(--sf-soft); border-radius: 12px; padding: 10px 14px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.sf-discounts span { color: var(--sf-muted); }
+.sf-discounts b { font-size: 19px; white-space: nowrap; }
+.sc-root .sf p.sf-warning { margin-top: 10px; font-size: 12px; color: var(--sf-muted); }
+.sc-root .sf p.sf-rates { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.sf-rates span { border: 1px solid var(--sf-line); border-radius: 8px; padding: 4px 10px; color: var(--sf-muted); }
+.sf-rates b { color: var(--sf-pink); }
+.sc-root .sf table.sf-sales { table-layout: fixed; margin-top: 12px; }
+.sc-root .sf .sf-sales th, .sc-root .sf .sf-sales td { text-align: left; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--sf-line); }
+.sc-root .sf .sf-sales th:first-child { width: 13%; }
+.sc-root .sf .sf-sales th:nth-child(2) { width: 24%; }
+.sc-root .sf .sf-sales th:nth-child(4) { width: 18%; }
+.sc-root .sf .sf-sales th:last-child, .sc-root .sf .sf-sales td:last-child { width: 15%; text-align: right; }
+
 /* La fiche suit la largeur du panneau, pas celle de l'écran. */
 @container (max-width: 640px) {
+  .sf-discounts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sf-kpis, .sf-monthly { grid-template-columns: minmax(0, 1fr); }
   .sf-articles { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); grid-template-rows: none !important; }
   .sf-family { grid-template-columns: minmax(0, 1fr) 110px 82px; }
