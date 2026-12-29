@@ -10520,6 +10520,7 @@ app.get('/api/sage/purchase-orders-open', async (req, res) => {
             TRY_CONVERT(float, l.DL_Qte) AS qty,
             TRY_CONVERT(float, l.DL_QteBC) AS qtyBc,
             TRY_CONVERT(float, l.DL_QteBL) AS qtyBl,
+            TRY_CONVERT(float, h.DO_TotalHT) AS invoiceHeaderHt,
             TRY_CONVERT(float, l.DL_MontantHT) AS lineAmountHt,
             TRY_CONVERT(float, l.DL_PrixUnitaire) AS unitPriceHt,
             TRY_CONVERT(datetime, l.DL_DateBC) AS lineBcDate,
@@ -10650,7 +10651,12 @@ app.get('/api/sage/purchase-orders-open', async (req, res) => {
             );
           current.linesOpen += 1;
           current.qtyOpen += qtyOpen;
-          current.amountOpenHt += amountOpenHt;
+          const invoiceHt = row?.invoiceHeaderHt;
+          if (docTypeMeta.key === 'purchase_invoice' && Number.isFinite(invoiceHt)) {
+            current.amountOpenHt = invoiceHt;
+          } else {
+            current.amountOpenHt += amountOpenHt;
+          }
           if (includeLines && Array.isArray(current.lines)) {
             current.lines.push({
               ref: ref || 'N/A',
