@@ -1148,6 +1148,7 @@ const HOUSE_TOOL_FALLBACK = [
   { id: "articles", label: "Articles", path: "/articles/" },
   { id: "hflow", label: "Retrait", path: "/api/portal/open/hflow" },
   { id: "hsocial", label: "Lagora", path: "/api/portal/open/hsocial" },
+  { id: "cadran", label: "Cadran", path: "/api/portal/open/cadran" },
 ];
 // Outil hors portail, gardé dans la barre (H-Flow Vendeur).
 const HOUSE_TOOL_EXTRAS = HOUSE_MODULE_TABS.filter((tab) => tab.id === "hflow-vendeur");

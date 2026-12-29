@@ -16,6 +16,7 @@ const TOOL_ICONS = {
   campagne: "fa-bullhorn", campaign: "fa-bullhorn", magasin: "fa-store", store: "fa-store",
   inventaire: "fa-clipboard-list", inventory: "fa-clipboard-list", article: "fa-square-plus",
   creation: "fa-square-plus", hflow: "fa-diagram-project", hsocial: "fa-share-nodes",
+  cadran: "fa-chart-simple",
 };
 const toolIcon = (tool) => {
   const id = String(tool?.id || "").toLowerCase();
