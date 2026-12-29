@@ -105,7 +105,7 @@ async function showDiagnostic(swPromise) {
   add(location.protocol === 'https:', 'Adresse en https', location.origin)
   // isSecureContext reste vrai quand on a forcé l'avertissement de certificat : seule l'icône de la
   // barre d'adresse le montre (croix rouge = certificat non reconnu, Chrome refuse alors d'installer).
-  add(window.isSecureContext, 'Page https', window.isSecureContext ? 'à vérifier : à gauche de l’adresse, une croix rouge ✘ ou « Non sécurisé » = certificat house-store-ca.crt non installé (http://192.168.21.90:4000/ca.crt) : Chrome n’installera pas l’appli' : 'installez le certificat house-store-ca.crt (http://192.168.21.90:4000/ca.crt)')
+  add(window.isSecureContext, 'Page https', window.isSecureContext ? 'à vérifier : à gauche de l’adresse, une croix rouge ✘ ou « Non sécurisé » = certificat House Store non installé (http://outils.house-store.com/certificat) : Chrome n’installera pas l’appli' : 'installez le certificat House Store (http://outils.house-store.com/certificat)')
   const manifestHref = document.querySelector('link[rel="manifest"]')?.href || ''
   try {
     const res = await fetch(manifestHref, { cache: 'no-store' })

@@ -39307,7 +39307,7 @@ function WebLoginGate({
         .hi-login-status div:first-child{display:flex;justify-content:space-between;font-size:12.5px;font-weight:600;color:#5f5852;margin-bottom:8px}
         .hi-login-bar{height:6px;border-radius:999px;background:#e5dfd5;overflow:hidden}
         .hi-login-bar b{display:block;height:100%;border-radius:999px;background:${HOUSE.yellow};transition:width .2s ease}
-        .hi-login-note{margin-top:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#8a837c}
+        .hi-login-note{margin-top:22px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#8a837c}
         .hi-login-link{display:block;margin-top:12px;padding:12px 14px;border-radius:14px;border:1px dashed #cfc8bc;color:#5f5852;font-size:13px;text-decoration:none;line-height:1.45}
         .hi-login-link b{color:${HOUSE.black}}
         @keyframes hiLoginIn{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
@@ -39443,6 +39443,7 @@ function WebLoginGate({
 
             <div className="hi-login-note">
               <span>Pas de compte ? Demandez-le à l'administrateur.</span>
+              {!isElectronShell && <span>Message « non sécurisé » ? <a href="/certificat">Installer le certificat</a></span>}
             </div>
           </form>
         </main>

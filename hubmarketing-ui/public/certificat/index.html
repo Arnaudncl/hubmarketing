@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fdfcf9">
+  <title>Certificat House Store</title>
+  <!-- Page sans aucun autre fichier : elle s'ouvre en http, avant que l'appareil ne reconnaisse le HTTPS du serveur. -->
+  <style>
+    :root { --noir: #231f20; --jaune: #fdb813; --rouge: #c8102e; --fond: #fdfcf9; --sable: #f0eadd; --gris: #6b6466; --ligne: #e2dacb; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0 auto; max-width: 680px; padding: calc(28px + env(safe-area-inset-top)) 18px calc(40px + env(safe-area-inset-bottom)); background: var(--fond); color: var(--noir); font: 17px/1.5 Inter, "Segoe UI", system-ui, sans-serif; }
+    h1 { margin: 0; font-size: clamp(28px, 7vw, 38px); letter-spacing: -.035em; line-height: 1.1; }
+    h2 { margin: 0 0 14px; font-size: 21px; letter-spacing: -.02em; }
+    p { margin: 10px 0 0; }
+    .muted { color: var(--gris); font-size: 15px; }
+    a { color: inherit; }
+    a:focus-visible, button:focus-visible { outline: 3px solid var(--rouge); outline-offset: 2px; }
+    .choix { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 26px 0 22px; padding: 4px; border-radius: 18px; background: var(--sable); }
+    .choix button { min-height: 48px; border: 0; border-radius: 14px; background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+    .choix button[aria-pressed="true"] { background: var(--noir); color: #fff; }
+    .btn { display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 12px 18px; border-radius: 18px; background: var(--jaune); font-weight: 650; text-align: center; text-decoration: none; }
+    .btn:hover { background: #f2ab00; }
+    .btn.alt { background: var(--noir); color: #fff; }
+    ol { margin: 24px 0; padding: 0; list-style: none; counter-reset: n; }
+    li { counter-increment: n; position: relative; padding: 0 0 18px 46px; }
+    li::before { content: counter(n); position: absolute; left: 0; top: -2px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--sable); font-size: 15px; font-weight: 700; }
+    li small { display: block; color: var(--gris); font-size: 15px; }
+    code { overflow-wrap: anywhere; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Installer le certificat House Store</h1>
+  <p class="muted">À faire une seule fois par appareil. Ensuite, Insight et House Store s’ouvrent sans le message « non sécurisé ».</p>
+
+  <div class="choix" role="group" aria-label="Votre appareil">
+    <button type="button" data-os="android">Android</button>
+    <button type="button" data-os="iphone">iPhone</button>
+    <button type="button" data-os="pc">PC</button>
+  </div>
+
+  <a class="btn" href="/ca.crt" id="telecharger">Télécharger le certificat</a>
+
+  <section data-guide="android">
+    <ol>
+      <li>Touchez « Télécharger le certificat ».<small>Si Chrome affiche un avertissement, touchez « Conserver ».</small></li>
+      <li>Ouvrez les <b>Paramètres</b> du téléphone et cherchez <b>certificat CA</b>.<small>Sur Samsung : Sécurité et confidentialité, Autres paramètres de sécurité, Installer depuis la mémoire du téléphone. Les noms changent un peu selon la marque.</small></li>
+      <li>Touchez <b>Certificat CA</b>, puis <b>Installer quand même</b>.<small>Le téléphone peut demander votre code de verrouillage.</small></li>
+      <li>Choisissez <b>house-store-ca.crt</b> dans les téléchargements.</li>
+      <li>Fermez Chrome complètement, puis rouvrez-le.</li>
+    </ol>
+  </section>
+
+  <section data-guide="iphone">
+    <ol>
+      <li>Ouvrez cette page dans <b>Safari</b>, touchez « Télécharger le certificat », puis <b>Autoriser</b>.</li>
+      <li>Ouvrez <b>Réglages</b>, touchez <b>Profil téléchargé</b>, puis <b>Installer</b>.<small>S’il n’apparaît pas : Général, VPN et gestion de l’appareil.</small></li>
+      <li>Toujours dans Réglages : <b>Général</b>, <b>Informations</b>, puis <b>Réglages des certificats</b> tout en bas.</li>
+      <li>Activez <b>House Store CA locale</b>, puis touchez <b>Continuer</b>.<small>Sans cette étape, le message « non sécurisé » reste.</small></li>
+    </ol>
+  </section>
+
+  <section data-guide="pc">
+    <ol>
+      <li>Cliquez sur « Télécharger le certificat », puis ouvrez <b>house-store-ca.crt</b>.<small>Si le navigateur affiche un avertissement, choisissez « Conserver ».</small></li>
+      <li>Cliquez sur <b>Installer un certificat</b>, gardez <b>Utilisateur actuel</b>, puis <b>Suivant</b>.</li>
+      <li>Choisissez <b>Placer tous les certificats dans le magasin suivant</b>, puis <b>Parcourir</b> et <b>Autorités de certification racines de confiance</b>.<small>Le choix automatique de Windows ne suffit pas.</small></li>
+      <li>Cliquez sur <b>Suivant</b>, <b>Terminer</b>, puis <b>Oui</b>.<small>Windows affiche l’empreinte du certificat. Elle doit être : <code>A8493DAB 1F09233A 1BBB3C59 5CBDB0BA 6E700D94</code></small></li>
+      <li>Fermez toutes les fenêtres du navigateur, puis rouvrez-le.</li>
+    </ol>
+  </section>
+
+  <h2>Vérifier</h2>
+  <a class="btn alt" href="https://outils.house-store.com/">Ouvrir House Store</a>
+  <p class="muted">La page doit s’ouvrir sans avertissement. Utilisez toujours l’adresse <b>outils.house-store.com</b>.</p>
+
+  <script>
+    // Appareil reconnu d'office ; un iPad récent se présente comme un Mac à écran tactile.
+    var ua = navigator.userAgent;
+    var os = /Android/i.test(ua) ? 'android'
+      : /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iphone' : 'pc';
+    var boutons = document.querySelectorAll('[data-os]');
+    function choisir(id) {
+      boutons.forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.os === id)); });
+      document.querySelectorAll('[data-guide]').forEach(function (s) { s.hidden = s.dataset.guide !== id; });
+    }
+    boutons.forEach(function (b) { b.addEventListener('click', function () { choisir(b.dataset.os); }); });
+    choisir(os);
+  </script>
+</body>
+</html>

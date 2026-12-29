@@ -77,6 +77,7 @@
     .btn.alt:hover { background: #000; }
     .menu .btn { min-height: 46px; border-radius: 14px; }
     .hint { font-size: 13px; text-align: center; }
+    .hint a, .menu a { color: inherit; }
     .error { color: var(--rouge); font-size: 15px; font-weight: 600; }
     .error:empty { display: none; }
     .muted { color: var(--gris); }
@@ -134,6 +135,7 @@
       <button class="compte" id="btnCompte" type="button" aria-label="Mon compte" aria-expanded="false" aria-controls="menuCompte"></button>
       <div class="menu" id="menuCompte" hidden>
         <p id="who"></p>
+        <p><a href="/certificat">Installer le certificat</a></p>
         <button class="btn alt" id="btnLogout" type="button">Se déconnecter</button>
       </div>
     </div>
@@ -312,6 +314,7 @@
           <button class="btn" type="submit">Se connecter</button>
           <button class="btn alt" type="button" id="lgBio" hidden>Se connecter avec l'empreinte</button>
           <p class="muted hint" id="lgBioHint" hidden>Pas encore activée sur cet appareil ? Activez-la dans Insight, « Mon profil ».</p>
+          <p class="muted hint">Message « non sécurisé » ? <a href="/certificat">Installer le certificat</a></p>
         </form></div>`;
       const form = view.querySelector('form');
       view.querySelector('#lgUser').focus();

@@ -12991,9 +12991,17 @@ app.get('/sw.js', (_req, res) => {
 });
 app.get('/manifest.webmanifest', (_req, res) => res.type('application/manifest+json').sendFile(path.join(PORTAL_PAGE_DIR, 'manifest.webmanifest')));
 // Autorité de certification locale House Store (public/house-store-ca.crt), à installer une fois sur chaque
-// téléphone pour que le HTTPS du serveur soit reconnu (appli installable). Servie en HTTP : http://<serveur>:4000/ca.crt
-app.get('/ca.crt', (_req, res) => {
-  res.setHeader('Content-Disposition', 'attachment; filename="house-store-ca.crt"');
+// téléphone ou PC pour que le HTTPS du serveur soit reconnu (appli installable). Marche à suivre : /certificat.
+// Les deux adresses restent ouvertes en HTTP, port 80 compris (voir CERTIFICATE_PATHS).
+app.get(['/certificat', '/certificat/'], (_req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(CAMPAIGNS_PAGE_DIR, '..', 'certificat', 'index.html'));
+});
+app.get('/ca.crt', (req, res) => {
+  // iPhone et iPad (qui se présente comme un Mac) : en pièce jointe, Safari rangerait le fichier dans
+  // Téléchargements au lieu de proposer d'installer le profil.
+  const disposition = /iPhone|iPad|iPod|Macintosh/.test(String(req.headers['user-agent'] || '')) ? 'inline' : 'attachment';
+  res.setHeader('Content-Disposition', `${disposition}; filename="house-store-ca.crt"`);
   sendWebDistFile(res, path.join(WEB_DIST_DIR, 'house-store-ca.crt'), { cache: false });
 });
 // Messagerie interne (page /chat et bulle /chat/widget.js incluse dans Campagnes et House Insight).
@@ -20554,7 +20562,10 @@ if (HTTPS_ENABLED) {
       standardHttpsServer.listen(443, LISTEN_HOST, () => console.log('[https] adresse sans port active (443)'));
     }
     if (STANDARD_PORTS && PORT !== 80) {
+      // Certificat à installer : sans redirection, sinon l'appareil tombe sur l'avertissement qu'il doit lever.
+      const CERTIFICATE_PATHS = /^\/(certificat\/?|ca\.crt)(\?|$)/;
       const redirectServer = http.createServer((req, res) => {
+        if (CERTIFICATE_PATHS.test(String(req.url || ''))) return app(req, res);
         const host = String(req.headers.host || '').split(':')[0];
         if (!/^[a-z0-9.-]+$/i.test(host)) { res.writeHead(400); return res.end(); }
         const port = HTTPS_PORT === 443 || standardHttpsServer?.listening ? '' : `:${HTTPS_PORT}`;
