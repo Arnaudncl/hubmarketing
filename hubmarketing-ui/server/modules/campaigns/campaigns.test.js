@@ -272,7 +272,7 @@ test('droits : le rôle admin garde toutes les permissions, permissions inconnue
 });
 
 test('droits détachés : anciens rôles repris à l’identique, puis choix de l’administrateur conservés', () => {
-  const newApps = PERMISSIONS.map((p) => p.key).filter((k) => /^(dock|insight|articles)\.|^(stock|labels|inventory|docs)\.view$/.test(k)); // autre reprise, testée dans insight-rights.test.js
+  const newApps = PERMISSIONS.map((p) => p.key).filter((k) => /^(dock|insight|articles|lagora)\.|^(stock|labels|inventory|docs)\.view$/.test(k)); // autre reprise, testée dans insight-rights.test.js
   const old = [...newApps, 'view', 'planning.edit', 'products.edit', 'discounts.edit', 'promotions.apply', 'creation.ai', 'publish', 'outlook.sync', 'labels.print', 'inventory.count', 'inventory.request', 'inventory.validate', 'sales.create', 'hflow', 'admin'];
   const migrated = sanitizeAccess({ knownPermissions: old, roles: {
     chef: { label: 'Chef', permissions: ['view', 'planning.edit', 'publish', 'inventory.validate'] },

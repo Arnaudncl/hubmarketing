@@ -38,4 +38,10 @@ export function effectiveApplications(who) {
   if (who.isAdmin || who.permissions?.has?.('admin')) return Object.fromEntries(APPLICATION_KEYS.map(k => [k, true]));
   return { ...legacyApplications(who), ...applicationFlags(who.applications) };
 }
+// Menus de Lagora ouverts par chaque droit : noms des écrans de Lagora (public/lagora.html, data-vue).
+export const LAGORA_MENUS = { 'lagora.home': 'ensemble', 'lagora.calendar': 'calendrier', 'lagora.studio': 'studio', 'lagora.campaign': 'campagne', 'lagora.ads': 'publicites', 'lagora.ideas': 'idees' };
+export function lagoraMenus(who) {
+  const all = who?.isAdmin || who?.permissions?.has?.('admin');
+  return Object.keys(LAGORA_MENUS).filter((p) => all || who?.permissions?.has?.(p)).map((p) => LAGORA_MENUS[p]);
+}
 export const canAccessApp = (who, key) => !!effectiveApplications(who)[key];

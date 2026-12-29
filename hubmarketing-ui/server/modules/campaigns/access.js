@@ -125,6 +125,13 @@ export const PERMISSIONS = [
   perm('insight.report.send', 'House Insight', 'Rapport d’encaissement', 'Envoyer'),
   // Hors préfixe « insight. » : ce droit n'est donné automatiquement à aucun rôle, l'administrateur le coche.
   perm('finance.view', 'House Insight', 'Gestion (comptabilité, trésorerie)', 'Voir'),
+  // Lagora : un droit par menu (voir LAGORA_MENUS dans applications.js). Lagora masque le menu et refuse ses données.
+  perm('lagora.home', 'Lagora', 'Accueil', 'Voir'),
+  perm('lagora.calendar', 'Lagora', 'Calendrier', 'Voir'),
+  perm('lagora.studio', 'Lagora', 'Studio', 'Voir'),
+  perm('lagora.campaign', 'Lagora', 'Campagne', 'Voir'),
+  perm('lagora.ads', 'Lagora', 'Publicités', 'Voir'),
+  perm('lagora.ideas', 'Lagora', 'Idées', 'Voir'),
   perm('articles.prepare', 'Création d’articles', 'Articles Sage', 'Préparer'),
   perm('articles.create', 'Création d’articles', 'Articles Sage', 'Créer dans Sage'),
   perm('articles.order.prepare', 'Création d’articles', 'Commandes fournisseurs', 'Préparer'),
@@ -156,7 +163,7 @@ const LEGACY_PERMISSION_KEYS = ['view', 'planning.edit', 'products.edit', 'disco
 // Droits des applications qui n'avaient que l'accès oui / non : à la première lecture d'un ancien fichier,
 // un rôle reçoit ceux des applications qu'il ouvre (lui-même, ou l'un de ses comptes par exception).
 const DOCK_MANAGER = ['dock.reopen', 'dock.recall', 'dock.force'];
-const appOfPermission = (p) => (p.startsWith('insight.') ? 'insight' : p.startsWith('articles.') ? 'articles' : p.startsWith('dock.') || ['stock.view', 'labels.view'].includes(p) ? 'store' : p === 'inventory.view' ? 'inventory' : p === 'docs.view' ? 'house' : '');
+const appOfPermission = (p) => (p.startsWith('insight.') ? 'insight' : p.startsWith('articles.') ? 'articles' : p.startsWith('lagora.') ? 'hsocial' : p.startsWith('dock.') || ['stock.view', 'labels.view'].includes(p) ? 'store' : p === 'inventory.view' ? 'inventory' : p === 'docs.view' ? 'house' : '');
 // Onglets de House Store qu'un rôle peut masquer (droit « Voir » décoché). Les droits d'action du rôle sont
 // gardés : ils reprennent effet quand l'onglet est rouvert. Contrôlé par les routes de chaque module.
 const TAB_RIGHTS = { stock: 'stock.view', labels: 'labels.view', inventory: 'inventory.view', dock: 'dock.view', docs: 'docs.view' };

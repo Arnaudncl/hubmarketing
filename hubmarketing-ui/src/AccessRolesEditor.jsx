@@ -64,6 +64,7 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
     if (checked && key === 'campaigns') p.add('view');
     // House Store regroupe magasin et inventaires (partOf) : un seul accès, puis un droit par onglet.
     if (checked && key === 'store' && !TABS.some(x => p.has(x))) ['stock.view', 'docs.view'].forEach(x => p.add(x));
+    if (checked && key === 'hsocial' && ![...p].some(x => x.startsWith('lagora.'))) permissions.forEach(x => x.key.startsWith('lagora.') && p.add(x.key));
     const keys = [key, ...applications.filter(a => a.partOf === key).map(a => a.key)];
     patch({ applications: { ...role.applications, ...Object.fromEntries(keys.map(k => [k, checked])) }, permissions: [...p] });
   }

@@ -28,7 +28,7 @@ import { createSupplierImagesRouter } from './modules/supplier-images/router.js'
 import { canonicalScanCode } from './modules/barcode.js';
 import { createArrivalsSelectionRouter } from './modules/arrivals-selection/router.js';
 import { createCampaignsRouter, CLEAR_SESSION_COOKIE } from './modules/campaigns/router.js';
-import { canAccessApp, effectiveApplications } from './modules/campaigns/applications.js';
+import { canAccessApp, effectiveApplications, lagoraMenus } from './modules/campaigns/applications.js';
 import { appsFor, createTicketStore } from './modules/portal/apps.js';
 import { createArticlePreparationRouter, articleIdentity } from './modules/article-creation/router.js';
 import { createNativeArticleClient } from './modules/article-creation/native-client.js';
@@ -2710,7 +2710,8 @@ app.get('/api/portal/hsocial-ticket/:ticket', (req, res) => {
 });
 app.get('/api/portal/hsocial-access/:username', (req, res) => {
   if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
-  res.json({ allowed: !!lagoraProfile(req.params.username) });
+  const profile = lagoraProfile(req.params.username);
+  res.json({ allowed: !!profile, menus: profile ? lagoraMenus(profile) : [] });
 });
 app.get('/api/portal/open/hsocial', async (req, res) => {
   const { who, status } = campaignsRouter.identify(req);
@@ -2780,6 +2781,8 @@ app.get('/api/portal/chiffres/:id', async (req, res) => {
   const appKey = { hflow: 'hflow', inventaire: 'store', hsocial: 'hsocial' }[id];
   if (!appKey) return res.status(404).json({ error: 'Chiffre inconnu.' });
   if (!canAccessApp(who, appKey)) return res.status(403).json({ error: 'Outil non autorisé pour ce compte.' });
+  // Lagora : date lue dans son planning, réservée aux rôles qui ont l'Accueil ou le Calendrier.
+  if (id === 'hsocial' && !lagoraMenus(who).some((m) => m === 'ensemble' || m === 'calendrier')) return res.status(403).json({ error: 'Planning non autorisé pour ce compte.' });
   // Encaissements du jour : mêmes comptes que le point de 12 h / 18 h (administrateurs et rôles réglés, gérants par défaut).
   if (id === 'inventaire' && !cashDigestRecipient(who, cashDigest.config().roles)) return res.status(403).json({ error: 'Réservé à la direction.' });
   try {
