@@ -36,6 +36,14 @@
     .tile:active { transform: scale(.97); }
     .tile h2 { font-size: 21px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15; }
     .tile p { font-size: 15px; max-width: 50%; }
+    /* Chiffre du moment : remplace la description dès qu'il est connu. */
+    .tile p.info { max-width: 62%; animation: tileIn .3s cubic-bezier(.2,.8,.2,1); }
+    .tile .nb { display: block; font-size: 38px; font-weight: 700; letter-spacing: -.035em; line-height: 1.05; font-variant-numeric: tabular-nums; }
+    .tile:first-child .nb { font-size: 88px; line-height: .95; margin-bottom: 6px; }
+    /* Montant : sous le titre, au-dessus du dessin. */
+    .tile .long { max-width: none; } .tile .long .nb { white-space: nowrap; }
+    .tile:first-child .long .nb { font-size: 60px; }
+    .tile:first-child:has(.long) { justify-content: flex-start; }
     .tile svg { position: absolute; z-index: -1; right: -14px; bottom: -22px; width: min(48%, 200px); aspect-ratio: 1; fill: none; stroke: var(--d, #d8ccb2); stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .35s cubic-bezier(.2,.8,.2,1); }
     .tile:hover svg { transform: translate(-6px, -6px); }
     .tile:nth-child(2) { animation-delay: .04s; } .tile:nth-child(3) { animation-delay: .08s; } .tile:nth-child(4) { animation-delay: .12s; } .tile:nth-child(n+5) { animation-delay: .16s; }
@@ -103,6 +111,11 @@
       /* La 2e tuile prend toute la largeur quand il resterait un trou. */
       .tile h2 { font-size: 17px; }
       .tile p { font-size: 13px; line-height: 1.25; max-width: 85%; }
+      .tile p.info { max-width: 85%; }
+      .tile .nb { font-size: 30px; }
+      .tile:first-child .nb { font-size: 52px; margin-bottom: 2px; }
+      .tile:first-child .long .nb { font-size: 34px; }
+      .tile:first-child:has(.long) { justify-content: space-between; }
       .tile:last-child:not(:first-child) p { max-width: 55%; } /* place de la bulle de messagerie */
       .tile:first-child h2 { font-size: 25px; }
       .tile:first-child p { font-size: 15px; }
@@ -178,12 +191,112 @@
       titre.textContent = `${greeting()} ${name.split(' ')[0]}`;
       view.innerHTML = apps.length
         ? `<div class="grid n${apps.length}">${apps.map((a) => `<a class="tile t-${esc(a.id)}" href="${esc(a.href)}">
-          <h2>${esc(a.label)}</h2><p>${esc(a.description)}</p>
+          <h2>${esc(a.label)}</h2><p data-info="${esc(a.id)}">${esc(a.description)}</p>
           <svg viewBox="0 0 24 24" aria-hidden="true">${DESSINS[a.id] || DESSIN_NEUTRE}</svg></a>`).join('')}</div>`
         : '<div class="card"><p>Aucun outil n’est encore autorisé pour votre compte : demandez l’accès à l’administrateur.</p></div>';
+      chiffres = { user, apps };
+      majChiffres();
     }
 
+    // ── Chiffres du moment dans les tuiles ──
+    // Un chiffre indisponible (droit, panne, délai) laisse la description : jamais de valeur inventée.
+    let chiffres = null;
+    let lusLe = 0;
+    const lire = async (url) => {
+      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    };
+    const pluriel = (n, un, plusieurs) => ({ nb: String(n), texte: n > 1 ? plusieurs : un });
+    const jour = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const decale = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    const aTraiter = (rows) => rows.filter((r) => r.status === 'submitted' || r.status === 'partial').length;
+
+    const CHIFFRES = {
+      async inventaire() {
+        const { value } = await lire('/api/portal/chiffres/inventaire');
+        return { nb: `${Math.round(value).toLocaleString('fr-FR')} F`, texte: 'encaissés aujourd’hui', long: true, aide: 'Encaissements des caisses aujourd’hui, comme dans Insight' };
+      },
+      async hflow() {
+        const { value } = await lire('/api/portal/chiffres/hflow');
+        return pluriel(value, 'commande à préparer', 'commandes à préparer');
+      },
+      async hsocial() {
+        const { value } = await lire('/api/portal/chiffres/hsocial');
+        if (!value) return { nb: '0', texte: 'publication prévue', aide: 'Aucune publication programmée dans les 14 prochains jours' };
+        const d = new Date(value);
+        const auj = new Date();
+        const quand = jour(d) === jour(auj) ? '' : jour(d) === jour(decale(auj, 1)) ? ' demain' : ` ${d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric' })}`;
+        return { nb: d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }), texte: `prochaine publication${quand}`, aide: 'Prochaine publication programmée' };
+      },
+      async 'inventaire-direction'(app) {
+        const inv = await lire('/api/inventaire/');
+        // Équipe du magasin : ce qui reste à compter ; direction : ce qui attend une validation.
+        if (!app.href.startsWith('/inventaire/direction')) return pluriel(inv.rows.filter((r) => r.status === 'open').length, 'inventaire à compter', 'inventaires à compter');
+        const ajouts = await lire('/api/inventaire/additions');
+        return { ...pluriel(aTraiter(inv.rows) + aTraiter(ajouts.rows), 'demande à valider', 'demandes à valider'), aide: 'Comptages et ajouts de quantité envoyés à la direction' };
+      },
+      async campagnes() {
+        try {
+          const { promos } = await lire('/api/campaigns/sage-promos');
+          return { ...pluriel(promos.filter((p) => p.status === 'en_cours').length, 'promotion active', 'promotions actives'), aide: 'Promotions Sage en cours, déstockages compris' };
+        } catch {
+          const { campaigns } = await lire('/api/campaigns/');
+          const auj = jour(new Date());
+          return pluriel(campaigns.filter((c) => c.status !== 'draft' && c.startDate <= auj && c.endDate >= auj).length, 'campagne en cours', 'campagnes en cours');
+        }
+      },
+      // Le brouillon des articles n'existe que dans ce navigateur (web/articles/app.js).
+      async articles(app, user) {
+        let n = 0;
+        for (const base of ['HOUSE', 'HOUSE_TEST']) {
+          const data = JSON.parse(localStorage.getItem(`house:article-creation:v1:${user.username}:${base}`) || 'null');
+          n += (Array.isArray(data?.rows) ? data.rows : []).filter((r) => !r.sageCreated).length;
+        }
+        return { ...pluriel(n, 'fiche à terminer', 'fiches à terminer'), aide: 'Brouillon enregistré sur cet appareil' };
+      },
+      // Jours complets seulement (jusqu'à hier) : comparer une journée entamée à une journée entière fausserait le résultat.
+      // Le lundi, la semaine vient de commencer : on montre la semaine passée.
+      async 'house-insight'() {
+        const auj = new Date();
+        const rang = (auj.getDay() + 6) % 7;
+        const debut = decale(auj, rang ? -rang : -7);
+        const fin = decale(auj, -1);
+        const total = async (a, b) => (await lire(`/api/sage/sales-today-kpi?from=${jour(a)}&to=${jour(b)}`)).totals.amountHt;
+        const [actuel, avant] = await Promise.all([total(debut, fin), total(decale(debut, -7), decale(fin, -7))]);
+        if (!(avant > 0)) return null;
+        const pct = Math.round((actuel / avant - 1) * 100);
+        return {
+          nb: `${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct)} %`,
+          texte: rang ? 'de ventes cette semaine' : 'de ventes la semaine dernière',
+          aide: 'Ventes HT jusqu’à hier soir, comparées aux mêmes jours de la semaine précédente',
+        };
+      },
+    };
+
+    function majChiffres() {
+      if (!chiffres) return;
+      lusLe = Date.now();
+      const { user, apps } = chiffres;
+      for (const app of apps) {
+        CHIFFRES[app.id]?.(app, user).then((c) => {
+          const p = view.querySelector(`[data-info="${CSS.escape(app.id)}"]`);
+          if (!c || !p) return;
+          const html = `<span class="nb">${esc(c.nb)}</span>${esc(c.texte)}`;
+          if (p.dataset.vu === html) return;
+          p.dataset.vu = html;
+          p.className = c.long ? 'info long' : 'info';
+          p.title = c.aide || '';
+          p.innerHTML = html;
+        }).catch(() => {});
+      }
+    }
+    // Mise à jour toutes les 5 minutes, et au retour sur la page si les chiffres ont plus d'une minute.
+    setInterval(() => { if (!document.hidden) majChiffres(); }, 5 * 60_000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lusLe > 60_000) majChiffres(); });
+
     function renderLogin(message = '') {
+      chiffres = null;
       // Compte connecté mais refusé (message) : la déconnexion reste possible.
       setCompte(message ? '?' : '', 'Accès refusé pour ce compte.');
       titre.textContent = greeting();

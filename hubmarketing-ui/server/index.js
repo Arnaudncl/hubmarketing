@@ -41,7 +41,7 @@ import { createInventoryRouter } from './modules/inventory/router.js';
 import { createAskSageRouter } from './modules/ask-sage/router.js';
 import { createPushService } from './modules/push/service.js';
 import { createBroadcastRouter } from './modules/push/broadcast.js';
-import { createCashDigest } from './modules/push/cash-digest.js';
+import { createCashDigest, cashDigestRecipient } from './modules/push/cash-digest.js';
 import { createAlertMailer, buildTestMail } from './modules/mail/alerts.js';
 import { createReplyStore, createReplyReader } from './modules/mail/replies.js';
 import { createGraphClient } from './modules/campaigns/outlook-sync.js';
@@ -2688,14 +2688,108 @@ app.get('/api/portal/open/hflow', (req, res) => {
   res.redirect(302, `${portalHflowUrl(req)}api/auth/hi-sso?t=${ticket}`);
 });
 // H-Social (port 4320, 4321 en https) : même nom ou adresse que la page, même protocole.
-// H-Social n'a pas de comptes : ce passage limite seulement l'accès depuis le portail et House Insight.
+// Lagora n'a pas de comptes ni de mot de passe : on y entre avec un ticket à usage unique, vérifié ici depuis la même machine.
 const PORTAL_HSOCIAL_HTTPS_PORT = Number(process.env.PORTAL_HSOCIAL_HTTPS_PORT || 4321);
 const PORTAL_HSOCIAL_HTTP_PORT = Number(process.env.PORTAL_HSOCIAL_HTTP_PORT || 4320);
-app.get('/api/portal/open/hsocial', (req, res) => {
+const LAGORA_LOCAL_URL = `http://127.0.0.1:${PORTAL_HSOCIAL_HTTP_PORT}`;
+// Compte autorisé pour Lagora ; « serveur » = poste serveur, administrateur sans connexion (voir isServerLocal).
+const lagoraProfile = (username) => {
+  const profile = campaignsAccounts.profileFor(username)
+    || (username === 'serveur' && !campaignsAccounts.hasAccount(username) ? campaignsAccounts.profileFor(username, { serverLocal: true }) : null);
+  return profile && canAccessApp(profile, 'hsocial') ? profile : null;
+};
+const lagoraTicket = (who) => portalTickets.issue({ app: 'hsocial', username: who.username });
+app.get('/api/portal/hsocial-ticket/:ticket', (req, res) => {
+  if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
+  const payload = portalTickets.consume(req.params.ticket);
+  if (payload?.app !== 'hsocial') return res.status(404).json({ error: 'Ticket inconnu ou expiré.' });
+  if (!lagoraProfile(payload.username)) return res.status(403).json({ error: 'Accès à Lagora retiré.' });
+  res.json({ username: payload.username });
+});
+app.get('/api/portal/hsocial-access/:username', (req, res) => {
+  if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
+  res.json({ allowed: !!lagoraProfile(req.params.username) });
+});
+app.get('/api/portal/open/hsocial', async (req, res) => {
   const { who, status } = campaignsRouter.identify(req);
   if (status || !who) return res.redirect(302, `/portail/?next=${encodeURIComponent(req.originalUrl)}`);
   if (!canAccessApp(who, 'hsocial')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à H-Social non autorisé pour ce compte.');
-  res.redirect(302, req.secure ? `https://${req.hostname}:${PORTAL_HSOCIAL_HTTPS_PORT}/` : `http://${req.hostname}:${PORTAL_HSOCIAL_HTTP_PORT}/`);
+  // Ancienne version de Lagora (avant redémarrage) : pas d'entrée par ticket, elle demande encore son mot de passe.
+  const sso = await fetch(`${LAGORA_LOCAL_URL}/sso`, { redirect: 'manual', signal: AbortSignal.timeout(4000) }).then((r) => r.headers.get('x-lagora-sso') === '1', () => false);
+  const target = req.secure ? `https://${req.hostname}:${PORTAL_HSOCIAL_HTTPS_PORT}/` : `http://${req.hostname}:${PORTAL_HSOCIAL_HTTP_PORT}/`;
+  res.set('Cache-Control', 'no-store').redirect(302, sso ? `${target}sso?t=${lagoraTicket(who)}` : target);
+});
+// Chiffres affichés dans les tuiles du portail. Les autres tuiles lisent les routes de leur module
+// (voir web/portail/index.html). En cas d'échec, la tuile garde sa description.
+const PORTAL_FIGURES_TTL_MS = 2 * 60_000;
+const portalFigures = new Map();
+const cachedPortalFigure = (key, fn) => {
+  const now = Date.now();
+  for (const [k, v] of portalFigures) if (v.until <= now) portalFigures.delete(k);
+  const hit = portalFigures.get(key);
+  if (hit) return hit.promise;
+  const promise = fn();
+  portalFigures.set(key, { promise, until: now + PORTAL_FIGURES_TTL_MS });
+  promise.catch(() => portalFigures.delete(key));
+  return promise;
+};
+// Retrait : mêmes commandes que l'écran « Commandes à préparer » de ce compte, lues avec son propre ticket.
+async function portalOrdersToPrepare(who) {
+  const base = 'http://127.0.0.1:4310/api';
+  const ticket = portalTickets.issue({ username: who.username, displayName: who.displayName || '', isAdmin: who.permissions.has('admin'), role: who.hflowRole || (who.permissions.has('admin') ? 'admin' : 'vendeur') });
+  const login = await fetch(`${base}/auth/hi-sso?t=${ticket}`, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+  const cookie = (login.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).find((c) => c.startsWith('hflow_session='));
+  if (!cookie) throw new Error('Connexion à Retrait refusée.');
+  try {
+    const response = await fetch(`${base}/orders`, { headers: { Cookie: cookie }, signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error(`Retrait : HTTP ${response.status}`);
+    const { orders } = await response.json();
+    return orders.filter((o) => o.status === 'a_preparer' || o.status === 'en_preparation').length;
+  } finally {
+    fetch(`${base}/auth/logout`, { method: 'POST', headers: { Cookie: cookie }, signal: AbortSignal.timeout(5000) }).catch(() => {});
+  }
+}
+// Lagora : date et heure (Nouméa) de la prochaine publication programmée, toutes marques, 14 jours à venir ; '' sans publication.
+async function portalNextPost(who) {
+  const login = await fetch(`${LAGORA_LOCAL_URL}/sso?t=${lagoraTicket(who)}`, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+  const cookie = (login.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).find((c) => c.startsWith('hsocial='));
+  if (!cookie) throw new Error('Entrée dans Lagora refusée.');
+  const read = async (route) => {
+    const response = await fetch(`${LAGORA_LOCAL_URL}${route}`, { headers: { Cookie: cookie }, signal: AbortSignal.timeout(60000) });
+    if (!response.ok) throw new Error(`Lagora : HTTP ${response.status}`);
+    return response.json();
+  };
+  // Chaque date est écrite à l'heure de sa marque (Nouméa, Tahiti…) : comparaison en temps réel, réponse en ISO.
+  const localIn = (d, timeZone) => new Date(d).toLocaleString('sv-SE', { timeZone }).replace(' ', 'T');
+  const toInstant = (text, timeZone) => { const utc = Date.parse(`${text.slice(0, 19)}Z`); return utc - (Date.parse(`${localIn(utc, timeZone)}Z`) - utc); };
+  const now = Date.now();
+  const { brands } = await read('/api/brands');
+  const dates = await Promise.all(brands.map(async (b) => {
+    const { posts } = await read(`/api/posts?${new URLSearchParams({ brandId: b.id, from: localIn(now, b.timezone).slice(0, 10), to: localIn(now + 14 * 86400_000, b.timezone).slice(0, 10), timezone: b.timezone })}`);
+    return posts.filter((p) => p.status === 'PENDING' && p.date).map((p) => toInstant(p.date, p.raw?.publicationDate?.timezone || b.timezone));
+  }));
+  const next = Math.min(...dates.flat().filter((t) => t > now));
+  return Number.isFinite(next) ? new Date(next).toISOString() : '';
+}
+app.get('/api/portal/chiffres/:id', async (req, res) => {
+  const { who, status, code, error } = campaignsRouter.identify(req);
+  if (status || !who) return res.status(status || 403).json({ code, error });
+  const id = req.params.id;
+  const appKey = { hflow: 'hflow', inventaire: 'store', hsocial: 'hsocial' }[id];
+  if (!appKey) return res.status(404).json({ error: 'Chiffre inconnu.' });
+  if (!canAccessApp(who, appKey)) return res.status(403).json({ error: 'Outil non autorisé pour ce compte.' });
+  // Encaissements du jour : mêmes comptes que le point de 12 h / 18 h (administrateurs et rôles réglés, gérants par défaut).
+  if (id === 'inventaire' && !cashDigestRecipient(who, cashDigest.config().roles)) return res.status(403).json({ error: 'Réservé à la direction.' });
+  try {
+    const value = id === 'hflow'
+      ? await cachedPortalFigure(`hflow|${who.username}|${who.hflowRole || ''}`, () => portalOrdersToPrepare(who))
+      : id === 'hsocial' ? await cachedPortalFigure('hsocial', () => portalNextPost(who))
+        : Math.round((await getDayCashPayload()).totalAmount);
+    res.set('Cache-Control', 'no-store').json({ value });
+  } catch (e) {
+    console.error(`[portail] chiffre ${id} :`, e.message);
+    res.status(502).json({ error: 'Chiffre indisponible.' });
+  }
 });
 // Droits H-Flow relus pour les sessions nominatives, même après modification de rôle.
 app.get('/api/portal/hflow-access/:username', (req,res) => {
@@ -2721,7 +2815,7 @@ app.post('/api/portal/hflow-login', express.json(), (req, res) => {
 app.get('/api/portal/hflow-ticket/:ticket', (req, res) => {
   if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
   const payload = portalTickets.consume(req.params.ticket);
-  if (!payload) return res.status(404).json({ error: 'Ticket inconnu ou expiré.' });
+  if (!payload || payload.app) return res.status(404).json({ error: 'Ticket inconnu ou expiré.' });
   const profile = campaignsAccounts.profileFor(payload.username);
   if (!profile || !canAccessApp(profile,'hflow')) return res.status(403).json({error:'Accès H-Flow retiré.'});
   res.json({...payload, role:profile.isAdmin ? 'admin' : (profile.hflowRole || 'vendeur')});
