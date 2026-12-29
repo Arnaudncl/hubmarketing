@@ -14,7 +14,7 @@ const HISTORY_MAX = 100;
 export const BROADCAST_PAGES = [
   { key: 'portal', label: 'Portail', url: '/portail/' },
   { key: 'store', label: 'House Store', url: '/inventaire/' },
-  { key: 'insight', label: 'House Insight', url: '/app/' },
+  { key: 'insight', label: 'Insight', url: '/app/' },
   { key: 'campaigns', label: 'Campagnes', url: '/campagne' },
 ];
 

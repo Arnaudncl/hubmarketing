@@ -244,7 +244,7 @@ function BulleSearch({ shell, onClose, onPickProduct, onTextChange, hoverProps }
   let hint = "";
   if (q.length < 2) hint = "Article, réf. fournisseur, client ou n° de pièce";
   else if (!fresh) hint = "Recherche…";
-  else if (!reply.catalogReady) hint = "Catalogue pas encore chargé : ouvrez House Insight une fois.";
+  else if (!reply.catalogReady) hint = "Catalogue pas encore chargé : ouvrez Insight une fois.";
   else if (results.length === 0) hint = "Aucun résultat. Entrée : chercher dans le catalogue.";
   else if (reply.productTotal > 0) {
     const shown = results.filter((r) => !r.kind || r.kind === "product").length;
@@ -404,7 +404,7 @@ export default function BulleMascot({ apiBase, size = 110, desktop = false }) {
         fetch(`${apiBase}/sage/payments-daily?from=${day.slice(0, 8)}01&to=${day}${nocache}`, { signal }).catch(() => null),
       ]);
       const j = await r.json().catch(() => ({}));
-      if (r.status === 401) throw new Error("Connectez-vous dans House Insight");
+      if (r.status === 401) throw new Error("Connectez-vous dans Insight");
       if (!r.ok || !j?.ok) throw new Error(j?.message || `HTTP ${r.status}`);
       const jMonth = rMonth?.ok ? await rMonth.json().catch(() => null) : null;
       const monthAmount = jMonth?.ok ? Math.max(0, Number(jMonth.totalAmount) || 0) : null;
@@ -539,7 +539,7 @@ export default function BulleMascot({ apiBase, size = 110, desktop = false }) {
           {...hoverProps}
           {...dragProps}
           title={shell
-            ? "Clic : afficher / masquer · Glisser : déplacer · Double-clic : ouvrir House Insight · Clic droit : menu"
+            ? "Clic : afficher / masquer · Glisser : déplacer · Double-clic : ouvrir Insight · Clic droit : menu"
             : collapsed ? `Encaissé aujourd'hui : ${fmtXpf(data.amount)}` : "Masquer la bulle"}
           aria-label={`Bulle, mascotte House, encaissements du jour ${fmtXpf(data.amount)}`}
         >

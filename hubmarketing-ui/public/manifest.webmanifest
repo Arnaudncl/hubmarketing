@@ -1,7 +1,7 @@
 {
   "id": "/app/",
-  "name": "House Insight",
-  "short_name": "House Insight",
+  "name": "Insight",
+  "short_name": "Insight",
   "description": "HubMarketing : catalogue, campagnes, stock et reporting House Store.",
   "lang": "fr",
   "start_url": "./?source=pwa",

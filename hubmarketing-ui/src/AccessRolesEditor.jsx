@@ -187,7 +187,7 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
                       )}
                     </div>
                     {insight && (
-                      <div role="group" aria-label="Menus House Insight visibles" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', padding: '9px 0', borderTop: `1px solid ${ADM.line}` }}>
+                      <div role="group" aria-label="Menus Insight visibles" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', padding: '9px 0', borderTop: `1px solid ${ADM.line}` }}>
                         <span style={{ flex: '1 1 190px', maxWidth: 260, fontSize: 14, color: ADM.muted }}>Menus visibles</span>
                         <div style={{ flex: '3 1 300px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(180px,1fr))', gap: '6px 20px' }}>
                           {menuOptions.map(m => (

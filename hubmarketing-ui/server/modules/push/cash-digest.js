@@ -136,7 +136,7 @@ export function createCashDigest({ dataDir, fetchDayCash, notify, now = () => ne
     try {
       const digest = formatCashDigest(await fetchDayCash(daySql), slot, hhmm);
       await notify((who) => cashDigestRecipient(who, cfg.roles), {
-        title: `House Insight · ${digest.title}`,
+        title: `Insight · ${digest.title}`,
         body: digest.body,
         url: cashDigestUrl(daySql, slot),
         tag: `cash-digest-${slot}`,

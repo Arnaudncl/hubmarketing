@@ -61,7 +61,7 @@ export default function AppSetupCard() {
       {setup.install && (
         <SetupRow
           icon="fa-solid fa-download"
-          title="Installer House Insight"
+          title="Installer Insight"
           text="L'ouvrir depuis l'écran d'accueil, comme une appli."
           action="Installer"
           busy={busy === "install"}

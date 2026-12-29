@@ -29,7 +29,7 @@ const b64url = {
 
 export function createPasskeys({
   storePath,
-  rpName = 'House Insight',
+  rpName = 'Insight',
   allowedRpIds = ['outils.house-store.com', 'localhost'],
   currentUser,          // (req) => { username, mode } | null  (session ouverte)
   canUsePasskey,        // (username, mode) => true | 'message d'erreur'

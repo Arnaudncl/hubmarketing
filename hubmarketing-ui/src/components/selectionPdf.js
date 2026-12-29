@@ -120,7 +120,7 @@ function drawProductText(doc, item, x, y, w, { nameSize = 12, textSize = 8.5, ma
 
 export async function buildSelectionPdf({ title, items, layout = "editorial", imageUrl, onProgress }) {
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
-  doc.setProperties({ title: title || "Sélection", creator: "House Insight" });
+  doc.setProperties({ title: title || "Sélection", creator: "Insight" });
   let y = drawHeader(doc, title, items.length);
   const newPage = () => { doc.addPage(); y = MARGIN; };
 

@@ -8,7 +8,7 @@ import JsBarcode from "jsbarcode";
 import { createPortal } from "react-dom";
 import { jsPDF } from "jspdf";
 import * as XLSX from "xlsx";
-import logoHi from "./assets/logo-hi-01.svg";
+import logoHi from "./assets/logo-insight.svg";
 import houseHeaderLogo from "./assets/logo-house-header.png";
 import RemotionExportModule from "./components/RemotionExportModule.jsx";
 import TemplateGeneratorModule from "./components/TemplateGeneratorModule.jsx";
@@ -1155,10 +1155,10 @@ const HOUSE_TOOL_EXTRAS = HOUSE_MODULE_TABS.filter((tab) => tab.id === "hflow-ve
 // (https 4321 quand House Insight est en https) plutôt que par la redirection du portail.
 const HSOCIAL_TAB = HOUSE_MODULE_TABS.find((tab) => tab.id === "hsocial");
 const HOUSE_TOOL_ACCOUNT_HINTS = {
-  campagnes: "Compte House Insight ou Windows House Store",
-  inventaire: "Compte House Insight",
-  "inventaire-direction": "Compte House Insight",
-  articles: "Compte House Insight",
+  campagnes: "Compte Insight ou Windows House Store",
+  inventaire: "Compte Insight",
+  "inventaire-direction": "Compte Insight",
+  articles: "Compte Insight",
   "canva-studio": "Compte Canva",
 };
 const houseToolAccountHint = (tool) => HOUSE_TOOL_ACCOUNT_HINTS[tool.id];
@@ -10268,7 +10268,7 @@ function HomeDashboardModule({
       <>
       <div className="hd-hero" style={{ background: "linear-gradient(135deg,#0b1118 0%,#0f2033 55%,#122c42 100%)", borderRadius: uiMobile ? 12 : 18, padding: uiMobile ? "12px 12px" : "16px 16px", marginBottom: 12, border: "1px solid rgba(255,255,255,.08)", boxShadow: "0 16px 36px rgba(9,19,32,.34)" }}>
         <div className="hd-hero__row" style={{ display: "flex", justifyContent: "space-between", alignItems: uiMobile ? "flex-start" : "center", gap: 12, flexWrap: "wrap" }}>
-          <div><div className="hd-hero__eyebrow" style={{ fontSize: uiMobile ? 9 : 11, color: "rgba(255,255,255,.65)", textTransform: "uppercase", fontWeight: 700, fontFamily: dashboardFont }}>House Insight</div><div className="hd-hero__title" style={{ fontSize: heroTitleSize, color: "#fff", fontWeight: 800, fontFamily: dashboardFont, lineHeight: uiMobile ? 1.04 : 1.1 }}>Tableau de bord général</div></div>
+          <div><div className="hd-hero__eyebrow" style={{ fontSize: uiMobile ? 9 : 11, color: "rgba(255,255,255,.65)", textTransform: "uppercase", fontWeight: 700, fontFamily: dashboardFont }}>Insight</div><div className="hd-hero__title" style={{ fontSize: heroTitleSize, color: "#fff", fontWeight: 800, fontFamily: dashboardFont, lineHeight: uiMobile ? 1.04 : 1.1 }}>Tableau de bord général</div></div>
           <div style={{ display: "flex", gap: uiMobile ? 8 : 8, alignItems: "center", flexWrap: "wrap" }}>
             <div className="hd-hero__time" style={{ color: "rgba(255,255,255,.75)", fontFamily: "'DM Mono',monospace", fontSize: uiMobile ? 10 : 12 }}>{formatDateTimeFr(nowTime, "—")}</div>
             {HOME_PERIOD_OPTIONS.map((opt) => <button className="hd-pill" key={`period-${opt.key}`} onClick={() => setPeriodPreset(opt.key)} title={opt.label} style={{ height: uiMobile ? 28 : 32, padding: uiMobile ? "0 8px" : "0 12px", borderRadius: 999, border: `1px solid ${activePeriodKey === opt.key ? "#3b82f6" : "rgba(255,255,255,.32)"}`, background: activePeriodKey === opt.key ? "#1d4ed8" : "#fff", color: activePeriodKey === opt.key ? "#fff" : "#111827", fontWeight: 700, fontSize: uiMobile ? 10 : 12, cursor: "pointer" }}>{opt.chip}</button>)}
@@ -39324,7 +39324,8 @@ function WebLoginGate({
         <aside className="hi-login-side">
           <HouseWordmark light size={30} />
           <div className="hi-login-pitch" style={{position:"relative",zIndex:1}}>
-            <h1>House <em>Insight</em></h1>
+            <img src={logoHi} alt="" width={72} height={72} style={{display:"block",marginBottom:18,borderRadius:17,boxShadow:"0 0 0 1px rgba(255,255,255,.14)"}} />
+            <h1>Insight</h1>
             <p>Ventes, stock, catalogue et campagnes de House Store, au même endroit.</p>
           </div>
           <HouseIconBar size={10} />
@@ -39334,7 +39335,7 @@ function WebLoginGate({
           <form className="hi-login-card" onSubmit={submitFromForm}>
             <div className="hi-login-eyebrow">Portail d'accès</div>
             <h2>Bonjour.</h2>
-            <p className="hi-login-lead">Connectez-vous à votre compte House Insight.</p>
+            <p className="hi-login-lead">Connectez-vous à votre compte Insight.</p>
 
             {!!error && (
               <div className="hi-login-err" role="alert">
@@ -39436,7 +39437,7 @@ function WebLoginGate({
             {passkey.supported && !passkey.host && !isElectronShell && (
               <a className="hi-login-link" href={PASSKEY_URL}>
                 <i className="fa-solid fa-fingerprint" aria-hidden="true" style={{marginRight:8,color:HOUSE.black}} />
-                Pour vous connecter par <b>empreinte ou visage</b>, ouvrez House Insight à l'adresse <b>outils.house-store.com</b>.
+                Pour vous connecter par <b>empreinte ou visage</b>, ouvrez Insight à l'adresse <b>outils.house-store.com</b>.
               </a>
             )}
 
@@ -40702,7 +40703,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
         <div style={{fontSize:13,color:ADM.muted}}>Chargement des comptes…</div>
       ) : !state.ready ? (
         state.loginRequired ? (
-          <AdmCard title="Connexion administrateur" sub="Utilisez un compte House Insight administrateur ou un compte Windows administrateur autorisé.">
+          <AdmCard title="Connexion administrateur" sub="Utilisez un compte Insight administrateur ou un compte Windows administrateur autorisé.">
             <form onSubmit={signInAdmin} style={{display:"grid",gap:12,maxWidth:420}}>
               <AdmField label="Identifiant administrateur"><input autoComplete="username" required value={adminLogin.username} onChange={e => setAdminLogin(prev => ({ ...prev, username:e.target.value }))} disabled={adminLogin.loading} style={admInput} /></AdmField>
               <AdmField label="Mot de passe administrateur"><input type="password" autoComplete="current-password" required value={adminLogin.password} onChange={e => setAdminLogin(prev => ({ ...prev, password:e.target.value }))} disabled={adminLogin.loading} style={admInput} /></AdmField>
@@ -40793,7 +40794,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
                 <AdmBtn onClick={() => unlockAccount(current)}>Débloquer</AdmBtn>
               </>}
             </div>
-            <p style={{margin:"10px 0 0",fontSize:12.5,color:ADM.muted}}>Le code permet de se connecter avec l’identifiant au pavé numérique (House Insight, portail) et, seul, au pavé du quai H-Flow. Il est unique : deux comptes ne peuvent pas avoir le même. Après 5 essais faux, le compte est bloqué 5 min et les administrateurs sont prévenus.</p>
+            <p style={{margin:"10px 0 0",fontSize:12.5,color:ADM.muted}}>Le code permet de se connecter avec l’identifiant au pavé numérique (Insight, portail) et, seul, au pavé du quai H-Flow. Il est unique : deux comptes ne peuvent pas avoir le même. Après 5 essais faux, le compte est bloqué 5 min et les administrateurs sont prévenus.</p>
             {!hasPwd && !current.hasPin && !password && !pin && <div style={{fontSize:12.5,color:ADM.amber,marginTop:12}}>Ce compte ne peut pas se connecter tant qu’aucun mot de passe ni code n’est défini.</div>}
           </AdmCard>
           {hasHflowApp(current) && (
@@ -40861,7 +40862,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
               </>);
             })()}
           </AdmCard>
-          <AdmCard title="Menus House Insight visibles" sub={currentIsAdmin ? "Le rôle Administrateur voit toujours tous les menus." : (!Array.isArray(current.menus) ? "Menus du rôle : cochez ou décochez pour les personnaliser pour ce compte." : "Menus propres à ce compte : ceux du rôle ne s’appliquent pas.")}
+          <AdmCard title="Menus Insight visibles" sub={currentIsAdmin ? "Le rôle Administrateur voit toujours tous les menus." : (!Array.isArray(current.menus) ? "Menus du rôle : cochez ou décochez pour les personnaliser pour ce compte." : "Menus propres à ce compte : ceux du rôle ne s’appliquent pas.")}
             right={!currentIsAdmin && Array.isArray(current.menus) ? <AdmBtn onClick={() => patch({ menus: null })}>Reprendre les menus du rôle</AdmBtn> : null}>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(190px,1fr))",gap:"14px 24px"}}>
               {menuAccessOptions.map(opt => (
@@ -40896,7 +40897,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
       {accTab === "comptes" && state.ready && !(accDetail && current) && (
         <AdmCard
           title="Comptes H-Flow"
-          sub="Les comptes propres à H-Flow (quai, vendeurs, back-office) sont repris ici : ensuite tout se gère dans House Insight, mot de passe, code et profil H-Flow compris."
+          sub="Les comptes propres à H-Flow (quai, vendeurs, back-office) sont repris ici : ensuite tout se gère dans Insight, mot de passe, code et profil H-Flow compris."
           right={!hflowImport.open ? <AdmBtn onClick={previewHflow}>Voir les comptes à reprendre</AdmBtn> : <AdmBtn onClick={() => setHflowImport(h => ({ ...h, open: false }))}>Fermer</AdmBtn>}
         >
           {hflowImport.open && (
@@ -40906,7 +40907,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
               {!hflowImport.loading && !hflowImport.error && (
                 <>
                   <AdmTable
-                    headers={["Compte H-Flow","Identifiant House Insight","Profil H-Flow","Repris","Action"]}
+                    headers={["Compte H-Flow","Identifiant Insight","Profil H-Flow","Repris","Action"]}
                     empty="Aucun compte H-Flow trouvé."
                     rows={hflowImport.report.map(r => ({ key: r.hflowUsername + r.username, cells: [
                       r.hflowUsername,
@@ -40916,7 +40917,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
                       r.action === "created" ? <AdmPill tone="accent">Création</AdmPill> : r.action === "linked" ? <AdmPill tone="neutral">Rattaché au compte existant</AdmPill> : <AdmPill tone="warn">Ignoré</AdmPill>,
                     ] }))}
                   />
-                  <p style={{margin:0,fontSize:12.5,color:ADM.muted}}>Les nouveaux comptes reçoivent le rôle « H-Flow seulement » (aucun accès House Insight) et gardent leur mot de passe et leur code actuels. Un compte existant n’est pas modifié, il reçoit seulement l’accès H-Flow et le code s’il n’en a pas.{hflowImport.file ? ` Source : ${hflowImport.file}` : ""}</p>
+                  <p style={{margin:0,fontSize:12.5,color:ADM.muted}}>Les nouveaux comptes reçoivent le rôle « H-Flow seulement » (aucun accès Insight) et gardent leur mot de passe et leur code actuels. Un compte existant n’est pas modifié, il reçoit seulement l’accès H-Flow et le code s’il n’en a pas.{hflowImport.file ? ` Source : ${hflowImport.file}` : ""}</p>
                   {hflowImport.report.some(r => r.action !== "ignored") && (
                     <div><AdmBtn kind="primary" onClick={applyHflow} disabled={hflowImport.applying}>{hflowImport.applying ? "Reprise…" : "Reprendre ces comptes"}</AdmBtn></div>
                   )}
@@ -41616,7 +41617,7 @@ function ProfilesModule({
       <MyAccountPanel profile={currentProfile} />
       <PasskeyPanel username={currentProfile?.id || ""} />
     </div>
-  ) : <p style={hint}>Connectez-vous avec un compte House Insight pour gérer votre mot de passe.</p>;
+  ) : <p style={hint}>Connectez-vous avec un compte Insight pour gérer votre mot de passe.</p>;
 
   const renderSection = () => {
     if (sec === "apercu") {
@@ -41866,7 +41867,7 @@ function ProfilesModule({
       const login = local && !!accessCfgDraft.authEnabled;
       return (
         <>
-          {head("Diffusion web", "Configurez l’accès à House Insight depuis les appareils du réseau local.")}
+          {head("Diffusion web", "Configurez l’accès à Insight depuis les appareils du réseau local.")}
           {flash(accessControlState)}
           {!!lanInfoState?.copyMessage && <p style={{margin:"0 0 12px",fontSize:13.9,color:ADM.green}}>{lanInfoState.copyMessage}</p>}
           <AdmCard title="Accès depuis un téléphone ou une tablette" right={<AdmBtn onClick={()=>{ refreshAccessControl(); refreshLanInfo(); }} disabled={!!accessControlState?.loading || !!lanInfoState?.loading}>Actualiser</AdmBtn>}>
@@ -42060,8 +42061,8 @@ function ProfilesModule({
         <header style={{background:ADM.plumTop,color:"#fff",height:admNarrow ? 56 : 67,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:admNarrow ? "0 14px" : "0 27px"}}>
           <div style={{display:"flex",alignItems:"center",gap:12,minWidth:0}}>
             <button type="button" onClick={() => setAdminSection("apercu")} style={{display:"flex",alignItems:"center",gap:10,border:0,background:"none",color:"#fff",cursor:"pointer",padding:0,whiteSpace:"nowrap",fontFamily:ADM.font,fontSize:18.2,fontWeight:700,letterSpacing:"-.04em"}}>
-              <span aria-hidden="true" style={{display:"grid",placeItems:"center",background:ADM.rose,color:ADM.plumTop,borderRadius:9,width:33,height:33,fontWeight:850,lineHeight:1,letterSpacing:0}}>H.</span>
-              House <small style={{fontSize:14.4,color:"#ECDAE8",fontWeight:600,letterSpacing:0}}>Insight</small>
+              <img src={logoHi} alt="" width={33} height={33} style={{display:"block",borderRadius:8,boxShadow:"0 0 0 1px rgba(255,255,255,.18)"}} />
+              Insight
             </button>
             {!admNarrow && <span aria-hidden="true" style={{height:22,width:1,background:"#65475E",margin:"0 8px"}} />}
             {!admNarrow && <span style={{color:"#EFE3ED",fontSize:14.7}}>Administration</span>}
@@ -45400,7 +45401,7 @@ export default function App() {
     return (
       <div style={{minHeight:"100vh",display:"grid",placeItems:"center",padding:20,background:"linear-gradient(180deg,#f2f7fd 0%,#e8eef6 100%)",fontFamily:"inherit"}}>
         <div style={{width:"min(560px,96vw)",background:"#fff",border:`1px solid ${T.border}`,borderRadius:16,padding:"20px 18px",boxShadow:"0 18px 40px rgba(15,23,42,.12)"}}>
-          <div style={{fontSize:11,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1.2,fontWeight:700}}>House Insight</div>
+          <div style={{fontSize:11,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1.2,fontWeight:700}}>Insight</div>
           <div style={{fontSize:30,fontWeight:800,color:T.ink,fontFamily:"inherit",lineHeight:1.1,marginTop:2}}>
             Diffusion web désactivée
           </div>
@@ -45891,7 +45892,7 @@ export default function App() {
               aria-expanded={chatVisible}
               aria-controls="hi-chat-panel"
               aria-label={chatUnread.unread ? `Messagerie, ${chatUnread.unread} non lu${chatUnread.unread > 1 ? "s" : ""}` : "Messagerie"}
-              title="Messagerie · Compte House Insight ou Windows House Store"
+              title="Messagerie · Compte Insight ou Windows House Store"
               style={{position:"relative",width:40,height:40,borderRadius:999,border:"1px solid rgba(255,255,255,.28)",background:"transparent",color:"#e5e7eb",cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center",flex:"none"}}
             >
               <i className="fa-solid fa-comment-dots" aria-hidden="true" style={{fontSize:13}} />

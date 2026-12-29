@@ -99,7 +99,7 @@ export default function PasskeyPanel({ username = "" }) {
 
       {!thisDeviceOn && supported && !host && (
         <a href={PASSKEY_URL} style={{ display: "block", fontSize: 13, color: INK, border: `1px dashed #cfc8bc`, borderRadius: 12, padding: "10px 12px", textDecoration: "none", lineHeight: 1.45 }}>
-          Pour activer l'empreinte, ouvrez House Insight à l'adresse <b>outils.house-store.com</b> sur cet appareil.
+          Pour activer l'empreinte, ouvrez Insight à l'adresse <b>outils.house-store.com</b> sur cet appareil.
         </a>
       )}
       {!thisDeviceOn && host && device === false && (
