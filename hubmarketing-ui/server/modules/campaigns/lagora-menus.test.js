@@ -1,7 +1,10 @@
 // Menus de Lagora par rôle (droits « lagora.… »).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_ROLES, PERMISSIONS, resolveAccess, sanitizeAccess } from './access.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DEFAULT_ROLES, PERMISSIONS, createAccessStore, resolveAccess, sanitizeAccess } from './access.js';
 import { LAGORA_MENUS, lagoraMenus } from './applications.js';
 
 const RIGHTS = Object.keys(LAGORA_MENUS);
@@ -29,4 +32,16 @@ test('menus Lagora : tous ouverts à la mise à jour, puis le choix de l’admin
   assert.deepEqual(menus(saved, 'c'), ['calendrier', 'campagne', 'publicites', 'idees']);
   assert.deepEqual(menus(saved, 'a'), ALL, 'administrateur : toujours tout');
   assert.deepEqual(lagoraMenus(null), []);
+});
+
+test('menus Lagora : même réponse par le profil transmis à Lagora (profileFor)', async (t) => {
+  const { createCampaignsRouter } = await import('./router.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagora-menus-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const roles = structuredClone(DEFAULT_ROLES);
+  roles.gerant = { label: 'Gérant', permissions: ['view', 'lagora.calendar', 'lagora.ads'], applications: { hsocial: true } };
+  createAccessStore({ dataDir: dir }).save({ knownPermissions: PERMISSIONS.map((p) => p.key), roles, users: [{ username: 'mg', role: 'gerant' }, { username: 'ad', role: 'admin' }] }, 'test');
+  const router = createCampaignsRouter({ dataDir: dir, isServerLocal: () => false, resolveSession: () => null });
+  assert.deepEqual(lagoraMenus(router.profileFor('mg')), ['calendrier', 'publicites']);
+  assert.deepEqual(lagoraMenus(router.profileFor('ad')), ALL);
 });
