@@ -24,6 +24,13 @@ test('applications : migration, exceptions utilisateur et administration',()=>{
   assert.equal(sanitizeAccess({roles:DEFAULT_ROLES}).roles.vendeur.applications.insight,false);
 });
 
+test('Cadran : fermé par défaut, ouvert par rôle ou par exception',()=>{
+  const roles={...DEFAULT_ROLES,compta:{label:'Compta',permissions:['view'],applications:{cadran:true}}};
+  const a=sanitizeAccess({roles,users:[{username:'g',role:'gerant'},{username:'c',role:'compta'},{username:'x',role:'gerant',applicationOverrides:{cadran:true}},{username:'n',role:'compta',applicationOverrides:{cadran:false}}]});
+  assert.deepEqual(['g','c','x','n'].map(u=>canAccessApp(resolveAccess(a,u),'cadran')),[false,true,true,false]);
+  assert.ok(appsFor(resolveAccess(a,'c')).some(x=>x.id==='cadran'));
+});
+
 test('applications : anciens éditeurs préservent les accès et le profil H-Flow',t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'house-app-access-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -99,5 +106,5 @@ test('H-Flow : profil central, retrait, compte supprimé et service indisponible
   assert.equal((await check(original)).role,'admin');
   const down=createHouseAccess({fetchImpl:async()=>new Response('',{status:503})});
   await assert.rejects(down(original));
-  assert.equal(APPLICATIONS.length,8);assert.ok(PERMISSIONS.length);
+  assert.equal(APPLICATIONS.length,9);assert.ok(PERMISSIONS.length);
 });

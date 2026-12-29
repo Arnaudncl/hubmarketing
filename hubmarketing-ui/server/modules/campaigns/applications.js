@@ -8,11 +8,12 @@ export const APPLICATIONS = [
   { key: 'articles', label: 'Création d’articles', description: 'Fiches fournisseurs, import PDF et préparation Sage 100' },
   { key: 'hflow', label: 'Retrait', description: 'Quai, préparation et remise des commandes' },
   { key: 'hsocial', label: 'Lagora', description: 'Planning des réseaux sociaux, Studio et publicités' },
+  { key: 'cadran', label: 'Cadran', description: 'Rapports et tableaux de bord Sage : ventes, marges, achats, stock et comptabilité' },
 ];
 export const APPLICATION_KEYS = APPLICATIONS.map(a => a.key);
 // Ordre des tuiles du portail (la première est la plus grande) : choisi par rôle dans l'écran des rôles,
 // sinon l'ordre commun, avec Insight en premier pour les gérants.
-const PORTAL_ORDER = ['store', 'hflow', 'inventory', 'hsocial', 'articles', 'campaigns', 'insight'];
+const PORTAL_ORDER = ['store', 'hflow', 'inventory', 'hsocial', 'articles', 'campaigns', 'insight', 'cadran'];
 export function portalOrder(roleId, chosen) {
   const first = Array.isArray(chosen) ? chosen.filter(k => PORTAL_ORDER.includes(k)) : roleId === 'gerant' ? ['insight'] : [];
   return [...new Set([...first, ...PORTAL_ORDER])];
@@ -31,6 +32,8 @@ export function legacyApplications(who) {
     insight: !storeRole, articles: has('products.edit'), hflow: has('hflow'),
     // H-Social : publication et publicités payantes, pour ceux qui préparent le planning.
     hsocial: has('planning.edit'),
+    // Cadran montre les marges et la comptabilité : jamais ouvert d'office, l'administrateur le coche.
+    cadran: false,
   };
 }
 export function effectiveApplications(who) {

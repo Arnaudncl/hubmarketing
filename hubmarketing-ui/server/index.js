@@ -2694,12 +2694,13 @@ app.get('/api/portal/open/hflow', (req, res) => {
 const PORTAL_HSOCIAL_HTTPS_PORT = Number(process.env.PORTAL_HSOCIAL_HTTPS_PORT || 4321);
 const PORTAL_HSOCIAL_HTTP_PORT = Number(process.env.PORTAL_HSOCIAL_HTTP_PORT || 4320);
 const LAGORA_LOCAL_URL = `http://127.0.0.1:${PORTAL_HSOCIAL_HTTP_PORT}`;
-// Compte autorisé pour Lagora ; « serveur » = poste serveur, administrateur sans connexion (voir isServerLocal).
-const lagoraProfile = (username) => {
+// Compte autorisé pour une application à ticket ; « serveur » = poste serveur, administrateur sans connexion (voir isServerLocal).
+const ticketProfile = (username, appKey) => {
   const profile = campaignsAccounts.profileFor(username)
     || (username === 'serveur' && !campaignsAccounts.hasAccount(username) ? campaignsAccounts.profileFor(username, { serverLocal: true }) : null);
-  return profile && canAccessApp(profile, 'hsocial') ? profile : null;
+  return profile && canAccessApp(profile, appKey) ? profile : null;
 };
+const lagoraProfile = (username) => ticketProfile(username, 'hsocial');
 const lagoraTicket = (who) => portalTickets.issue({ app: 'hsocial', username: who.username });
 app.get('/api/portal/hsocial-ticket/:ticket', (req, res) => {
   if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
@@ -2721,6 +2722,27 @@ app.get('/api/portal/open/hsocial', async (req, res) => {
   const sso = await fetch(`${LAGORA_LOCAL_URL}/sso`, { redirect: 'manual', signal: AbortSignal.timeout(4000) }).then((r) => r.headers.get('x-lagora-sso') === '1', () => false);
   const target = req.secure ? `https://${req.hostname}:${PORTAL_HSOCIAL_HTTPS_PORT}/` : `http://${req.hostname}:${PORTAL_HSOCIAL_HTTP_PORT}/`;
   res.set('Cache-Control', 'no-store').redirect(302, sso ? `${target}sso?t=${lagoraTicket(who)}` : target);
+});
+// Cadran (port 4330, 4331 en https) : rapports Sage. Même entrée par ticket que Lagora, sans compte ni mot de passe.
+const PORTAL_CADRAN_HTTPS_PORT = Number(process.env.PORTAL_CADRAN_HTTPS_PORT || 4331);
+const PORTAL_CADRAN_HTTP_PORT = Number(process.env.PORTAL_CADRAN_HTTP_PORT || 4330);
+app.get('/api/portal/cadran-ticket/:ticket', (req, res) => {
+  if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
+  const payload = portalTickets.consume(req.params.ticket);
+  if (payload?.app !== 'cadran') return res.status(404).json({ error: 'Ticket inconnu ou expiré.' });
+  if (!ticketProfile(payload.username, 'cadran')) return res.status(403).json({ error: 'Accès à Cadran retiré.' });
+  res.json({ username: payload.username });
+});
+app.get('/api/portal/cadran-access/:username', (req, res) => {
+  if (!isLoopbackIp(getClientIp(req))) return res.status(404).json({ error: 'Introuvable.' });
+  res.json({ allowed: !!ticketProfile(req.params.username, 'cadran') });
+});
+app.get('/api/portal/open/cadran', (req, res) => {
+  const { who, status } = campaignsRouter.identify(req);
+  if (status || !who) return res.redirect(302, `/portail/?next=${encodeURIComponent(req.originalUrl)}`);
+  if (!canAccessApp(who, 'cadran')) return res.status(403).type('text/plain; charset=utf-8').send('Accès à Cadran non autorisé pour ce compte.');
+  const target = req.secure ? `https://${req.hostname}:${PORTAL_CADRAN_HTTPS_PORT}/` : `http://${req.hostname}:${PORTAL_CADRAN_HTTP_PORT}/`;
+  res.set('Cache-Control', 'no-store').redirect(302, `${target}sso?t=${portalTickets.issue({ app: 'cadran', username: who.username })}`);
 });
 // Chiffres affichés dans les tuiles du portail. Les autres tuiles lisent les routes de leur module
 // (voir web/portail/index.html). En cas d'échec, la tuile garde sa description.

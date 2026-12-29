@@ -45,6 +45,12 @@ export const PORTAL_APPS = [
     // Autre adresse (port 4320 / 4321 en https) : la redirection suit le protocole de la page.
     href: '/api/portal/open/hsocial', app: 'hsocial',
   },
+  {
+    id: 'cadran', label: 'Cadran', icon: 'fa-chart-simple', color: '#2699d6',
+    description: 'Rapports et tableaux de bord Sage',
+    // Autre adresse (port 4330 / 4331 en https), comme Lagora.
+    href: '/api/portal/open/cadran', app: 'cadran',
+  },
 ];
 
 // Tuiles autorisées, dans l'ordre choisi pour le rôle (voir portalOrder).

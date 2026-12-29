@@ -54,7 +54,7 @@ test('portail : ordre des tuiles choisi par rôle, conservé et complété', () 
     const roles = { ...DEFAULT_ROLES, admin: { ...DEFAULT_ROLES.admin, portalOrder: ['articles'] }, vendeur: { ...DEFAULT_ROLES.vendeur, portalOrder: ['hflow', 'inconnu', 'hflow', 'campaigns'] } };
     store.save({ roles, users }, 'test');
     // Outils inconnus ou en double retirés, outils manquants ajoutés à la fin.
-    assert.deepEqual(order('bob'), ['hflow', 'campaigns', 'store', 'inventory', 'hsocial', 'articles', 'insight']);
+    assert.deepEqual(order('bob'), ['hflow', 'campaigns', 'store', 'inventory', 'hsocial', 'articles', 'insight', 'cadran']);
     assert.equal(order('chef', { envAdmins: ['chef'] })[0], 'articles');
     // Page Campagnes : enregistre sans l'ordre, rien n'est perdu.
     store.save({ roles: DEFAULT_ROLES, users }, 'test');

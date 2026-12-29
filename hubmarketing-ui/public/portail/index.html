@@ -53,6 +53,7 @@
     .t-inventaire-direction, .t-house-insight { --f: #f0eadd; --d: #d8ccb2; }
     .t-hsocial { --f: #fdeeca; --d: #f3d181; }
     .t-articles { --f: #fbe3e6; --d: #f0b9c1; }
+    .t-cadran { --f: #dceef8; --d: #a9d3ec; }
     .t-campagnes { --f: #c8102e; --d: #e2485f; --t: #fff; }
     /* Première tuile en grand ; les autres s'élargissent selon leur nombre pour ne pas laisser de trou. */
     .tile:first-child { grid-column: span 2; grid-row: span 2; }
@@ -174,6 +175,7 @@
       hsocial: '<path d="M4 5h16v16H4zM4 10h16M8 3v4M16 3v4"/>',
       articles: '<path d="M3 8l9-5 9 5v9l-9 5-9-5zM3 8l9 5 9-5M12 13v9"/>',
       campagnes: '<path d="M3 10v4h4l10 5V5L7 10zM20 9v6"/>',
+      cadran: '<circle cx="12" cy="12" r="9"/><path d="M12 12V3a9 9 0 0 1 9 9z"/>',
       'house-insight': '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
     };
     const DESSIN_NEUTRE = '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>';
@@ -435,7 +437,7 @@
     // La barre avance d'elle-même ; la page est remplacée dès que l'outil répond.
     function renderOpening(next) {
       const id = next.split('/').pop();
-      const name = { hflow: 'Retrait', hsocial: 'Lagora' }[id] || id;
+      const name = { hflow: 'Retrait', hsocial: 'Lagora', cadran: 'Cadran' }[id] || id;
       const steps = ['Identifiants vérifiés', `Connexion sécurisée à ${name}`, `Chargement de ${name}`];
       titre.textContent = greeting();
       view.innerHTML = `<div class="card opening" role="status">
