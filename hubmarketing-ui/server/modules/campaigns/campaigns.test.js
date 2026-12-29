@@ -633,6 +633,20 @@ test('API messagerie : envoi, non-lus, pièce jointe et message privé protégé
     assert.deepEqual([bBoot.conversations[0].unread, bBoot.conversations[0].mentions], [1, 1]);
     await call('/chat/read', { method: 'POST', cookie: b, body: { conv: 'general' } });
     assert.equal((await (await call('/chat/bootstrap', { cookie: b })).json()).conversations[0].unread, 0);
+    // Suggestion sur une application : la page commentée suit le message, nettoyée ; sans application, rien n'est gardé.
+    const about = async (context) => (await (await call('/chat/messages', { method: 'POST', cookie: a, body: { conv: 'dm-user.a--user.c', text: 'Ajouter la marge ici', context } })).json()).message.context;
+    assert.deepEqual(await about({ app: ' Insight ', section: 'Gestion\n› Trésorerie', autre: 'x' }), { app: 'Insight', section: 'Gestion › Trésorerie' });
+    assert.equal((await about({ app: 'x'.repeat(500) })).app.length, 80);
+    for (const bad of [undefined, null, 'Insight', { section: 'Gestion' }, { app: { a: 1 } }]) assert.equal(await about(bad), undefined);
+    const read = (await (await call('/chat/messages?conv=dm-user.a--user.c', { cookie: c })).json()).messages;
+    assert.deepEqual(read[0].context, { app: 'Insight', section: 'Gestion › Trésorerie' });
+    // Destinataire des suggestions : aucun sans administrateur, sinon CHAT_FEEDBACK_TO, qui ne s'écrit pas à lui-même.
+    assert.equal(boot.feedback, null);
+    process.env.CHAT_FEEDBACK_TO = 'User.C';
+    try {
+      assert.deepEqual((await (await call('/chat/bootstrap', { cookie: a })).json()).feedback, { conv: 'dm-user.a--user.c', name: 'USER.C' });
+      assert.equal((await (await call('/chat/bootstrap', { cookie: c })).json()).feedback, null);
+    } finally { delete process.env.CHAT_FEEDBACK_TO; }
     // Message privé A↔B : invisible pour C, pièce jointe comprise.
     const up = await call('/chat/files?conv=dm-user.a--user.b', { method: 'POST', cookie: a, raw: Buffer.from('bonjour'), headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': 'note.txt' } });
     assert.equal(up.status, 201);

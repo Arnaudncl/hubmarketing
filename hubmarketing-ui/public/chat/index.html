@@ -34,6 +34,10 @@
         <i class="fa-regular fa-bell"></i> <span class="grow">Recevez une notification Windows à chaque message.</span>
         <button class="btn sm primary" id="enableNotif">Activer</button>
       </div>
+      <button id="feedbackBtn" class="feedback-btn" type="button" hidden>
+        <i class="fa-regular fa-lightbulb" aria-hidden="true"></i>
+        <span class="grow"><strong>Commenter cette page</strong><span class="small" id="feedbackPage"></span></span>
+      </button>
       <nav id="convList" class="conv-list" aria-label="Conversations"></nav>
     </aside>
 
@@ -45,12 +49,14 @@
       <div class="messages" id="messages" aria-live="polite"></div>
       <div class="drop-hint" id="dropHint" hidden><i class="fa-solid fa-paperclip"></i> Déposez les fichiers pour les joindre</div>
       <footer class="composer">
+        <div id="contextChip" class="context-chip" hidden></div>
         <div id="pending" class="pending"></div>
         <div id="mentionBox" class="mention-box" hidden></div>
         <div class="compose-row">
           <label class="icon-btn" title="Joindre un fichier" aria-label="Joindre un fichier">
             <i class="fa-solid fa-paperclip"></i><input type="file" id="fileInput" multiple hidden>
           </label>
+          <button class="icon-btn" id="contextBtn" type="button" title="Indiquer la page affichée" aria-label="Indiquer la page affichée" hidden><i class="fa-solid fa-location-dot"></i></button>
           <textarea id="input" rows="1" placeholder="Écrire un message… (@ pour mentionner, Entrée pour envoyer)"></textarea>
           <button class="btn primary send" id="sendBtn" aria-label="Envoyer"><i class="fa-solid fa-paper-plane"></i></button>
         </div>

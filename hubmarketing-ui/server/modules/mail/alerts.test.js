@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildAdditionMail, createAlertMailer } from './alerts.js';
+import { buildAdditionMail, buildChatMail, createAlertMailer } from './alerts.js';
 import { createAccessStore, DEFAULT_ROLES, cleanEmail } from '../campaigns/access.js';
 
 const appUrl = 'https://app.test';
@@ -83,4 +83,13 @@ test('messagerie : délai, regroupement, lu, confidentialité, une seule fois, r
     mailer = make(); // redémarrage du serveur
     assert.equal(await mailer.sweep(), 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('messagerie : la page commentée est rappelée dans l’email', () => {
+  const message = { at: '2026-12-17T01:00:00.000Z', from: 'a', fromName: 'Anna', text: 'Ajouter la marge', context: { app: 'Insight', section: 'Gestion <1>' } };
+  const m = buildChatMail([{ id: 'dm-a--b', title: 'Anna', messages: [message] }], { appUrl });
+  assert.match(m.text, /À propos de : Insight › Gestion <1>\nAjouter la marge/);
+  assert.match(m.html, /À propos de : Insight › Gestion &lt;1&gt;/);
+  const plain = buildChatMail([{ id: 'dm-a--b', title: 'Anna', messages: [{ ...message, context: undefined }] }], { appUrl });
+  assert.doesNotMatch(plain.text + plain.html, /À propos de/);
 });

@@ -256,6 +256,12 @@ export function createCampaignsRouter({
       .filter(Boolean)
       .map((who) => ({ username: who.username, displayName: who.displayName || who.username }));
   };
+  // Suggestions sur les applications (bulle de messagerie) : CHAT_FEEDBACK_TO, sinon le premier administrateur.
+  const feedbackTo = () => {
+    const members = listMembers().map((m) => m.username);
+    const wanted = [process.env.CHAT_FEEDBACK_TO, ...envAdmins].map((v) => normalizeUser(v || '')).find((u) => u && members.includes(u));
+    return wanted || members.find((u) => router.accessFor(u)?.permissions.has('admin')) || '';
+  };
   const listCampaigns = (req) => {
     if (!req) return store.list();
     if (!campaignsAccess(req.campaignUser)) return [];
@@ -281,6 +287,7 @@ export function createCampaignsRouter({
     store: chatStore,
     listMembers,
     listCampaigns,
+    feedbackTo,
     isAdmin: (req) => req.campaignUser.permissions.has('admin'),
     log,
     logChat: (req, action, detail) => accessStore.log({ user: userFrom(req), action, detail }),

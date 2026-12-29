@@ -17,6 +17,9 @@ const state = {
   me: null, members: [], convs: new Map(), order: [],
   active: '', messages: new Map(), hasOlder: new Map(),
   pending: [], visible: !embed, stream: null, mention: null,
+  page: null, // page affichée derrière la bulle { app, section }
+  context: null, // page jointe au message en cours
+  feedback: null, // { conv, name } : destinataire des suggestions
 };
 
 class AuthError extends Error {}
@@ -114,7 +117,7 @@ function renderThread() {
       ${mine ? '' : avatar(msg.fromName)}
       ${canDelete ? `<button class="msg-del" type="button" data-del="${esc(msg.id)}" title="Supprimer ce message" aria-label="Supprimer ce message"><i class="fa-regular fa-trash-can"></i></button>` : ''}
       <div class="bubble">${cont ? '' : `<div class="meta">${mine ? '' : `<strong>${esc(msg.fromName)}</strong> · `}${time(msg.at)}</div>`}
-        ${msg.text ? `<div class="text">${formatText(msg.text)}</div>` : ''}${atts ? `<div class="atts">${atts}</div>` : ''}</div>
+        ${msg.context ? `<div class="about"><i class="fa-solid fa-location-dot" aria-hidden="true"></i> ${esc(contextLabel(msg.context))}</div>` : ''}${msg.text ? `<div class="text">${formatText(msg.text)}</div>` : ''}${atts ? `<div class="atts">${atts}</div>` : ''}</div>
     </div>`;
     prev = msg;
   }
@@ -123,6 +126,27 @@ function renderThread() {
   box.innerHTML = html;
   if (atBottom || switched) box.scrollTop = box.scrollHeight;
   box.dataset.conv = c.id;
+}
+
+const contextLabel = (c) => [c?.app, c?.section].filter(Boolean).join(' › ');
+const PLACEHOLDER = $('#input').placeholder;
+function renderContext() {
+  $('#feedbackBtn').hidden = !state.page || !state.feedback;
+  $('#feedbackPage').textContent = contextLabel(state.page);
+  $('#contextBtn').hidden = !state.page || !!state.context;
+  $('#contextChip').hidden = !state.context;
+  $('#contextChip').innerHTML = state.context
+    ? `<i class="fa-solid fa-location-dot" aria-hidden="true"></i><span class="grow">À propos de : <strong>${esc(contextLabel(state.context))}</strong></span><button type="button" data-uncontext aria-label="Ne pas indiquer la page">×</button>` : '';
+  $('#input').placeholder = state.context ? 'Ex. : il serait intéressant d’ajouter ici…' : PLACEHOLDER;
+}
+function attachPage() {
+  state.context = state.page;
+  renderContext();
+  $('#input').focus();
+}
+async function commentPage() {
+  await openConv(state.feedback.conv);
+  attachPage();
 }
 
 function renderPending() {
@@ -174,7 +198,7 @@ function notify(msg, conv, convTitle) {
   if (!notifSupported() || Notification.permission !== 'granted') return;
   const where = conv.kind === 'general' ? '# Général' : convTitle || conv.title;
   const title = conv.kind === 'dm' ? msg.fromName : `${msg.fromName} · ${where}`;
-  const body = msg.text || (msg.attachments?.length ? `Pièce jointe : ${msg.attachments.map((f) => f.name).join(', ')}` : '');
+  const body = (msg.context ? `[${contextLabel(msg.context)}] ` : '') + (msg.text || (msg.attachments?.length ? `Pièce jointe : ${msg.attachments.map((f) => f.name).join(', ')}` : ''));
   try {
     const n = new Notification(title, { body: body.slice(0, 180), tag: msg.conv, icon: '/campagnes/logo-house.png' });
     n.onclick = () => {
@@ -204,6 +228,8 @@ async function bootstrap() {
   const json = await api('/bootstrap');
   state.me = json.me;
   state.members = json.members;
+  state.feedback = json.feedback || null;
+  renderContext();
   state.convs = new Map(json.conversations.map((c) => [c.id, c]));
   sortConvs();
   $('#meName').textContent = state.me.displayName;
@@ -213,6 +239,8 @@ async function bootstrap() {
 async function openConv(id, { focus = true } = {}) {
   closeAdmin();
   if (!state.convs.has(id)) id = 'general';
+  if (id !== state.active) state.context = null;
+  renderContext();
   state.active = id;
   local.set(LAST_KEY, id);
   $('#app').classList.add('in-thread');
@@ -311,7 +339,7 @@ async function send() {
   if (!text && !attachments.length) return;
   $('#sendBtn').disabled = true;
   try {
-    const { message } = await api('/messages', { method: 'POST', body: { conv: state.active, text, attachments } });
+    const { message } = await api('/messages', { method: 'POST', body: { conv: state.active, text, attachments, context: state.context } });
     const list = state.messages.get(state.active) || [];
     if (!list.some((m) => m.id === message.id)) list.push(message);
     state.messages.set(state.active, list);
@@ -319,6 +347,8 @@ async function send() {
     input.value = '';
     autosize();
     state.pending = [];
+    state.context = null;
+    renderContext();
     renderPending();
     sortConvs();
     renderThread();
@@ -515,6 +545,7 @@ document.addEventListener('click', (ev) => {
   if (ev.target.closest('[data-older]')) { loadOlder(); return; }
   const un = ev.target.closest('[data-unpend]');
   if (un) { state.pending.splice(Number(un.dataset.unpend), 1); renderPending(); return; }
+  if (ev.target.closest('[data-uncontext]')) { state.context = null; renderContext(); $('#input').focus(); return; }
   const men = ev.target.closest('[data-mention]');
   if (men) { pickMention(Number(men.dataset.mention)); return; }
   const del = ev.target.closest('[data-del]');
@@ -532,6 +563,8 @@ document.addEventListener('submit', (ev) => {
 $('#adminBtn').addEventListener('click', openAdmin);
 $('#backBtn').addEventListener('click', () => { closeAdmin(); $('#app').classList.remove('in-thread'); state.active = ''; renderList(); });
 $('#sendBtn').addEventListener('click', send);
+$('#feedbackBtn').addEventListener('click', commentPage);
+$('#contextBtn').addEventListener('click', attachPage);
 $('#enableNotif').addEventListener('click', async () => {
   try { await Notification.requestPermission(); } catch { /* refusé */ }
   updateNotifBanner();
@@ -581,6 +614,9 @@ window.addEventListener('message', (ev) => {
   if (data.type === 'hi-chat-visible') {
     state.visible = !!data.visible;
     if (state.visible) { markRead(); if (state.active) $('#input').focus(); }
+  } else if (data.type === 'hi-chat-context') {
+    state.page = data.context?.app ? data.context : null;
+    renderContext();
   } else if (data.type === 'hi-chat-open' && data.conv && state.me) {
     openConv(data.conv);
   }

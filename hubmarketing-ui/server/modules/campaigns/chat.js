@@ -42,6 +42,14 @@ export function canAccessConv(conv, username) {
   return conv.kind !== 'dm' || conv.users.includes(username);
 }
 
+// Page commentée ({ app: 'Insight', section: 'Gestion › Trésorerie' }), envoyée par la bulle : simples libellés affichés.
+export function cleanContext(raw) {
+  const label = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 80) : '');
+  const app = label(raw?.app);
+  return app ? { app, section: label(raw.section) } : null;
+}
+export const contextLabel = (c) => [c?.app, c?.section].filter(Boolean).join(' › ');
+
 // @mimsy, @mimsy.l, @charles-henri, @Charles-Henri.B, @tous / @all
 const fold = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 export function extractMentions(text, members) {
@@ -177,7 +185,7 @@ export function createChatStore({ dataDir }) {
 
 // ── API ─────────────────────────────────────────────────────────────────────
 // À monter APRÈS le contrôle d'identité du routeur Campagnes (req.campaignUser).
-export function createChatRouter({ store, listMembers, listCampaigns, isAdmin = () => false, log = () => {}, logChat = () => {} }) {
+export function createChatRouter({ store, listMembers, listCampaigns, feedbackTo = () => '', isAdmin = () => false, log = () => {}, logChat = () => {} }) {
   const router = express.Router();
   const clients = new Set(); // { username, res } : un par onglet connecté
   const me = (req) => {
@@ -236,8 +244,11 @@ export function createChatRouter({ store, listMembers, listCampaigns, isAdmin = 
       .map((c) => summary(`campaign-${c.id}`, { kind: 'campaign', title: c.name, campaignId: c.id, startDate: c.startDate, endDate: c.endDate }));
     const dms = all.filter((m) => m.username !== user.username)
       .map((m) => summary(dmId(user.username, m.username), { kind: 'dm', title: m.displayName || m.username, with: m.username }));
+    // Destinataire des suggestions sur les applications : le bouton de la bulle ouvre un message privé avec lui.
+    const target = all.find((m) => m.username === feedbackTo() && m.username !== user.username);
     res.json({
       me: user,
+      feedback: target ? { conv: dmId(user.username, target.username), name: target.displayName || target.username } : null,
       members: all.map((m) => ({ ...m, online: on.has(m.username) })),
       conversations: [summary('general', { kind: 'general', title: 'Général' }), ...dms, ...campaigns],
     });
@@ -250,16 +261,17 @@ export function createChatRouter({ store, listMembers, listCampaigns, isAdmin = 
   });
 
   // Enregistre et diffuse un message (page de messagerie ou réponse par email). -> { message } | { error }
-  const publish = (req, id, conv, rawText, rawAttachments = []) => {
+  const publish = (req, id, conv, rawText, rawAttachments = [], rawContext = null) => {
     const user = me(req);
     const text = String(rawText || '').replace(/\r/g, '').trim().slice(0, CHAT_TEXT_MAX);
     const attachments = (Array.isArray(rawAttachments) ? rawAttachments : []).slice(0, 10)
       .map((a) => store.fileMeta(a?.id)).filter((f) => f && f.conv === id && f.user === user.username)
       .map(({ id: fid, name, type, size }) => ({ id: fid, name, type, size }));
     if (!text && !attachments.length) return { error: 'Message vide.' };
+    const context = cleanContext(rawContext);
     const message = store.append(id, {
       id: crypto.randomUUID(), conv: id, at: new Date().toISOString(),
-      from: user.username, fromName: user.displayName, text, attachments,
+      from: user.username, fromName: user.displayName, text, attachments, ...(context ? { context } : {}),
       mentions: extractMentions(text, members(user)).filter((u) => u !== user.username),
     });
     store.markRead(id, user.username, message.at);
@@ -273,7 +285,7 @@ export function createChatRouter({ store, listMembers, listCampaigns, isAdmin = 
     const id = String(req.body?.conv || '');
     const conv = convFromReq(req, res, id);
     if (!conv) return;
-    const result = publish(req, id, conv, req.body?.text, req.body?.attachments);
+    const result = publish(req, id, conv, req.body?.text, req.body?.attachments, req.body?.context);
     if (result.error) return res.status(400).json({ error: result.error });
     res.status(201).json(result);
   });

@@ -45002,6 +45002,11 @@ export default function App() {
     setOpenedHouseToolIds((prev) => (prev.includes(tool.id) ? prev : [...prev, tool.id]));
     setActiveHouseToolId(tool.id);
   }, []);
+  // Page affichée, lue par la bulle de messagerie pour situer une suggestion (public/chat/widget.js).
+  const activeHouseToolLabel = activeHouseTool?.label || "";
+  useEffect(() => {
+    window.__hiChatContext = activeHouseToolLabel ? { app: activeHouseToolLabel, tool: true } : { app: "Insight", section: am.label };
+  }, [activeHouseToolLabel, am.label]);
   // Un clic dans le menu de House Insight referme l'outil affiché.
   useEffect(() => { setActiveHouseToolId(""); }, [active]);
   const productContextPos = useMemo(() => {

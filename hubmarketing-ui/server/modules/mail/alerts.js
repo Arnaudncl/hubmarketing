@@ -5,6 +5,7 @@
 // Un message n'est envoyé qu'une fois (<dataDir>/chat/mailed.json) et jamais s'il a été lu ou supprimé entre-temps.
 import fs from 'node:fs';
 import path from 'node:path';
+import { contextLabel } from '../campaigns/chat.js';
 import { REPLY_MARKER, subjectRef } from './replies.js';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -48,16 +49,17 @@ export function buildChatMail(groups, { appUrl, replyRef = '', timeZone = 'Pacif
   const title = count === 1 ? `Message non lu de ${senders[0]}` : `${count} messages non lus (${senders.slice(0, 3).join(', ')}${senders.length > 3 ? '…' : ''})`;
   const when = (at) => new Date(at).toLocaleString('fr-FR', { timeZone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   const files = (m) => (m.attachments?.length ? `Pièce jointe : ${m.attachments.map((f) => f.name).join(', ')}` : '');
+  const about = (m) => (m.context ? `À propos de : ${contextLabel(m.context)}` : '');
   const parts = groups.map((g) => ({ ...g, url: `${appUrl}/chat/?conv=${encodeURIComponent(g.id)}`, shown: g.messages.slice(-MAX_PER_CONV), hidden: Math.max(0, g.messages.length - MAX_PER_CONV) }));
   const older = (n) => `${n} message(s) plus ancien(s) à lire dans l'application.`;
   return {
     subject: `Messagerie House Store · ${title}${replyRef ? ` ${subjectRef(replyRef)}` : ''}`,
     text: (replyRef ? `${REPLY_MARKER}\n\n` : '') + parts.map((g) => [`== ${g.title} ==`, ...(g.hidden ? [older(g.hidden)] : []),
-      ...g.shown.map((m) => `${m.fromName || m.from} (${when(m.at)}) :\n${[m.text, files(m)].filter(Boolean).join('\n')}`),
+      ...g.shown.map((m) => `${m.fromName || m.from} (${when(m.at)}) :\n${[about(m), m.text, files(m)].filter(Boolean).join('\n')}`),
       `Ouvrir la conversation : ${g.url}`].join('\n\n')).join('\n\n'),
     html: (replyRef ? `<p style="color:#64748b;font-size:12px">${REPLY_MARKER}</p>` : '') + layout(title, parts.map((g) => `<h3 style="font-size:15px;margin:18px 0 6px">${esc(g.title)}</h3>${g.hidden ? `<p>${esc(older(g.hidden))}</p>` : ''}
       ${g.shown.map((m) => `<div style="border-left:3px solid #FBBA00;padding:4px 12px;margin:8px 0"><b>${esc(m.fromName || m.from)}</b> <span style="color:#64748b">${esc(when(m.at))}</span>
-        ${m.text ? `<div style="white-space:pre-wrap">${esc(m.text)}</div>` : ''}${files(m) ? `<div><i>${esc(files(m))}</i></div>` : ''}</div>`).join('')}
+        ${about(m) ? `<div><b>${esc(about(m))}</b></div>` : ''}${m.text ? `<div style="white-space:pre-wrap">${esc(m.text)}</div>` : ''}${files(m) ? `<div><i>${esc(files(m))}</i></div>` : ''}</div>`).join('')}
       ${button(g.url, 'Ouvrir la conversation')}`).join(''), replyRef ? 'Répondez à cet email : votre texte sera publié dans la conversation.' : undefined),
   };
 }

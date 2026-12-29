@@ -1,6 +1,8 @@
 // Bulle de messagerie à inclure dans une page (<script src="/chat/widget.js" defer>) :
 // page Campagnes et application House Insight. La messagerie tourne dans une iframe toujours chargée
 // (pour recevoir messages et notifications même fermée) ; la bulle affiche le nombre de non-lus.
+// Elle transmet aussi la page affichée (application › rubrique) pour les suggestions : déduite de l'adresse et de
+// l'onglet actif, ou donnée par la page hôte dans window.__hiChatContext = { app, section, tool }.
 // API : window.HouseChat.open('campaign-<id>') ouvre une conversation précise.
 (() => {
   if (window.HouseChat || window.top !== window) return;
@@ -61,6 +63,30 @@
   let opener = null;
   let unread = { unread: 0, mentions: false };
   const post = (msg) => { try { frame.contentWindow.postMessage(msg, base); } catch { /* iframe pas prête */ } };
+  const APPS = [
+    ['/inventaire/direction', 'Inventaire · Direction'], ['/inventaire', 'House Store'], ['/campagne', 'Campagnes'],
+    ['/articles', 'Articles'], ['/encaissement', 'Encaissement'], ['/cahier-encaissement', 'Cahier d’encaissement'],
+    ['/question', 'Question à Sage'], ['/studio', 'Studio Canva'], ['/portail', 'Portail'], ['/app', 'Insight'],
+  ];
+  const describe = (doc) => {
+    const path = doc.location.pathname;
+    const app = APPS.find(([p]) => path.startsWith(p))?.[1] || (path === '/' ? 'Portail' : doc.title);
+    const tab = doc.querySelector('button[data-tab].on, button[data-tab].active')?.cloneNode(true);
+    tab?.querySelectorAll('.n, .badge-dot').forEach((el) => el.remove());
+    return { app, section: tab?.textContent.trim() || '' };
+  };
+  const pageContext = () => {
+    const host = window.__hiChatContext;
+    if (!host) return describe(document);
+    if (host.tool) {
+      // Outil affiché dans House Insight : son onglet n'est lisible que s'il est servi à la même adresse.
+      const shown = [...document.querySelectorAll('iframe.hi-tool-frame')].find((f) => f.style.display !== 'none');
+      try { return { app: host.app, section: describe(shown.contentDocument).section }; } catch { return { app: host.app, section: '' }; }
+    }
+    const sub = document.querySelector('.hi-main .sc-nav [aria-current="page"]')?.textContent.trim();
+    return { app: host.app, section: [host.section, sub].filter(Boolean).join(' › ') };
+  };
+  const sendContext = () => post({ type: 'hi-chat-context', context: pageContext() });
   const setOpen = (value, trigger = document.activeElement) => {
     if (value === open) return;
     if (value && trigger !== document.body && !panel.contains(trigger)) opener = trigger;
@@ -71,6 +97,7 @@
     btn.setAttribute('aria-expanded', String(open));
     post({ type: 'hi-chat-visible', visible: open });
     if (open) {
+      sendContext();
       close.focus();
     } else {
       if (opener?.isConnected && opener.getClientRects().length) opener.focus();
@@ -157,7 +184,9 @@
   });
   close.addEventListener('click', () => setOpen(false));
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && open) setOpen(false); });
-  frame.addEventListener('load', () => post({ type: 'hi-chat-visible', visible: open }));
+  // Page changée pendant que la messagerie est ouverte : on la relit quand on revient dans le panneau.
+  panel.addEventListener('pointerenter', sendContext);
+  frame.addEventListener('load', () => { post({ type: 'hi-chat-visible', visible: open }); sendContext(); });
 
   window.addEventListener('message', (ev) => {
     if (ev.origin !== base || ev.source !== frame.contentWindow) return;

@@ -114,6 +114,15 @@ body:not(.embed) #openFull { display: none; }
 .btn.danger { background: #fee2e2; color: var(--r600); }
 .btn.danger:hover { background: var(--r600); color: #fff; }
 
+/* Page commentée : bouton de la liste, page jointe au message en cours, rappel dans la bulle du message */
+.feedback-btn { display: flex; align-items: center; gap: 10px; margin: 8px 8px 0; padding: 10px 12px; border: 1px solid var(--i200); border-radius: 10px; background: var(--i50); color: var(--i700); text-align: left; cursor: pointer; }
+.feedback-btn:hover { background: var(--i100); }
+.feedback-btn strong, .feedback-btn .small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-chip { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 10px; border-radius: 9px; background: var(--i50); color: var(--i700); font-size: 12px; }
+.context-chip button { border: 0; background: none; cursor: pointer; font-size: 18px; line-height: 1; padding: 4px 6px; }
+.about { font-size: 12px; font-weight: 600; color: var(--i700); margin-bottom: 3px; }
+.msg.mine .about { color: var(--i100); }
+
 /* Administration */
 .app.admin-mode .composer { display: none; }
 .admin { display: grid; gap: 10px; width: 100%; max-width: 860px; margin: 0 auto; padding-bottom: 20px; }
