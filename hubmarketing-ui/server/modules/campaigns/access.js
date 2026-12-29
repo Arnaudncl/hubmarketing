@@ -116,6 +116,8 @@ export const PERMISSIONS = [
   perm('insight.exclusions', 'House Insight', 'Exclusions de rupture', 'Modifier'),
   perm('insight.report.config', 'House Insight', 'Rapport d’encaissement', 'Régler'),
   perm('insight.report.send', 'House Insight', 'Rapport d’encaissement', 'Envoyer'),
+  // Hors préfixe « insight. » : ce droit n'est donné automatiquement à aucun rôle, l'administrateur le coche.
+  perm('finance.view', 'House Insight', 'Gestion (comptabilité, trésorerie)', 'Voir'),
   perm('articles.prepare', 'Création d’articles', 'Articles Sage', 'Préparer'),
   perm('articles.create', 'Création d’articles', 'Articles Sage', 'Créer dans Sage'),
   perm('articles.order.prepare', 'Création d’articles', 'Commandes fournisseurs', 'Préparer'),

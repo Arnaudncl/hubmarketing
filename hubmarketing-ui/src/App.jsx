@@ -29,6 +29,7 @@ import ProClientMobileSheet from "./components/ProClientMobileSheet.jsx";
 import ProClientsMobileList from "./components/ProClientsMobileList.jsx";
 import PasskeyPanel from "./components/PasskeyPanel.jsx";
 import DayCashModule from "./components/DayCashModule.jsx";
+import FinanceModule from "./components/FinanceModule.jsx";
 import SalesCollection from "./components/SalesCollection.jsx";
 import LoadingValue, { LoadingRows } from "./components/LoadingValue.jsx";
 import { compareN1, fullPeriods } from "./components/salesN1.js";
@@ -142,6 +143,8 @@ function UiIcon({ name, size = 18, color = "currentColor", stroke = 1.8 }) {
       return <svg {...common}><path d="M12 3v11"/><path d="m8 8 4-5 4 5"/><rect x="4" y="14" width="16" height="7" rx="2"/></svg>;
     case "cash":
       return <svg {...common}><rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v5"/><path d="M18 9.5v5"/></svg>;
+    case "ledger":
+      return <svg {...common}><path d="M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M8 3v18"/><path d="M11.5 8h4"/><path d="M11.5 12h4"/><path d="M11.5 16h2.5"/></svg>;
     case "tools":
       return <svg {...common}><path d="m14 7 3-3 3 3-3 3-3-3Z"/><path d="M3 21 14 10"/><path d="m6 18 2 2"/></svg>;
     case "layers":
@@ -239,6 +242,13 @@ const HOUSE_MODULE_META = {
     accent: HOUSE.green,
     chips: ["CA", "Clients", "Panier"],
     rows: [90, 72, 64],
+  },
+  finance: {
+    eyebrow: "Gestion",
+    subtitle: "Charges, produits et trésorerie",
+    accent: HOUSE.red,
+    chips: ["Résultat", "Charges", "Banques"],
+    rows: [86, 70, 58],
   },
   images: {
     eyebrow: "Studio",
@@ -43305,6 +43315,7 @@ const CORE_MODULES = [
   {id:"purchases", icon:"purchase",label:"Achats",             color:T.orange},
   {id:"sales",     icon:"sales",   label:"Ventes",             color:T.green},
   {id:"daycash",   icon:"cash",    label:"Encaissement du jour", color:T.gold},
+  {id:"finance",   icon:"ledger",  label:"Gestion",            color:T.red},
   {id:"images",    icon:"images",  label:"Images",             color:T.blue},
   {id:"arrivals",  icon:"selection",label:"Sélection produits", color:T.bronze},
   {id:"reporting", icon:"report",  label:"Promotions",         color:T.green},
@@ -43321,7 +43332,8 @@ const MODULES = [
 ];
 const WEB_HIDDEN_MODULE_IDS = ["studio", "assistant"];
 const WEB_BOTTOM_NAV_IDS = ["home", "products", "sales", "reporting"];
-const MENU_ACCESS_OPTIONS = CORE_MODULES.map(m => ({ id: m.id, label: m.label }));
+// Gestion n'est pas un menu à cocher : il suit le droit « finance.view » du rôle, contrôlé par le serveur.
+const MENU_ACCESS_OPTIONS = CORE_MODULES.filter(m => m.id !== "finance").map(m => ({ id: m.id, label: m.label }));
 const PROFILE_STORAGE_KEY = "hubmarketing:profiles:v1";
 const CUSTOM_KPI_STORAGE_KEY = "hubmarketing:custom-kpis:v1";
 const WEB_LOGIN_USERNAME_KEY = "hubmarketing:web-login-username:v1";
@@ -45896,9 +45908,9 @@ export default function App() {
   }, [sessionProfile, authSessionState.username]);
   const profileAllowedMenuIds = useMemo(() => {
     if (!currentProfile) return new Set(["profiles"]);
-    if (currentProfile.isAdmin) return new Set([...MENU_ACCESS_OPTIONS.map(m => m.id), "profiles"]);
-    return new Set([...(currentProfile.menus || []).map(v => String(v)), "profiles"]);
-  }, [currentProfile]);
+    if (currentProfile.isAdmin) return new Set([...MENU_ACCESS_OPTIONS.map(m => m.id), "finance", "profiles"]);
+    return new Set([...(currentProfile.menus || []).map(v => String(v)).filter(id => id !== "finance"), ...(sessionProfile?.permissions?.includes("finance.view") ? ["finance"] : []), "profiles"]);
+  }, [currentProfile, sessionProfile]);
   const runtimeHiddenModuleIds = useMemo(
     () => new Set(isWebMode ? WEB_HIDDEN_MODULE_IDS : []),
     [isWebMode]
@@ -46119,7 +46131,7 @@ export default function App() {
   const appAccessGranted = standaloneInventoryDevBypass
     ? true
     : (!webAccessBlocked && (!authRequiredForClient || (loginValidatedForTab && !!authSessionState?.authenticated)));
-  const allowModuleWithoutLiveData = active === "profiles" || active === "services" || active === "runtime";
+  const allowModuleWithoutLiveData = active === "finance" || active === "profiles" || active === "services" || active === "runtime";
   const systemPanelsActive = active === "profiles" || active === "services" || active === "runtime";
   const am = MODULES.find(m=>m.id===active) || { label: "Interface" };
   // ── Outils House en iframe (barre « Modules House ») ──
@@ -46238,6 +46250,7 @@ export default function App() {
     />,
     sales:<SalesModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} webDesktopMode={isWebMode && !isWebMobile} openDayCashSignal={salesDayCashModalSignal} dayCash={topbarDayCash} mobile={isWebMobile} />,
     daycash:<DayCashModule apiBase={API_BASE} money={money} mobile={isWebMobile} />,
+    finance:<FinanceModule apiBase={API_BASE} money={money} />,
     images:<ImagesModule activePromoByRef={activePromoByRef} />,
     arrivals:<ArrivalsSelectionModule apiBase={API_BASE} />,
     reporting:<ReportingModule salesData={salesMonthly} promotions={sagePromotions} customKpis={customKpis} onRemoveCustomKpi={removeCustomKpi} onProductContextMenu={openProductContextMenu} onRefreshData={() => syncLiveData(true)} />,
@@ -47314,7 +47327,7 @@ export default function App() {
               </aside>
 
               <section className="hi-web-workspace">
-                {active !== "profiles" && active !== "services" && active !== "daycash" && (
+                {active !== "profiles" && active !== "services" && active !== "daycash" && active !== "finance" && (
                 <header className="hi-web-header">
                   <div className="hi-web-header-copy">
                     <h1 className="hi-web-header-title">{am.label}</h1>

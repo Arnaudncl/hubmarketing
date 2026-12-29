@@ -2,6 +2,11 @@
 // Les lectures (GET, et POST de consultation) restent ouvertes à tout compte qui a l'application.
 export const SYSTEM = 'system'; // réservé aux administrateurs, sans case à cocher
 
+// Exception : lectures sensibles, refusées sans le droit, même à une IP de confiance sans compte.
+const READS = [[/^\/sage\/finance(\/|$)/, 'finance.view']];
+const readRight = (path) => READS.find(([re]) => re.test(path))?.[1] || null;
+const cleanPath = (rawPath) => String(rawPath || '').toLowerCase().replace(/\/+$/, '');
+
 const RULES = [
   // Prix
   ['POST', /^\/sage\/bulk-update-prices$/, 'insight.prices'],
@@ -45,8 +50,11 @@ const RULES = [
 // Express ignore la casse et la barre finale : le contrôle aussi, sinon il se contournerait.
 export function requiredRight(method, rawPath) {
   const verb = String(method || '').toUpperCase();
-  if (['GET', 'HEAD', 'OPTIONS'].includes(verb)) return null;
-  const path = String(rawPath || '').toLowerCase().replace(/\/+$/, '');
+  const path = cleanPath(rawPath);
+  if (['GET', 'HEAD', 'OPTIONS'].includes(verb)) {
+    const read = verb === 'OPTIONS' ? null : readRight(path);
+    return read ? [read] : null;
+  }
   const rule = RULES.find(([m, re]) => (m === '*' || m === verb) && re.test(path));
   if (!rule || !rule[2]) return null;
   return rule[2] === SYSTEM ? SYSTEM : [].concat(rule[2]);
@@ -59,6 +67,6 @@ export function rightDenied({ method, path, profile = null, serverLocal = false 
   const right = requiredRight(method, path);
   if (!right || profile?.isAdmin || (!profile && serverLocal)) return '';
   if (right === SYSTEM) return 'Action système réservée aux administrateurs.';
-  if (!profile) return '';
+  if (!profile) return readRight(cleanPath(path)) ? 'Comptabilité : connectez-vous avec un compte autorisé.' : '';
   return right.some((r) => profile.permissions?.includes(r)) ? '' : 'Votre rôle ne permet pas cette action. Demandez le droit à l’administrateur.';
 }

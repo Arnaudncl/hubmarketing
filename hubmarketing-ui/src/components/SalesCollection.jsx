@@ -7,6 +7,7 @@ import { ExportMenu } from "./kpiExport.jsx";
 import { dormantStock } from "./dormantStock.js";
 import { salesGoals } from "./salesGoals.js";
 import LoadingValue, { LoadingRows } from "./LoadingValue.jsx";
+import { useJson } from "./useJson.js";
 import "./SalesCollection.css";
 
 const TABS = [["synthese", "Synthèse"], ["objectifs", "Objectifs"], ["quotidien", "Quotidien"], ["analyse", "Analyse"], ["promotions", "Promotions"]];
@@ -23,27 +24,6 @@ const monthName = (ym, opts) => {
   return y && m ? new Date(y, m - 1, 1).toLocaleDateString("fr-FR", opts) : "—";
 };
 
-function useJson(url) {
-  const [state, setState] = useState({ loading: !!url, error: "", data: null });
-  useEffect(() => {
-    if (!url) { setState({ loading: false, error: "", data: null }); return undefined; }
-    const controller = new AbortController();
-    setState({ loading: true, error: "", data: null });
-    (async () => {
-      try {
-        const r = await fetch(url, { signal: controller.signal });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j?.ok) throw new Error(j?.message || `Erreur HTTP ${r.status}`);
-        setState({ loading: false, error: "", data: j });
-      } catch (e) {
-        if (e?.name !== "AbortError") setState({ loading: false, error: e?.message || "Données indisponibles", data: null });
-      }
-    })();
-    return () => controller.abort();
-  }, [url]);
-  return state;
-}
-
 function indexProducts(products) {
   const map = new Map();
   (products || []).forEach((p) => {
@@ -56,7 +36,7 @@ function indexProducts(products) {
 }
 
 // side : panneau à droite, qui glisse à l'ouverture et repart à la fermeture.
-function Dialog({ title, side, web, actions, onClose, children }) {
+export function Dialog({ title, side, web, className = "", actions, onClose, children }) {
   const closeButton = useRef(null);
   const [closing, setClosing] = useState(false);
   useEffect(() => {
@@ -79,7 +59,7 @@ function Dialog({ title, side, web, actions, onClose, children }) {
   }, []);
   // Placé sous <body> : rien de la page ne peut décaler ni recouvrir le panneau.
   return createPortal(
-    <div className={`sc-root sc-portal${web ? " sc-web" : ""}`}>
+    <div className={`sc-root sc-portal${web ? " sc-web" : ""} ${className}`}>
       <div className={`sc-overlay${side ? " sc-overlay-side" : ""}${closing ? " closing" : ""}`} onClick={close}>
         <div className={side ? "sc-drawer" : "sc-dialog"} role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
           <div className="sc-head">{side ? <span /> : <h2>{title}</h2>}<div className="sc-actions">{actions}<button type="button" ref={closeButton} className="sc-round" onClick={close} aria-label="Fermer">×</button></div></div>
@@ -94,7 +74,7 @@ function Dialog({ title, side, web, actions, onClose, children }) {
 const Rows = ({ rows }) => rows.map(([k, v]) => <div className="sc-row" key={k}><span>{k}</span><b>{v}</b></div>);
 
 // loading : chiffre pas encore reçu. La carte le montre et n’exporte rien.
-function Kpi({ label, value, foot, feature, onClick, data, loading }) {
+export function Kpi({ label, value, foot, feature, onClick, data, loading }) {
   const Tag = onClick ? "button" : "div";
   const card = useRef(null);
   return (
@@ -109,7 +89,7 @@ function Kpi({ label, value, foot, feature, onClick, data, loading }) {
   );
 }
 
-function Panel({ title, sub, aside, data, children }) {
+export function Panel({ title, sub, aside, data, children }) {
   const card = useRef(null);
   return (
     <article className="sc-panel" ref={card}>
@@ -119,7 +99,7 @@ function Panel({ title, sub, aside, data, children }) {
   );
 }
 
-const Status = ({ state }) => (state.loading ? <LoadingRows /> : state.error ? <p className="sc-down">{state.error}</p> : null);
+export const Status = ({ state }) => (state.loading ? <LoadingRows /> : state.error ? <p className="sc-down">{state.error}</p> : null);
 
 function ProductsInView({ apiBase, money, products, onOpenProduct }) {
   const today = new Date();

@@ -19,6 +19,7 @@ import nodemailer from 'nodemailer';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { loadSalesInsights, loadSellerDetail, summarizeWebOrders } from './modules/sales-insights.js';
+import { canDetail, loadEntries, loadFinance, loadTreasury } from './modules/finance.js';
 import { createPhotoshopConnectorRouter } from './modules/photoshop-connector/router.js';
 import { createAutopilotRouter } from './modules/autopilot/router.js';
 import { createRemotionRouter } from './modules/remotion/router.js';
@@ -14876,6 +14877,36 @@ app.get('/api/sage/sales-insights', async (req, res) => {
     return res.status(500).json({ ok: false, source: 'sage', message: error?.message || 'Analyse des ventes indisponible.' });
   }
 });
+
+// Gestion (comptabilité) : lecture seule, droit finance.view exigé par modules/insight-rights.js.
+const financeRoute = (load) => async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    return res.json({ ok: true, source: 'sage', ...(await load(req, localIsoDay())) });
+  } catch (error) {
+    return res.status(error?.status || 500).json({ ok: false, source: 'sage', message: error?.message || 'Comptabilité indisponible.' });
+  }
+};
+app.get('/api/sage/finance', financeRoute((req, today) => {
+  const exerciseKey = /^\d{4}$/.test(String(req.query.exercise || '')) ? String(req.query.exercise) : '';
+  return cachedFetch({
+    key: makeCacheKey('sage/finance', `${exerciseKey}|${today}`),
+    ttlMs: CACHE_TTL_MS,
+    fetcher: () => loadFinance({ runQuery, tables: { lines: TABLE_SALES_LINES, products: TABLE_PRODUCTS }, exerciseKey, today }),
+  });
+}));
+app.get('/api/sage/finance/treasury', financeRoute((_req, today) => cachedFetch({
+  key: makeCacheKey('sage/finance/treasury', today),
+  ttlMs: CACHE_TTL_MS,
+  fetcher: () => loadTreasury({ runQuery, today }),
+})));
+app.get('/api/sage/finance/entries', financeRoute((req) => {
+  const from = parseIsoDayValue(req.query.from || '');
+  const to = parseIsoDayValue(req.query.to || '');
+  const account = String(req.query.account || '');
+  if (!from || !to || from > to || !canDetail(account)) throw Object.assign(new Error('Compte ou période invalide.'), { status: 400 });
+  return loadEntries({ runQuery, account, from, to });
+}));
 
 // Fiche d'un vendeur : familles, articles et mois, comparés à la même période N-1 (lecture seule).
 app.get('/api/sage/sales-seller', async (req, res) => {
