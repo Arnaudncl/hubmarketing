@@ -1,7 +1,7 @@
 import AccessRolesEditor from './AccessRolesEditor.jsx';
 import PrintersAdmin from './PrintersAdmin.jsx';
 import { ADM, AdmTabs, AdmCard, AdmPill, AdmBtn, AdmSaveBar, AdmCheck, AdmField, admInput, AdmStat, AdmTableHead, AdmRow, AdmMetric, AdmStrong, AdmTable, AdmNotice, AdmTextBtn, AdmLog, AdmDialog } from './AdminUI.jsx';
-import React, { useState, useRef, useEffect, useCallback, useMemo, lazy } from "react";
+import React, { useState, useRef, useEffect, useCallback, useContext, useMemo, lazy } from "react";
 import AssistantReportTable from "./AssistantReportTable.jsx";
 import JSZip from "jszip";
 import JsBarcode from "jsbarcode";
@@ -30,6 +30,7 @@ import ProClientsMobileList from "./components/ProClientsMobileList.jsx";
 import PasskeyPanel from "./components/PasskeyPanel.jsx";
 import DayCashModule from "./components/DayCashModule.jsx";
 import SalesCollection from "./components/SalesCollection.jsx";
+import LoadingValue, { LoadingRows } from "./components/LoadingValue.jsx";
 import { compareN1, fullPeriods } from "./components/salesN1.js";
 import CashDigestPopup from "./components/CashDigestPopup.jsx";
 import NotificationsAdmin from "./components/NotificationsAdmin.jsx";
@@ -3787,6 +3788,10 @@ const promoType = p => {
   return null;
 };
 
+// syncing : synchronisation Sage / PrestaShop en cours. salesPending : le catalogue est là, mais pas encore ses ventes
+// (la première passe, rapide, ne les lit pas) : marges, CA et rotations calculés dessus vaudraient 0.
+const LiveSyncContext = React.createContext({ syncing: false, salesPending: false });
+
 /* ─── SHARED UI ATOMS ────────────────────────────────────────────────────────── */
 const LoadingSkeletonLine = ({ width = "100%", height = 12, radius = 8, style = {} }) => (
   <span
@@ -5662,7 +5667,15 @@ function ProductModalContent({
     if (!canToggleRuptureExclusion) return;
     onToggleRuptureExclusion(product, !!nextChecked);
   }, [canToggleRuptureExclusion, onToggleRuptureExclusion, product]);
-  const salesBreakdownLabel = `Sage ${salesSageQty} · Presta ${salesPrestaQty}`;
+  // Ventes en cours de lecture et rien de connu : chargement plutôt que « 0 vente ».
+  const { salesPending } = useContext(LiveSyncContext);
+  const sageQtyPending = (liveSageSalesState.loading || salesPending) && salesSageQty <= 0;
+  const prestaQtyPending = salesPending && salesPrestaQty <= 0;
+  const totalQtyPending = sageQtyPending || prestaQtyPending;
+  const salesSageView = sageQtyPending ? <LoadingValue width="2em" /> : salesSageQty;
+  const salesPrestaView = prestaQtyPending ? <LoadingValue width="2em" /> : salesPrestaQty;
+  const salesTotalView = totalQtyPending ? <LoadingValue width="2em" /> : salesTotalQty;
+  const salesBreakdownLabel = totalQtyPending ? "Chargement…" : `Sage ${salesSageQty} · Presta ${salesPrestaQty}`;
   const stockCoveragePct = Math.min(100, ((Math.max(0, product.stock || 0)) / Math.max(1, (product.stockMin || 0) * 4)) * 100);
   const stockSyncCtaLabel = stockSyncState.loading
     ? "Synchronisation stock..."
@@ -6258,7 +6271,7 @@ function ProductModalContent({
                         </div>
                         <div style={{ fontSize: 12, color: "#64748b" }}>Seuil minimum : {product?.stockMin || 0} u. · En stock depuis {product?.daysInStock || 0} jours</div>
                         <div style={{ fontSize: 12, color: "#334155" }}>
-                          Ventes Sage / Presta : <b style={{ color: "#0f172a" }}>{salesSageQty}</b> / <b style={{ color: "#2563eb" }}>{salesPrestaQty}</b> u.
+                          Ventes Sage / Presta : <b style={{ color: "#0f172a" }}>{salesSageView}</b> / <b style={{ color: "#2563eb" }}>{salesPrestaView}</b> u.
                         </div>
                         <div style={{ fontSize: 12, color: "#334155" }}>
                           CMUP Sage : <b style={{ color: "#0f172a" }}>{unitCostHt > 0 ? money(unitCostHt) : "—"}</b>
@@ -6368,7 +6381,7 @@ function ProductModalContent({
                                   <td style={{ padding: "10px 12px", color: "#334155" }}>{v.stock}</td>
                                   <td style={{ padding: "10px 12px", color: "#334155" }}>{v.cmup > 0 ? money(v.cmup) : "—"}</td>
                                   <td style={{ padding: "10px 12px", color: "#334155", fontWeight: 600 }}>
-                                    {salesQty > 0 ? `${salesQty} u.` : "—"}
+                                    {salesQty > 0 ? `${salesQty} u.` : variationsSalesData.loading ? <LoadingValue width="2em" /> : "—"}
                                     {salesAmount > 0 && (
                                       <div style={{ fontSize: 10, color: "#64748b", fontWeight: 400, marginTop: 2 }}>
                                         {money(salesAmount)}
@@ -6410,9 +6423,9 @@ function ProductModalContent({
                   <GlassSection title="Rotation" subtitle="Lecture compacte du rythme de vente pour arbitrage rapide.">
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0,1fr))", gap: 12 }}>
                       <StatTile label="Jours stock" value={`${product?.daysInStock || 0}j`} tone="#0f172a" style={{ padding: "16px 14px" }} />
-                      <StatTile label="Ventes Sage" value={`${salesSageQty}`} tone="#16a34a" style={{ padding: "16px 14px" }} />
-                      <StatTile label="Ventes Presta" value={`${salesPrestaQty}`} tone="#2563eb" style={{ padding: "16px 14px" }} />
-                      <StatTile label="Ventes / mois" value={salesTotalQty > 0 ? salesPerMonth.toFixed(1) : "—"} tone="#2563eb" style={{ padding: "16px 14px" }} />
+                      <StatTile label="Ventes Sage" value={salesSageView} tone="#16a34a" style={{ padding: "16px 14px" }} />
+                      <StatTile label="Ventes Presta" value={salesPrestaView} tone="#2563eb" style={{ padding: "16px 14px" }} />
+                      <StatTile label="Ventes / mois" value={totalQtyPending ? <LoadingValue width="2em" /> : salesTotalQty > 0 ? salesPerMonth.toFixed(1) : "—"} tone="#2563eb" style={{ padding: "16px 14px" }} />
                     </div>
                   </GlassSection>
 
@@ -6988,7 +7001,7 @@ function ProductModalContent({
                   </div>
                   <div style={{padding:"10px 12px",borderRadius:14,border:`1px solid ${T.border}`,background:"#fff"}}>
                     <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1.1,fontWeight:800}}>Ventes</div>
-                    <div style={{marginTop:5,fontFamily:"'DM Mono',monospace",fontSize:24,fontWeight:700,color:T.gold}}>{salesTotalQty} u.</div>
+                    <div style={{marginTop:5,fontFamily:"'DM Mono',monospace",fontSize:24,fontWeight:700,color:T.gold}}>{salesTotalView} u.</div>
                     <div style={{marginTop:4,fontSize:10,color:T.ivoryMuted}}>{salesBreakdownLabel}</div>
                   </div>
                 </div>
@@ -7082,7 +7095,7 @@ function ProductModalContent({
                   {l:"Prix Boutique",   v:money(product.priceShop), c:T.bronze},
                   {l:"CMUP (Sage)",     v:unitCostHt > 0 ? money(unitCostHt) : "—", c:"#0f172a"},
                   {l:"Marge brute",     v:marginLabel,    c:marginTone},
-                  {l:"Ventes totales",  v:salesTotalQty+" u.", c:T.gold, sub:salesBreakdownLabel},
+                  {l:"Ventes totales",  v:totalQtyPending ? <LoadingValue width="3em" /> : salesTotalQty+" u.", c:T.gold, sub:salesBreakdownLabel},
                 ].map(k=>(
                 <div key={k.l} style={{background:T.panel,borderRadius:12,padding:"14px 16px",border:`1px solid ${T.border}`}}>
                   <div style={{fontSize:10,color:T.ivoryMuted,marginBottom:6,textTransform:"uppercase",letterSpacing:1}}>{k.l}</div>
@@ -7699,8 +7712,8 @@ function ProductModalContent({
               <div style={{display:"flex",gap:0}}>
                 {[
                   {l:"Jours stock",v:product.daysInStock+"j",c:T.ink},
-                  {l:"Ventes",v:salesTotalQty,c:T.gold},
-                  {l:"Ventes/mois",v:salesPerMonth.toFixed(1),c:T.bronze},
+                  {l:"Ventes",v:salesTotalView,c:T.gold},
+                  {l:"Ventes/mois",v:totalQtyPending ? <LoadingValue width="2em" /> : salesPerMonth.toFixed(1),c:T.bronze},
                 ].map((m,i)=>(
                   <div key={m.l} style={{flex:1,textAlign:"center",borderRight:i<2?`1px solid ${T.border}`:"none",padding:"0 12px"}}>
                     <div style={{fontFamily:"'DM Mono',monospace",fontSize:22,fontWeight:500,color:m.c,lineHeight:1}}>{m.v}</div>
@@ -7750,14 +7763,14 @@ function ProductModalContent({
               <div style={{display:"grid",gridTemplateColumns:modalPhone ? "1fr" : "1fr 1fr",gap:10}}>
                 <div style={{background:T.panelRaised,border:`1px solid ${T.border}`,borderRadius:10,padding:10}}>
                   <div style={{fontSize:10,color:T.ivoryMuted}}>Sage</div>
-                  <div style={{fontFamily:"'DM Mono',monospace",fontSize:22,color:T.bronze,fontWeight:600}}>{salesSageQty}</div>
+                  <div style={{fontFamily:"'DM Mono',monospace",fontSize:22,color:T.bronze,fontWeight:600}}>{salesSageView}</div>
                 </div>
                 <div style={{background:T.panelRaised,border:`1px solid ${T.border}`,borderRadius:10,padding:10}}>
                   <div style={{fontSize:10,color:T.ivoryMuted}}>PrestaShop</div>
-                  <div style={{fontFamily:"'DM Mono',monospace",fontSize:22,color:T.gold,fontWeight:600}}>{salesPrestaQty}</div>
+                  <div style={{fontFamily:"'DM Mono',monospace",fontSize:22,color:T.gold,fontWeight:600}}>{salesPrestaView}</div>
                 </div>
               </div>
-              <div style={{marginTop:10,fontSize:11,color:T.inkDim}}>Total article : <b>{salesTotalQty}</b> vente(s)</div>
+              <div style={{marginTop:10,fontSize:11,color:T.inkDim}}>Total article : <b>{salesTotalView}</b> vente(s)</div>
               <div style={{marginTop:12,paddingTop:10,borderTop:`1px solid ${T.border}`}}>
                 <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1.2,marginBottom:8}}>CA HT généré (estimation)</div>
                 <div style={{display:"grid",gridTemplateColumns:modalPhone ? "1fr" : "1fr 1fr 1fr",gap:8}}>
@@ -7919,11 +7932,15 @@ function usePromotionPerformanceKpis(promotions = [], refreshKey = 0) {
     totals.roi = totals.promoCost > 0 ? totals.impactMargin / totals.promoCost : null;
     return totals;
   }, [activePromotions.length, performance.rows]);
-  return { performance, summary };
+  // Promotions pas encore reçues de Sage : c'est un chargement, pas « aucune promotion ».
+  const { syncing } = useContext(LiveSyncContext);
+  const loading = performance.loading || (syncing && !(promotions || []).length);
+  return { performance: { ...performance, loading }, summary };
 }
 
 function PromotionPerformanceKpiPanel({ promotions = [], refreshKey = 0, mobile = false, title = "Performance des promotions" }) {
   const { performance, summary } = usePromotionPerformanceKpis(promotions, refreshKey);
+  const firstLoad = performance.loading && !performance.rows.length;
   const fmtInt = (value) => Math.round(toNum(value || 0)).toLocaleString("fr-FR");
   const signed = (value) => `${toNum(value) > 0 ? "+" : ""}${fmtInt(value)}`;
   const signedPct = (value) => value === null || value === undefined ? "N/A" : `${toNum(value) > 0 ? "+" : ""}${toNum(value).toFixed(1)}%`;
@@ -7932,16 +7949,16 @@ function PromotionPerformanceKpiPanel({ promotions = [], refreshKey = 0, mobile 
     <section style={{ background: "#fff", border: `1px solid ${T.border}`, borderRadius: 18, padding: mobile ? 10 : 14, boxShadow: "0 10px 28px rgba(35,31,32,.05)", overflow: "hidden" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
         <div><div style={{ fontSize: mobile ? 15 : 18, fontWeight: 900, color: T.ink }}>{title}</div><div style={{ marginTop: 3, fontSize: 10, color: T.ivoryMuted }}>Synthèse globale et performance de chaque promotion en cours.</div></div>
-        <span style={{ borderRadius: 999, padding: "5px 10px", background: `${T.green}12`, color: inkOn(T.green), fontSize: 10, fontWeight: 800 }}>{fmtInt(summary.promotions)} promotion(s)</span>
+        <span style={{ borderRadius: 999, padding: "5px 10px", background: `${T.green}12`, color: inkOn(T.green), fontSize: 10, fontWeight: 800 }}>{firstLoad ? <LoadingValue width="1.5em" /> : fmtInt(summary.promotions)} promotion(s)</span>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: mobile ? "repeat(2,minmax(0,1fr))" : "repeat(auto-fit,minmax(125px,1fr))", gap: 8, marginBottom: 12 }}>
         {[["Promotions", fmtInt(summary.promotions), T.blue], ["Articles", fmtInt(summary.articles), T.ink], ["Ventes avant", fmtInt(summary.before), T.ink], ["Ventes pendant", fmtInt(summary.during), T.ink], ["Impact volume", signed(summary.delta), colorFor(summary.delta)], ["Évolution", signedPct(summary.deltaPct), colorFor(summary.deltaPct)], ["Impact CA", money(summary.impactCa), colorFor(summary.impactCa)], ["ROI estimé", summary.roi === null ? "N/A" : `${toNum(summary.roi).toFixed(2)}x`, colorFor(summary.roi)]].map(([label, value, color]) => (
-          <div key={`promotion-global-${label}`} style={{ border: `1px solid ${T.border}`, borderRadius: 12, padding: "9px 10px", background: "#fbfcfe", minWidth: 0 }}><div style={{ fontSize: 10, color: T.ivoryMuted, textTransform: "uppercase", letterSpacing: .6, fontWeight: 700 }}>{label}</div><div style={{ marginTop: 4, fontFamily: "'DM Mono',monospace", fontSize: mobile ? 16 : 19, fontWeight: 900, color, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div></div>
+          <div key={`promotion-global-${label}`} style={{ border: `1px solid ${T.border}`, borderRadius: 12, padding: "9px 10px", background: "#fbfcfe", minWidth: 0 }}><div style={{ fontSize: 10, color: T.ivoryMuted, textTransform: "uppercase", letterSpacing: .6, fontWeight: 700 }}>{label}</div><div style={{ marginTop: 4, fontFamily: "'DM Mono',monospace", fontSize: mobile ? 16 : 19, fontWeight: 900, color, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{firstLoad ? <LoadingValue width="3em" /> : value}</div></div>
         ))}
       </div>
       {performance.loading && <UiFeedback tone="info">Calcul des performances promotionnelles...</UiFeedback>}
       {!!performance.error && <UiFeedback tone="warning">{performance.error}</UiFeedback>}
-      {!performance.loading && performance.rows.length === 0 ? <div style={{ padding: 12, color: T.ivoryMuted, fontSize: 11 }}>Aucune promotion en cours.</div> : (
+      {firstLoad ? <LoadingRows /> : performance.rows.length === 0 ? <div style={{ padding: 12, color: T.ivoryMuted, fontSize: 11 }}>Aucune promotion en cours.</div> : (
         <div style={{ overflowX: "auto", border: `1px solid ${T.border}`, borderRadius: 11 }}><table style={{ width: "100%", minWidth: 980, borderCollapse: "collapse", fontSize: 10.5 }}>
           <thead><tr style={{ background: "#f8fafc" }}>{["Promotion", "Période", "Remise", "Articles", "Avant", "Pendant", "Impact", "Évolution", "Impact CA", "Impact marge", "ROI", "Stock"].map((head) => <th key={head} style={{ padding: "8px 9px", textAlign: "left", color: T.ivoryMuted, fontSize: 10, textTransform: "uppercase", letterSpacing: .45, whiteSpace: "nowrap" }}>{head}</th>)}</tr></thead>
           <tbody>{performance.rows.map((row) => {
@@ -8042,7 +8059,7 @@ function HomeDashboardModule({
     }
   });
   const [openOrders, setOpenOrders] = useState({
-    loading: false,
+    loading: true,
     error: "",
     docs: Array.isArray(initialDashboardSnapshot?.openOrders?.docs) ? initialDashboardSnapshot.openOrders.docs : [],
     totals: initialDashboardSnapshot?.openOrders?.totals && typeof initialDashboardSnapshot.openOrders.totals === "object"
@@ -8050,7 +8067,7 @@ function HomeDashboardModule({
       : { docs: 0, linesOpen: 0, qtyOpen: 0, amountOpenHt: 0 },
   });
   const [salesSegments, setSalesSegments] = useState({
-    loading: false,
+    loading: true,
     error: "",
     data: initialDashboardSnapshot?.salesSegments?.data && typeof initialDashboardSnapshot.salesSegments.data === "object"
       ? initialDashboardSnapshot.salesSegments.data
@@ -8083,7 +8100,7 @@ function HomeDashboardModule({
     totals: { docs: 0, lines: 0, qty: 0, amountHt: 0 },
   });
   const [daySnapshot, setDaySnapshot] = useState({
-    loading: false,
+    loading: true,
     error: "",
     encaissements: Math.max(0, toNum(initialDashboardSnapshot?.daySnapshot?.encaissements || 0)),
     ca: Math.max(0, toNum(initialDashboardSnapshot?.daySnapshot?.ca || 0)),
@@ -9261,24 +9278,32 @@ function HomeDashboardModule({
     ? { ...daySnapshot, estimated: false }
     : { ...daySnapshot, ...daySnapshotFallback, estimated: true };
   const dashboardRefreshing = !!(openOrders.loading || salesSegments.loading || daySnapshot.loading);
-  // Tant qu'une source n'a pas répondu, on affiche « — » (jamais 0 : un zéro se lit comme une vraie mauvaise journée).
-  const PENDING = "—";
+  // Tant qu'une source n'a pas répondu, on montre un chargement (jamais 0 : un zéro se lit comme une vraie mauvaise journée).
+  // Source en erreur et rien à montrer : « — », pas 0 non plus.
+  const PENDING = <LoadingValue />;
+  const { syncing, salesPending } = useContext(LiveSyncContext);
   const snapPending = !!daySnapshotView.loading && !daySnapshotHasLiveData;
   const productsPending = !(PRODUCTS || []).length;
   const ordersPending = !!openOrders.loading && !(openOrders.docs || []).length;
   const segmentsPending = !!salesSegments.loading && !salesSegments?.data;
+  const ordersMissing = !!openOrders.error && !(openOrders.docs || []).length;
+  const segmentsMissing = !!salesSegments.error && !salesSegments?.data;
+  const caPending = segmentsPending || (salesPending && !salesSegments?.data);
+  const promosPending = (promotionKpiState.loading && !promotionKpiState.rows.length) || (syncing && !(promotions || []).length);
+  // Évolution N-1 : attend les ventes mensuelles des deux canaux.
+  const deltaPending = syncing && !["sageAmount", "prestaAmount"].every((key) => (salesData || []).some((row) => toNum(row?.[key]) > 0));
   const kpiCards = [
-    { key: "ca", label: "CA HT", value: (segmentsPending && productsPending) ? PENDING : mny(caTotalHt), sub: globalDeltaPct === null ? "N/A vs N-1" : `${globalDeltaPct >= 0 ? "+" : ""}${(globalDeltaPct * 100).toFixed(1)}% vs N-1`, color: T.blue },
-    { key: "marge", label: "Marge HT", value: productsPending ? PENDING : mny(marginHt), sub: "Marge estimée HT", color: T.green },
-    { key: "tm", label: "Taux de marge", value: productsPending ? PENDING : `${(marginRate * 100).toFixed(1)} %`, sub: "Calcul CMUP", color: T.orange },
-    { key: "b2b", label: "CA B2B (AO)", value: segmentsPending ? PENDING : mny(caB2B), sub: segmentsPending ? "Chargement…" : `${(toNum(salesSegments?.data?.totals?.proSharePct || 0)).toFixed(1)}% du total`, color: T.blue },
-    { key: "b2c", label: "CA B2C", value: segmentsPending ? PENDING : mny(caB2C), sub: salesSegments.loading ? "Chargement..." : "Particuliers", color: T.green },
-    { key: "cmd", label: "Cmd en cours", value: ordersPending ? PENDING : `${fmtInt(openOrders.totals.docs)} docs`, sub: ordersPending ? "Chargement…" : `${mny(openOrders.totals.amountOpenHt)} engagés`, color: T.red },
-    { key: "promos", label: "Promotions en cours", value: promotionKpiState.loading ? PENDING : fmtInt(promotionKpiSummary.promotions), sub: promotionKpiState.loading ? "Calcul des performances..." : `${fmtInt(promotionKpiSummary.articles)} articles · impact ${promotionKpiSummary.delta > 0 ? "+" : ""}${fmtInt(promotionKpiSummary.delta)}`, color: T.purple || "#7c3aed" },
+    { key: "ca", label: "CA HT", value: caPending ? PENDING : mny(caTotalHt), sub: (caPending || deltaPending) ? "Chargement…" : globalDeltaPct === null ? "N/A vs N-1" : `${globalDeltaPct >= 0 ? "+" : ""}${(globalDeltaPct * 100).toFixed(1)}% vs N-1`, color: T.blue },
+    { key: "marge", label: "Marge HT", value: salesPending ? PENDING : mny(marginHt), sub: salesPending ? "Chargement…" : "Marge estimée HT", color: T.green },
+    { key: "tm", label: "Taux de marge", value: salesPending ? PENDING : `${(marginRate * 100).toFixed(1)} %`, sub: salesPending ? "Chargement…" : "Calcul CMUP", color: T.orange },
+    { key: "b2b", label: "CA B2B (AO)", value: segmentsPending ? PENDING : segmentsMissing ? "—" : mny(caB2B), sub: segmentsPending ? "Chargement…" : segmentsMissing ? "Indisponible" : `${(toNum(salesSegments?.data?.totals?.proSharePct || 0)).toFixed(1)}% du total`, color: T.blue },
+    { key: "b2c", label: "CA B2C", value: segmentsPending ? PENDING : segmentsMissing ? "—" : mny(caB2C), sub: segmentsPending ? "Chargement…" : segmentsMissing ? "Indisponible" : "Particuliers", color: T.green },
+    { key: "cmd", label: "Cmd en cours", value: ordersPending ? PENDING : ordersMissing ? "—" : `${fmtInt(openOrders.totals.docs)} docs`, sub: ordersPending ? "Chargement…" : ordersMissing ? "Indisponible" : `${mny(openOrders.totals.amountOpenHt)} engagés`, color: T.red },
+    { key: "promos", label: "Promotions en cours", value: promosPending ? PENDING : fmtInt(promotionKpiSummary.promotions), sub: promosPending ? "Calcul des performances..." : `${fmtInt(promotionKpiSummary.articles)} articles · impact ${promotionKpiSummary.delta > 0 ? "+" : ""}${fmtInt(promotionKpiSummary.delta)}`, color: T.purple || "#7c3aed" },
   ];
   const alertCards = [
-    { pending: productsPending, key: "rupt", label: "Ruptures ajustées", value: `${fmtInt(rupturesRows.length)} / ${fmtInt(ruptureKpiEligibleRows.length)}`, sub: `${fmtPct((ruptureKpiEligibleRows.length > 0 ? rupturesRows.length / ruptureKpiEligibleRows.length : 0))}`, color: T.red },
-    { pending: productsPending, key: "crit", label: "Stock critique", value: `${fmtInt(stockCriticalRows.length)} refs`, sub: "Réappro urgent", color: T.orange },
+    { pending: productsPending || salesPending, key: "rupt", label: "Ruptures ajustées", value: `${fmtInt(rupturesRows.length)} / ${fmtInt(ruptureKpiEligibleRows.length)}`, sub: `${fmtPct((ruptureKpiEligibleRows.length > 0 ? rupturesRows.length / ruptureKpiEligibleRows.length : 0))}`, color: T.red },
+    { pending: productsPending || salesPending, key: "crit", label: "Stock critique", value: `${fmtInt(stockCriticalRows.length)} refs`, sub: "Réappro urgent", color: T.orange },
     { pending: productsPending, key: "prix", label: "Prix non synchro", value: `${fmtInt(priceMismatchEntryCount)} refs`, sub: "Écart tarifaire", color: T.blue },
     { pending: productsPending, key: "cbm", label: "CBM manquant", value: `${fmtInt(cbmMissingRows.length)} refs`, sub: "Données logistique", color: T.orange },
     { pending: productsPending, key: "sync", label: "Erreurs sync Presta", value: `${fmtInt(syncErrorRows.length)} refs`, sub: "À corriger", color: T.red },
@@ -9316,6 +9341,7 @@ function HomeDashboardModule({
     () => categoryPerfRowsSage.slice(0, 3).map((row, idx) => ({ ...row, tone: [HOUSE.blue, HOUSE.purple, HOUSE.turquoise][idx] || HOUSE.red })),
     [categoryPerfRowsSage]
   );
+  const universePending = (categoryPerfSagePeriodState.loading || salesPending) && !topUniverseRows.some((row) => toNum(row.caN) > 0);
   const priorityOpenOrders = useMemo(() => (openOrders.docs || []).slice(0, uiMobile ? 4 : 6), [openOrders.docs, uiMobile]);
   const homeTopRefs = useMemo(() => topRefsRows.slice(0, uiMobile ? 4 : 5), [topRefsRows, uiMobile]);
   const modalRows = kpiModal.key === "rupt" ? rupturesRows : kpiModal.key === "crit" ? stockCriticalRows : kpiModal.key === "prix" ? priceMismatchRows : kpiModal.key === "cbm" ? cbmMissingRows : kpiModal.key === "sync" ? syncErrorRows : [];
@@ -9415,7 +9441,7 @@ function HomeDashboardModule({
             {kpiModal.key === "encaissements" && (
               <div>
                 <div style={{ marginBottom: 8, padding: "8px 10px", borderRadius: 10, border: `1px solid ${T.border}`, background: "#f8fafc", fontSize: 11, color: T.inkDim }}>
-                  Période: <b style={{ color: T.ink }}>{formatDateFr(paymentsDailyModal.from, "—")}</b> → <b style={{ color: T.ink }}>{formatDateFr(paymentsDailyModal.to, "—")}</b> · Règlements: <b style={{ color: T.ink }}>{fmtInt(paymentsDailyModal.totalRegs)}</b> · Encaissement: <b style={{ color: T.ink }}>{money(paymentsDailyModal.totalAmount)}</b>
+                  Période: <b style={{ color: T.ink }}>{formatDateFr(paymentsDailyModal.from, "—")}</b> → <b style={{ color: T.ink }}>{formatDateFr(paymentsDailyModal.to, "—")}</b> · Règlements: <b style={{ color: T.ink }}>{paymentsDailyModal.loading ? <LoadingValue width="2em" /> : fmtInt(paymentsDailyModal.totalRegs)}</b> · Encaissement: <b style={{ color: T.ink }}>{paymentsDailyModal.loading ? <LoadingValue /> : money(paymentsDailyModal.totalAmount)}</b>
                 </div>
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
                   <thead>
@@ -9458,7 +9484,7 @@ function HomeDashboardModule({
             {kpiModal.key === "products_today" && (
               <div>
                 <div style={{ marginBottom: 8, padding: "8px 10px", borderRadius: 10, border: `1px solid ${T.border}`, background: "#f8fafc", fontSize: 11, color: T.inkDim }}>
-                  Période: <b style={{ color: T.ink }}>{formatDateFr(salesTodayProductsModal.from, "—")}</b> → <b style={{ color: T.ink }}>{formatDateFr(salesTodayProductsModal.to, "—")}</b> · Qté vendue: <b style={{ color: T.ink }}>{fmtInt(salesTodayProductsModal.totals.qty)}</b> · Docs: <b style={{ color: T.ink }}>{fmtInt(salesTodayProductsModal.totals.docs)}</b> · CA HT: <b style={{ color: T.ink }}>{money(salesTodayProductsModal.totals.amountHt)}</b>
+                  Période: <b style={{ color: T.ink }}>{formatDateFr(salesTodayProductsModal.from, "—")}</b> → <b style={{ color: T.ink }}>{formatDateFr(salesTodayProductsModal.to, "—")}</b> · Qté vendue: <b style={{ color: T.ink }}>{salesTodayProductsModal.loading ? <LoadingValue width="2em" /> : fmtInt(salesTodayProductsModal.totals.qty)}</b> · Docs: <b style={{ color: T.ink }}>{salesTodayProductsModal.loading ? <LoadingValue width="2em" /> : fmtInt(salesTodayProductsModal.totals.docs)}</b> · CA HT: <b style={{ color: T.ink }}>{salesTodayProductsModal.loading ? <LoadingValue /> : money(salesTodayProductsModal.totals.amountHt)}</b>
                 </div>
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
                   <thead>
@@ -9523,13 +9549,13 @@ function HomeDashboardModule({
                   ].map(([label, value, color]) => (
                     <div key={`home-promo-summary-${label}`} style={{border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 11px",background:"#fff"}}>
                       <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:.8,fontWeight:700}}>{label}</div>
-                      <div style={{marginTop:5,fontFamily:"'DM Mono',monospace",fontSize:20,fontWeight:800,color}}>{value}</div>
+                      <div style={{marginTop:5,fontFamily:"'DM Mono',monospace",fontSize:20,fontWeight:800,color}}>{promosPending ? PENDING : value}</div>
                     </div>
                   ))}
                 </div>
                 {promotionKpiState.loading && <UiFeedback tone="info">Calcul des performances des promotions en cours...</UiFeedback>}
                 {!!promotionKpiState.error && <UiFeedback tone="warning">{promotionKpiState.error}</UiFeedback>}
-                {!promotionKpiState.loading && promotionKpiState.rows.length === 0 && (
+                {!promosPending && promotionKpiState.rows.length === 0 && (
                   <div style={{padding:14,color:T.ivoryMuted,fontSize:11}}>Aucune promotion en cours.</div>
                 )}
                 {promotionKpiState.rows.length > 0 && (
@@ -9577,7 +9603,7 @@ function HomeDashboardModule({
             {kpiModal.key === "cmd" && (
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
                 <thead><tr style={{ background: T.bg + "cc" }}>{["Date doc", "Date livraison", "Pièce", "Fournisseur", "Lignes", "Qté", "Montant HT"].map((h) => <th key={h} style={{ padding: "8px 10px", textAlign: "left", fontSize: 10, color: T.ivoryMuted, textTransform: "uppercase", letterSpacing: 1 }}>{h}</th>)}</tr></thead>
-                <tbody>{openOrders.docs.map((d, i) => <tr key={`doc-${d?.piece || i}`} style={{ borderTop: `1px solid ${T.border}55` }}><td style={{ padding: "8px 10px" }}>{formatDateFr(d?.docDate, "—")}</td><td style={{ padding: "8px 10px", color: T.ivoryMuted }}>{formatDateFr(resolveOpenOrderDeliveryDate(d), "—")}</td><td style={{ padding: "8px 10px", fontFamily: "'DM Mono',monospace" }}>{mojibakeFix(d?.piece || "—")}</td><td style={{ padding: "8px 10px" }}>{mojibakeFix(d?.supplierName || d?.supplierCode || "—")}</td><td style={{ padding: "8px 10px" }}>{fmtInt(d?.linesOpen || 0)}</td><td style={{ padding: "8px 10px", color: T.blue }}>{fmtInt(d?.qtyOpen || 0)}</td><td style={{ padding: "8px 10px", color: T.green }}>{money(d?.amountOpenHt || 0)}</td></tr>)}</tbody>
+                <tbody>{ordersPending && <tr><td colSpan={7} style={{ padding: "8px 10px" }}><LoadingRows /></td></tr>}{openOrders.docs.map((d, i) => <tr key={`doc-${d?.piece || i}`} style={{ borderTop: `1px solid ${T.border}55` }}><td style={{ padding: "8px 10px" }}>{formatDateFr(d?.docDate, "—")}</td><td style={{ padding: "8px 10px", color: T.ivoryMuted }}>{formatDateFr(resolveOpenOrderDeliveryDate(d), "—")}</td><td style={{ padding: "8px 10px", fontFamily: "'DM Mono',monospace" }}>{mojibakeFix(d?.piece || "—")}</td><td style={{ padding: "8px 10px" }}>{mojibakeFix(d?.supplierName || d?.supplierCode || "—")}</td><td style={{ padding: "8px 10px" }}>{fmtInt(d?.linesOpen || 0)}</td><td style={{ padding: "8px 10px", color: T.blue }}>{fmtInt(d?.qtyOpen || 0)}</td><td style={{ padding: "8px 10px", color: T.green }}>{money(d?.amountOpenHt || 0)}</td></tr>)}</tbody>
               </table>
             )}
             {kpiModal.key === "category" && (
@@ -9982,7 +10008,7 @@ function HomeDashboardModule({
                     {snapPending ? PENDING : mny(daySnapshotView.encaissements)}
                   </div>
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "8px 12px", borderRadius: 999, background: `${globalDeltaPct !== null && globalDeltaPct >= 0 ? HOUSE.green : HOUSE.red}22`, color: globalDeltaPct !== null && globalDeltaPct >= 0 ? HOUSE.green : HOUSE.red, fontSize: 11, fontWeight: 800 }}>
-                    {globalDeltaPct !== null && globalDeltaPct >= 0 ? "▲" : "▼"} {globalDeltaPct === null ? "N/A" : `${globalDeltaPct >= 0 ? "+" : ""}${(globalDeltaPct * 100).toFixed(1)}%`}
+                    {deltaPending ? <LoadingValue width="3em" /> : <>{globalDeltaPct !== null && globalDeltaPct >= 0 ? "▲" : "▼"} {globalDeltaPct === null ? "N/A" : `${globalDeltaPct >= 0 ? "+" : ""}${(globalDeltaPct * 100).toFixed(1)}%`}</>}
                   </div>
                 </div>
                 <div style={{ marginTop: 16, display: "flex", gap: uiMobile ? 16 : 28, flexWrap: "wrap" }}>
@@ -10016,14 +10042,14 @@ function HomeDashboardModule({
                   <UiIcon name="report" size={17} color="currentColor" />
                 </div>
                 <div style={{ marginTop: 12, fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.16em", color: inkOnDark(HOUSE.purple) }}>Rentabilité</div>
-                <div style={{ marginTop: 8, fontSize: uiMobile ? 28 : 34, fontWeight: 900, fontFamily: "'Roboto Slab', Georgia, serif", lineHeight: 1 }}>{productsPending ? PENDING : mny(marginHt)}</div>
+                <div style={{ marginTop: 8, fontSize: uiMobile ? 28 : 34, fontWeight: 900, fontFamily: "'Roboto Slab', Georgia, serif", lineHeight: 1 }}>{salesPending ? PENDING : mny(marginHt)}</div>
               </div>
               <div>
                 <div style={{ height: 8, width: "100%", background: "rgba(255,255,255,.08)", borderRadius: 999, overflow: "hidden" }}>
                   <div style={{ height: "100%", width: `${Math.max(4, Math.min(100, marginRate * 100))}%`, borderRadius: 999, background: HOUSE.purple }} />
                 </div>
                 <div style={{ marginTop: 8, fontSize: 11, color: "rgba(255,255,255,.64)", fontWeight: 700 }}>
-                  Marge brute : <span style={{ color: "#fff" }}>{productsPending ? PENDING : `${(marginRate * 100).toFixed(1)} %`}</span>
+                  Marge brute : <span style={{ color: "#fff" }}>{salesPending ? PENDING : `${(marginRate * 100).toFixed(1)} %`}</span>
                 </div>
               </div>
             </div>
@@ -10034,11 +10060,11 @@ function HomeDashboardModule({
                   <UiIcon name="assistant" size={17} color="currentColor" />
                 </div>
                 <div style={{ marginTop: 12, fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.16em", color: inkOnDark(HOUSE.red) }}>Manque à gagner</div>
-                <div style={{ marginTop: 8, fontSize: uiMobile ? 28 : 34, fontWeight: 900, fontFamily: "'Roboto Slab', Georgia, serif", lineHeight: 1 }}>{productsPending ? PENDING : mny(revenueAtRisk)}</div>
+                <div style={{ marginTop: 8, fontSize: uiMobile ? 28 : 34, fontWeight: 900, fontFamily: "'Roboto Slab', Georgia, serif", lineHeight: 1 }}>{salesPending ? PENDING : mny(revenueAtRisk)}</div>
               </div>
               <div style={{ fontSize: 11, color: "rgba(255,255,255,.62)", fontWeight: 700, lineHeight: 1.5 }}>
-                Estimé sur <span style={{ color: "#fff" }}>{fmtInt(rupturesRows.length)}</span> références en rupture ajustée.
-                {staleRuptureCount > 0 && (
+                Estimé sur <span style={{ color: "#fff" }}>{salesPending ? <LoadingValue width="2em" /> : fmtInt(rupturesRows.length)}</span> références en rupture ajustée.
+                {!salesPending && staleRuptureCount > 0 && (
                   <> {fmtInt(staleRuptureCount)} exclues : non recommandées depuis {RUPTURE_STALE_MONTHS / 12} ans.</>
                 )}
               </div>
@@ -10067,10 +10093,10 @@ function HomeDashboardModule({
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 16 }}>
                   <div style={{ textAlign: "center" }}>
                     <div style={{ width: uiMobile ? 72 : 82, height: uiMobile ? 72 : 82, margin: "0 auto", borderRadius: "50%", border: `4px solid ${HOUSE.blue}`, display: "grid", placeItems: "center" }}>
-                      <span style={{ fontSize: uiMobile ? 20 : 24, fontWeight: 900, color: HOUSE.black }}>{productsPending ? PENDING : stockRotationRate.toFixed(1)}</span>
+                      <span style={{ fontSize: uiMobile ? 20 : 24, fontWeight: 900, color: HOUSE.black }}>{salesPending ? <LoadingValue width="1.8em" /> : stockRotationRate.toFixed(1)}</span>
                     </div>
                     <div style={{ marginTop: 12, fontSize: 10, fontWeight: 800, color: "#5b6670", textTransform: "uppercase", letterSpacing: "0.16em" }}>Rotation</div>
-                    <div style={{ marginTop: 4, fontSize: 12, color: inkOn(HOUSE.blue), fontWeight: 700 }}>{globalDeltaPct === null ? "N/A" : `${globalDeltaPct >= 0 ? "+" : ""}${(globalDeltaPct * 100).toFixed(1)}%`}</div>
+                    <div style={{ marginTop: 4, fontSize: 12, color: inkOn(HOUSE.blue), fontWeight: 700 }}>{deltaPending ? "Chargement…" : globalDeltaPct === null ? "N/A" : `${globalDeltaPct >= 0 ? "+" : ""}${(globalDeltaPct * 100).toFixed(1)}%`}</div>
                   </div>
                   <div style={{ textAlign: "center" }}>
                     <div style={{ width: uiMobile ? 72 : 82, height: uiMobile ? 72 : 82, margin: "0 auto", borderRadius: "50%", border: `4px solid ${HOUSE.green}`, display: "grid", placeItems: "center" }}>
@@ -10083,12 +10109,12 @@ function HomeDashboardModule({
 
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: "12px 12px", borderRadius: 18, background: HOUSE.soft, border: `1px solid ${T.border}` }}>
                   <span style={{ fontSize: 12, color: "#66727e", fontWeight: 700 }}>Délai réappro moyen</span>
-                  <span style={{ fontSize: 13, color: HOUSE.black, fontWeight: 900 }}>{ordersPending ? PENDING : `${fmtInt(averageOpenOrderLeadDays)} jours`}</span>
+                  <span style={{ fontSize: 13, color: HOUSE.black, fontWeight: 900 }}>{ordersPending ? PENDING : ordersMissing ? "—" : `${fmtInt(averageOpenOrderLeadDays)} jours`}</span>
                 </div>
 
                 <div style={{ display: "grid", gap: 8 }}>
                   <div style={{ fontSize: 10, fontWeight: 800, color: "#6b5f57", textTransform: "uppercase", letterSpacing: "0.16em" }}>Meilleures références</div>
-                  {homeTopRefs.map((row) => (
+                  {salesPending ? <LoadingRows rows={4} /> : homeTopRefs.map((row) => (
                     <button key={`top-ref-home-${row.ref}`} onClick={() => onOpenProduct(toNum(row.id || 0))} style={{ textAlign: "left", display: "grid", gridTemplateColumns: "1fr auto", gap: 12, alignItems: "center", borderRadius: 16, border: `1px solid ${T.border}`, background: "#fff", padding: "12px 12px", cursor: "pointer" }}>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: 13, fontWeight: 800, color: HOUSE.black, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{mojibakeFix(row.name || row.ref)}</div>
@@ -10112,7 +10138,7 @@ function HomeDashboardModule({
                 </button>
               </div>
               <div style={{ padding: uiMobile ? "12px 12px 16px" : "16px 16px 16px", display: "grid", gap: 8 }}>
-                {topUniverseRows.map((row) => (
+                {universePending ? <LoadingRows /> : topUniverseRows.map((row) => (
                   <button key={`home-universe-${row.category}`} onClick={() => setKpiModal({ open: true, key: "category" })} style={{ textAlign: "left", border: "none", background: "transparent", padding: 0, cursor: "pointer" }}>
                     <div style={{ padding: "12px 12px 12px", borderRadius: 18, background: "#fff", border: `1px solid ${T.border}` }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 8 }}>
@@ -10202,7 +10228,7 @@ function HomeDashboardModule({
               <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 11, fontWeight: 800, color: "#5b6670", textTransform: "uppercase", letterSpacing: "0.14em" }}>
                   <span style={{ width: 10, height: 10, borderRadius: "50%", background: HOUSE.yellow }} />
-                  {fmtInt(priorityOpenOrders.length)} visibles · {fmtInt(openOrders.totals.docs)} docs
+                  {ordersPending ? "Chargement…" : ordersMissing ? "Indisponible" : `${fmtInt(priorityOpenOrders.length)} visibles · ${fmtInt(openOrders.totals.docs)} docs`}
                 </span>
                 <button onClick={openOpenOrdersInPurchases} style={{ height: 34, padding: "0 12px", borderRadius: 12, border: `1px solid ${T.border}`, background: "#fff", color: HOUSE.black, cursor: "pointer", fontWeight: 700 }}>
                   Voir tout
@@ -10222,6 +10248,7 @@ function HomeDashboardModule({
                   </tr>
                 </thead>
                 <tbody>
+                  {ordersPending && <tr><td colSpan={8} style={{ padding: "12px 16px" }}><LoadingRows /></td></tr>}
                   {priorityOpenOrders.map((doc, idx) => {
                     const deliveryIso = normalizeYmd(resolveOpenOrderDeliveryDate(doc));
                     const isLate = !!deliveryIso && deliveryIso < normalizeYmd(new Date());
@@ -10246,10 +10273,10 @@ function HomeDashboardModule({
                       </tr>
                     );
                   })}
-                  {!priorityOpenOrders.length && (
+                  {!ordersPending && !priorityOpenOrders.length && (
                     <tr>
                       <td colSpan={8} style={{ padding: "16px 16px", color: T.ivoryMuted }}>
-                        Aucun bon de commande achat ouvert pour le moment.
+                        {ordersMissing ? "Commandes indisponibles pour le moment." : "Aucun bon de commande achat ouvert pour le moment."}
                       </td>
                     </tr>
                   )}
@@ -10373,16 +10400,16 @@ function HomeDashboardModule({
           </button>
           <div className="hd-day-card hd-day-card--ca" style={{ borderRadius: uiRadius - 2, border: dashboardStyle.darkDayCard ? "1px solid rgba(255,255,255,.26)" : "1px solid rgba(34,197,94,.24)", background: dashboardStyle.darkDayCard ? "rgba(255,255,255,.14)" : "linear-gradient(180deg,#ecfdf5 0%,#d1fae555 100%)", padding: uiCompact ? "8px 8px" : "12px 12px" }}>
             <div style={{ fontSize: 10, color: dashboardStyle.darkDayCard ? "rgba(226,232,240,.95)" : "#059669", textTransform: "uppercase", letterSpacing: 1, fontWeight: 700 }}>CA du jour</div>
-            <div style={{ marginTop: 8, fontSize: dayValueSize, color: dashboardStyle.darkDayCard ? "#f8fafc" : "#047857", fontWeight: 700, lineHeight: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{daySnapshotView.loading ? "..." : mny(daySnapshotView.ca)}</div>
+            <div style={{ marginTop: 8, fontSize: dayValueSize, color: dashboardStyle.darkDayCard ? "#f8fafc" : "#047857", fontWeight: 700, lineHeight: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{snapPending ? PENDING : mny(daySnapshotView.ca)}</div>
             <div style={{ marginTop: 8, fontSize: 10, color: dashboardStyle.darkDayCard ? "#86efac" : "#10b981", fontWeight: 600 }}>{daySnapshotView.loading ? "Chargement..." : "Ventes Sage sur la période"}</div>
           </div>
           <button className="hd-day-card hd-day-card--qty" onClick={() => setKpiModal({ open: true, key: "products_today" })} style={{ textAlign: "left", borderRadius: uiRadius - 2, border: dashboardStyle.darkDayCard ? "1px solid rgba(255,255,255,.24)" : "1px solid rgba(251,146,60,.24)", background: dashboardStyle.darkDayCard ? "rgba(96,165,250,.20)" : "linear-gradient(180deg,#fff7ed 0%,#ffedd555 100%)", padding: uiCompact ? "8px 8px" : "12px 12px", cursor: "pointer" }}>
             <div style={{ fontSize: 10, color: dashboardStyle.darkDayCard ? "rgba(226,232,240,.95)" : "#ea580c", textTransform: "uppercase", letterSpacing: 1, fontWeight: 700 }}>Produits vendus</div>
-            <div style={{ marginTop: 8, fontSize: dayValueSize, color: dashboardStyle.darkDayCard ? "#f8fafc" : "#c2410c", fontWeight: 700, lineHeight: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{daySnapshotView.loading ? "..." : fmtInt(daySnapshotView.qty)}</div>
+            <div style={{ marginTop: 8, fontSize: dayValueSize, color: dashboardStyle.darkDayCard ? "#f8fafc" : "#c2410c", fontWeight: 700, lineHeight: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{snapPending ? PENDING : fmtInt(daySnapshotView.qty)}</div>
             <div style={{ marginTop: 8, fontSize: 10, color: dashboardStyle.darkDayCard ? "#fde68a" : "#f97316", fontWeight: 600 }}>{daySnapshotView.loading ? "Chargement..." : `${fmtInt(daySnapshotView.salesDocs)} document(s) de vente (période)`}</div>
           </button>
         </div>
-        {daySnapshotView.estimated && (
+        {daySnapshotView.estimated && !daySnapshotView.loading && (
           <div style={{ marginTop: 8, fontSize: 10, color: dashboardStyle.darkDayCard ? "rgba(226,232,240,.85)" : T.ivoryMuted }}>
             Mode estimé local (source jour indisponible actuellement).
           </div>
@@ -10402,8 +10429,8 @@ function HomeDashboardModule({
         {kpiCards.map((k) => (
           <button className="hd-kpi-card" key={`kpi-${k.key}`} onClick={() => setKpiModal({ open: true, key: k.key })} style={{ textAlign: "left", border: `1px solid ${k.color}44`, borderRadius: uiRadius, background: `linear-gradient(180deg,${k.color}16,${k.color}06)`, padding: uiCompact ? "8px 12px" : "12px 12px", cursor: "pointer", boxShadow: "0 8px 16px rgba(15,23,42,.06)", fontFamily: dashboardFont }}>
             <div style={{ fontSize: uiMobile ? 9 : 10, color: T.ivoryMuted, textTransform: "uppercase", letterSpacing: 1, fontWeight: 700 }}>{k.label}</div>
-            <div style={{ marginTop: 8, fontSize: kpiValueSize, color: k.color, lineHeight: 1 }}>{k.value}</div>
-            <div style={{ marginTop: 4, fontSize: uiMobile ? 8 : 10, color: T.inkMuted }}>{k.sub}</div>
+            <div style={{ marginTop: 8, fontSize: kpiValueSize, color: k.color, lineHeight: 1 }}>{k.pending ? PENDING : k.value}</div>
+            <div style={{ marginTop: 4, fontSize: uiMobile ? 8 : 10, color: T.inkMuted }}>{k.pending ? "Chargement…" : k.sub}</div>
           </button>
         ))}
       </div>
@@ -10411,8 +10438,8 @@ function HomeDashboardModule({
         {alertCards.map((k) => (
           <button className="hd-alert-card" key={`kpi-a-${k.key}`} onClick={() => setKpiModal({ open: true, key: k.key })} style={{ textAlign: "left", border: `1px solid ${k.color}55`, borderRadius: uiRadius, background: "#fff", padding: uiCompact ? "8px 8px" : "12px 12px", cursor: "pointer", boxShadow: "0 8px 16px rgba(15,23,42,.05)", fontFamily: dashboardFont }}>
             <div style={{ fontSize: uiMobile ? 9 : 10, color: k.color, textTransform: "uppercase", letterSpacing: 1, fontWeight: 700 }}>{k.label}</div>
-            <div style={{ marginTop: 8, fontSize: alertValueSize, color: k.color, lineHeight: 1 }}>{k.value}</div>
-            <div style={{ marginTop: 4, fontSize: uiMobile ? 8 : 10, color: T.inkMuted }}>{k.sub}</div>
+            <div style={{ marginTop: 8, fontSize: alertValueSize, color: k.color, lineHeight: 1 }}>{k.pending ? PENDING : k.value}</div>
+            <div style={{ marginTop: 4, fontSize: uiMobile ? 8 : 10, color: T.inkMuted }}>{k.pending ? "Chargement…" : k.sub}</div>
           </button>
         ))}
       </div>
@@ -10459,7 +10486,7 @@ function HomeDashboardModule({
         <div style={{ width: "100%", overflowX: "auto" }}>
         <table className="hd-orders-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: uiMobile ? 10 : 11, minWidth: uiMobile ? 1080 : 1220 }}>
           <thead><tr style={{ background: T.bg + "cc" }}>{["Date doc", "Date livraison", "Pièce", "Fournisseur", "Types", "Facture achat", "Lignes", "Qté ouverte", "Montant HT", "Action"].map((h) => <th key={h} style={{ padding: "8px 12px", textAlign: "left", fontSize: 10, color: T.ivoryMuted, textTransform: "uppercase", letterSpacing: 1 }}>{h}</th>)}</tr></thead>
-          <tbody>{openOrders.docs.slice(0, uiMobile ? 5 : 8).map((d, i) => {
+          <tbody>{ordersPending && <tr><td colSpan={10} style={{ padding: "8px 12px" }}><LoadingRows /></td></tr>}{openOrders.docs.slice(0, uiMobile ? 5 : 8).map((d, i) => {
             const invoiceSummary = summarizePurchaseInvoices(d);
             return <tr key={`open-short-${getOpenPurchaseDocSelectionKey(d) || d?.piece || i}`} style={{ borderTop: `1px solid ${T.border}55` }}><td style={{ padding: "8px 12px" }}>{formatDateFr(d?.docDate, "—")}</td><td style={{ padding: "8px 12px", color: T.ivoryMuted }}>{formatDateFr(resolveOpenOrderDeliveryDate(d), "—")}</td><td style={{ padding: "8px 12px", fontFamily: "'DM Mono',monospace" }}>{mojibakeFix(d?.piece || "—")}</td><td style={{ padding: "8px 12px" }}>{mojibakeFix(d?.supplierName || d?.supplierCode || "—")}</td><td style={{ padding: "8px 12px" }}><div style={{ display: "flex", gap: 4, flexWrap: "wrap", maxWidth: 220 }}>{normalizePurchaseWorkflowTypes(d).map((type) => <span key={`home-open-${getOpenPurchaseDocSelectionKey(d) || d?.piece || i}-${type.key}`} style={{ display: "inline-flex", alignItems: "center", height: 20, padding: "0 8px", borderRadius: 999, border: `1px solid ${type.border}`, background: type.bg, color: type.fg, fontSize: 10, fontWeight: 700, whiteSpace: "nowrap" }}>{type.label}</span>)}</div></td><td style={{ padding: "8px 12px", whiteSpace: "nowrap" }}>{invoiceSummary.count ? <div><div style={{ fontFamily: "'DM Mono',monospace", color: T.green, fontWeight: 700 }}>{mojibakeFix(invoiceSummary.piece || `${invoiceSummary.count} facture(s)`)}</div><div style={{ fontSize: 10, color: T.ivoryMuted }}>{formatDateFr(invoiceSummary.date, "Date inconnue")}{invoiceSummary.count > 1 ? ` · +${fmtInt(invoiceSummary.count - 1)}` : ""}</div></div> : <span style={{ color: T.ivoryMuted }}>—</span>}</td><td style={{ padding: "8px 12px" }}>{fmtInt(d?.linesOpen || 0)}</td><td style={{ padding: "8px 12px", color: T.blue }}>{fmtInt(d?.qtyOpen || 0)}</td><td style={{ padding: "8px 12px", color: T.green }}>{money(d?.amountOpenHt || 0)}</td><td style={{ padding: "8px 12px" }}><button onClick={openOpenOrdersInPurchases} style={{ height: 24, padding: "0 8px", borderRadius: 8, border: `1px solid ${T.border}`, background: "#fff", color: T.blue, cursor: "pointer" }}>Ouvrir</button></td></tr>;
           })}</tbody>
@@ -15573,6 +15600,11 @@ const createCatalogXlsxSelectionFromVisibleColumns = (visibleColumns = {}) => ({
   apercu_image: true,
 });
 
+function PromotionsEmpty() {
+  const { syncing } = useContext(LiveSyncContext);
+  return syncing ? <LoadingRows /> : "Aucune promotion remontée depuis Sage.";
+}
+
 function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], onRemoveCustomKpi = () => ({ ok: false }), onProductContextMenu = null, onRefreshData = null }) {
   const [selectedPromoStatIds, setSelectedPromoStatIds] = useState([]);
   const [selectedPromoPerformance, setSelectedPromoPerformance] = useState({ loading: false, error: "", rows: [] });
@@ -17581,7 +17613,7 @@ function ReportingModule({ salesData = SALES, promotions = [], customKpis = [], 
                 })}
                 {promoRows.length===0 && (
                   <tr>
-                    <td colSpan={6} style={{padding:"10px",color:T.ivoryMuted}}>Aucune promotion remontée depuis Sage.</td>
+                    <td colSpan={6} style={{padding:"10px",color:T.ivoryMuted}}><PromotionsEmpty /></td>
                   </tr>
                 )}
               </tbody>
@@ -18188,7 +18220,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   });
   const proRefDetailsCacheRef = useRef(new Map());
   const [salesSegments, setSalesSegments] = useState({
-    loading: false,
+    loading: true,
     error: "",
     data: null,
   });
@@ -18769,10 +18801,11 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const fmtUnits = n => `${Math.round(toNum(n)).toLocaleString("fr-FR")} u.`;
   const fmtPaymentCount = (n) => `${toNum(n || 0)} règlement(s)`;
   const dayCashToday = dayCash?.to === localDateYmd() && !!dayCash.generatedAt;
+  const dayCashLoading = !dayCashToday && !dayCash?.error;
   const dayCashLabel = dayCashToday ? money(dayCash.amount) : "—";
   const dayCashDetail = dayCashToday
     ? `${fmtPaymentCount(dayCash.regs)} · Màj ${formatDateTimeFr(dayCash.generatedAt)}`
-    : (dayCash?.loading ? "Chargement…" : "Encaissements indisponibles");
+    : (dayCashLoading ? "Chargement…" : "Encaissements indisponibles");
   const customMetricValues = useMemo(() => ({
     ca_total_ht: totalAll,
     ca_sage_ht: totalS,
@@ -19274,6 +19307,17 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const segmentRangeLabel = salesSegments?.data
     ? `${formatDateFr(salesSegments.data.from, "--")} → ${formatDateFr(salesSegments.data.to, "--")}`
     : periodLabel;
+  // Ventes mensuelles pas encore reçues : un total à 0 serait faux.
+  const { syncing, salesPending } = useContext(LiveSyncContext);
+  const sagePending = syncing && !sortedRows.some((row) => row.sageAmount > 0);
+  const webPending = syncing && !sortedRows.some((row) => row.prestaAmount > 0);
+  const segmentsPending = !!salesSegments.loading && !salesSegments.data;
+  const customKpiPending = (key) => (
+    key === "ca_sage_ht" || key === "delta_n1_pct" ? sagePending
+      : key === "ca_web_ht" ? webPending
+        : ["ca_total_ht", "volume_vendu", "part_web_pct"].includes(key) ? (sagePending || webPending)
+          : false
+  );
   const salesRootPadding = webDesktopMode ? "16px 18px" : "28px 32px";
   const promoKpis = usePromotionPerformanceKpis(promotions);
   const salesRangeIso = periodRange
@@ -19290,7 +19334,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
           <div key={`custom-kpi-desktop-${card.id}`} style={{position:"relative"}}>
             <button type="button" onClick={() => onRemoveCustomKpi({ id: card.id })} title="Supprimer ce KPI" aria-label="Supprimer ce KPI"
               style={{position:"absolute",top:6,right:6,zIndex:2,width:20,height:20,borderRadius:999,border:`1px solid ${T.border}`,background:"#fff",color:T.red,fontSize:12,lineHeight:1,cursor:"pointer"}}>×</button>
-            <KpiCard icon={card.icon} label={card.label} value={card.value} color={card.color} sub={card.sub} />
+            <KpiCard icon={card.icon} label={card.label} value={customKpiPending(card.metricKey) ? <LoadingValue /> : card.value} color={card.color} sub={card.sub} />
           </div>
         ))}
       </div>
@@ -19301,8 +19345,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
     // Téléphone : un sélecteur Jour / Semaine / Mois / Exercice et 3 chiffres, en tête de la Synthèse.
     const k = weekToDate;
     const loading = weekToDate.loading;
-    const amt = (v) => (v ? money(toNum(v.amountHt)) : "—");
-    const cmpTile = { label: "Comparatif semaine", value: loading ? "--" : weekToDate.deltaLabel, sub: loading ? "" : weekToDate.error || `S-1 à date : ${money(weekToDate.weekPreviousToDate.amountHt)}`, tone: weekToDate.deltaPct >= 0 ? T.green : T.red, onClick: () => openPaymentsBreakdown("weekCompare") };
+    const amt = (v) => (loading ? <LoadingValue /> : v ? money(toNum(v.amountHt)) : "—");
+    const regs = (v) => (loading ? "Chargement…" : v ? fmtPaymentCount(v.docs) : weekToDate.error);
+    const cmpTile = { label: "Comparatif semaine", value: loading ? <LoadingValue /> : weekToDate.deltaLabel, sub: loading ? "Chargement…" : weekToDate.error || `S-1 à date : ${money(weekToDate.weekPreviousToDate.amountHt)}`, tone: weekToDate.deltaPct >= 0 ? T.green : T.red, onClick: () => openPaymentsBreakdown("weekCompare") };
     // Mois : tous les mois connus, le plus récent en premier ; comparaison au même mois N-1.
     const frMonth = (ym, opts) => {
       const [y, m] = String(ym || "").split("-").map(Number);
@@ -19330,13 +19375,13 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
         { label: "Écart N vs N-1", value: monthDeltaPct === null ? "--" : `${monthDeltaPct >= 0 ? "+" : ""}${monthDeltaPct.toFixed(1)} %`, sub: `${monthDelta >= 0 ? "+" : "-"}${money(Math.abs(monthDelta))}`, tone: monthDelta >= 0 ? T.green : T.red },
       ],
       jour: [
-        { label: "Encaissé aujourd'hui", value: dayCashLabel, sub: dayCashDetail, onClick: () => openPaymentsBreakdown("today") },
-        { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
+        { label: "Encaissé aujourd'hui", value: dayCashLoading ? <LoadingValue /> : dayCashLabel, sub: dayCashDetail, onClick: () => openPaymentsBreakdown("today") },
+        { label: "Semaine en cours", value: amt(k.weekCurrent), sub: regs(k.weekCurrent), onClick: () => openPaymentsBreakdown("weekCurrent") },
         cmpTile,
       ],
       semaine: [
-        { label: "Semaine en cours", value: amt(k.weekCurrent), sub: fmtPaymentCount(k.weekCurrent?.docs), onClick: () => openPaymentsBreakdown("weekCurrent") },
-        { label: "Semaine précédente", value: amt(k.weekPrevious), sub: fmtPaymentCount(k.weekPrevious?.docs), onClick: () => openPaymentsBreakdown("weekPrevious") },
+        { label: "Semaine en cours", value: amt(k.weekCurrent), sub: regs(k.weekCurrent), onClick: () => openPaymentsBreakdown("weekCurrent") },
+        { label: "Semaine précédente", value: amt(k.weekPrevious), sub: regs(k.weekPrevious), onClick: () => openPaymentsBreakdown("weekPrevious") },
         cmpTile,
       ],
       exercice: [
@@ -19345,7 +19390,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
         { label: "Écart N vs N-1", value: deltaN1Pct === null ? "--" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`, sub: deltaN1Amount === null ? "" : `${deltaN1Amount >= 0 ? "+" : "-"}${money(Math.abs(deltaN1Amount))}${sageN1.deltaPctExDisposals === null ? "" : ` · hors cessions ${sageN1.deltaPctExDisposals >= 0 ? "+" : ""}${sageN1.deltaPctExDisposals.toFixed(1)} %`}`, tone: deltaN1Amount === null ? undefined : deltaN1Amount >= 0 ? T.green : T.red },
       ],
     };
-    const [main, ...tiles] = views[mobileSummary];
+    const monthlyView = mobileSummary === "mois" || mobileSummary === "exercice";
+    const [main, ...tiles] = views[mobileSummary]
+      .map((tile) => (monthlyView && sagePending ? { ...tile, value: <LoadingValue />, sub: "Chargement…" } : tile));
     const tapStyle = { background: "transparent", border: "none", padding: 0, textAlign: "left", fontFamily: "inherit", color: "inherit", cursor: "pointer", width: "100%" };
     return (
       <div style={{ marginBottom: 12, position: "relative" }}>
@@ -20077,7 +20124,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
               </div>
             </div>
             <div style={{padding:"8px 12px",fontSize:11,color:T.ivoryMuted,borderBottom:`1px solid ${T.border}`}}>
-              Période: <b style={{color:T.ink}}>{formatDateFr(paymentsModal.from, "--")}</b> → <b style={{color:T.ink}}>{formatDateFr(paymentsModal.to, "--")}</b> · Jours: {paymentsModal.days.length} · Règlements: {paymentsRegs} · Total: <b style={{color:T.ink}}>{money(paymentsTotal)}</b>
+              Période: <b style={{color:T.ink}}>{formatDateFr(paymentsModal.from, "--")}</b> → <b style={{color:T.ink}}>{formatDateFr(paymentsModal.to, "--")}</b> · Jours: {paymentsModal.loading ? <LoadingValue width="2em" /> : paymentsModal.days.length} · Règlements: {paymentsModal.loading ? <LoadingValue width="2em" /> : paymentsRegs} · Total: <b style={{color:T.ink}}>{money(paymentsTotal)}</b>
             </div>
             <div style={{padding:12,overflow:"auto"}}>
               {paymentsModal.loading ? (
@@ -20649,7 +20696,7 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
               <button onClick={() => setOrdersModal(prev => ({ ...prev, open: false }))} style={{padding:"6px 10px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.ivoryMuted,cursor:"pointer"}}>Fermer</button>
             </div>
             <div style={{padding:"8px 12px",fontSize:11,color:T.ivoryMuted,borderBottom:`1px solid ${T.border}`}}>
-              Lignes: {ordersModal.rows.length} · Total HT: <b style={{color:T.ink}}>{money(ordersModal.totalHt)}</b>
+              Lignes: {ordersModal.loading ? <LoadingValue width="2em" /> : ordersModal.rows.length} · Total HT: <b style={{color:T.ink}}>{ordersModal.loading ? <LoadingValue /> : money(ordersModal.totalHt)}</b>
             </div>
             <div style={{padding:12,overflow:"auto"}}>
               {ordersModal.loading ? (
@@ -20738,7 +20785,8 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
         onSelectMonth={setSelectedYearMonth}
         range={salesRangeIso}
         segments={salesSegments.data}
-        day={{ label: dayCashLabel, detail: dayCashDetail }}
+        pending={{ sage: sagePending, web: webPending, segments: segmentsPending, products: salesPending }}
+        day={{ label: dayCashLabel, detail: dayCashDetail, loading: dayCashLoading }}
         onOpenPayments={openPaymentsBreakdown}
         onOpenSage={() => openOrdersBreakdown("sage")}
         onOpenWeb={() => openOrdersBreakdown("web")}
@@ -21750,8 +21798,9 @@ function PurchasesModule({
     selected: {},
     qty: {},
   });
+  const { salesPending } = useContext(LiveSyncContext);
   const [openPurchaseOrdersState, setOpenPurchaseOrdersState] = useState(() => ({
-    loading: false,
+    loading: true,
     error: "",
     fromDate: "",
     docs: [],
@@ -21824,7 +21873,7 @@ function PurchasesModule({
     } catch {}
   }, [barcodeExportSettings]);
   const [dailyCashState, setDailyCashState] = useState({
-    loading: false,
+    loading: true,
     error: "",
     from: "",
     to: "",
@@ -24594,6 +24643,9 @@ function PurchasesModule({
       }),
     };
   }, [supplierDetail, resolveOpenPurchaseSupplierMatch, openPurchaseOrdersDocs, resolveOpenPurchaseDeliveryDate]);
+  const openOrdersPending = openPurchaseOrdersState.loading && !(openPurchaseOrdersState.docs || []).length;
+  const openOrdersMissing = !!openPurchaseOrdersState.error && !(openPurchaseOrdersState.docs || []).length;
+  const openOrdersValue = (value) => (openOrdersPending ? <LoadingValue width="3em" /> : openOrdersMissing ? "—" : value);
   const supplierTableCompact = supplierListDensity === "compact";
   const supplierTableCellPadding = supplierTableCompact ? "8px 12px" : "12px 14px";
   const supplierTableFontSize = supplierTableCompact ? 11 : 12;
@@ -24621,7 +24673,7 @@ function PurchasesModule({
               { l: "Réfs", v: totals.refs, c: T.blue },
               { l: "Stock", v: totals.stock, c: T.green },
               { l: "Valeur stock", v: money(totals.stockValue), c: T.bronze },
-              { l: "CA Sage HT", v: money(totals.caSageHt), c: T.gold },
+              { l: "CA Sage HT", v: salesPending ? <LoadingValue /> : money(totals.caSageHt), c: T.gold },
             ].map(s => (
               <div key={s.l} style={{padding:"7px 12px",borderRadius:12,border:`1px solid rgba(255,255,255,.30)`,background:"rgba(10,30,120,.24)",color:"#e8f0ff",fontSize:11,fontWeight:700}}>
                 {s.l}: {s.v}
@@ -24633,7 +24685,7 @@ function PurchasesModule({
               title="Ouvrir le détail des encaissements du jour"
             >
               <UiIcon name="sales" size={12} color={T.green} />
-              Encaissement jour: {money(dailyCashState.totalAmount || 0)}
+              Encaissement jour: {dailyCashState.loading && !dailyCashState.days.length ? <LoadingValue /> : dailyCashState.error ? "—" : money(dailyCashState.totalAmount || 0)}
             </button>
             <div style={{padding:"7px 12px",borderRadius:12,border:"1px solid rgba(248,113,113,.55)",background:"rgba(127,29,29,.22)",color:"#fca5a5",fontSize:11,fontWeight:800}}>
               Taux rupture: {fmtRate(ruptureRateGlobal, "0.0%")}
@@ -24671,7 +24723,7 @@ function PurchasesModule({
               <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Top fournisseurs (CA Sage HT)</div>
             </div>
             <div style={{marginTop:8,display:"grid",gap:6}}>
-              {topSuppliersByCa.length > 0 ? topSuppliersByCa.map((r, i) => (
+              {salesPending ? <LoadingRows /> : topSuppliersByCa.length > 0 ? topSuppliersByCa.map((r, i) => (
                 <div key={`sup-top-${r.key}-${i}`} style={{display:"grid",gridTemplateColumns:"1fr auto",gap:8,alignItems:"center"}}>
                   <div style={{fontSize:11,color:T.ink,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{i + 1}. {mojibakeFix(r.supplier)}</div>
                   <div style={{fontFamily:"'DM Mono',monospace",fontSize:11,color:T.gold,whiteSpace:"nowrap"}}>{money(r.caSageHt)}</div>
@@ -24686,7 +24738,7 @@ function PurchasesModule({
               <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Références les plus vendues (Sage)</div>
             </div>
             <div style={{marginTop:8,display:"grid",gap:6}}>
-              {topReferencesSold.length > 0 ? topReferencesSold.slice(0, 5).map((r, i) => (
+              {salesPending ? <LoadingRows /> : topReferencesSold.length > 0 ? topReferencesSold.slice(0, 5).map((r, i) => (
                 <div key={`ref-top-${r.id}-${r.ref}-${i}`} style={{display:"grid",gridTemplateColumns:"1fr auto",gap:8,alignItems:"center"}}>
                   <div style={{minWidth:0}}>
                     <div style={{fontSize:11,color:T.ink,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{i + 1}. {mojibakeFix(r.name)}</div>
@@ -24704,7 +24756,7 @@ function PurchasesModule({
               <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Taux rupture & rotation / fournisseur</div>
             </div>
             <div style={{marginTop:8,display:"grid",gap:6}}>
-              {topSuppliersByRupture.length > 0 ? topSuppliersByRupture.map((r, i) => (
+              {salesPending ? <LoadingRows /> : topSuppliersByRupture.length > 0 ? topSuppliersByRupture.map((r, i) => (
                 <div key={`rupt-sup-${r.key}-${i}`} style={{display:"grid",gridTemplateColumns:"1fr auto",gap:8,alignItems:"center"}}>
                   <div style={{fontSize:11,color:T.ink,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{i + 1}. {mojibakeFix(r.supplier)}</div>
                   <div style={{fontFamily:"'DM Mono',monospace",fontSize:11,color:T.red,whiteSpace:"nowrap"}}>
@@ -24739,19 +24791,19 @@ function PurchasesModule({
             <div style={{marginTop:8,display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:6}}>
               <div style={{background:T.bg+"aa",border:`1px solid ${T.border}`,borderRadius:10,padding:"6px 8px"}}>
                 <div style={{fontSize:10,color:T.ivoryMuted}}>Docs</div>
-                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.ink}}>{fmtInt(openPurchaseOrdersState.totals?.docs || 0)}</div>
+                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.ink}}>{openOrdersValue(fmtInt(openPurchaseOrdersState.totals?.docs || 0))}</div>
               </div>
               <div style={{background:T.bg+"aa",border:`1px solid ${T.border}`,borderRadius:10,padding:"6px 8px"}}>
                 <div style={{fontSize:10,color:T.ivoryMuted}}>Lignes ouvertes</div>
-                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.orange}}>{fmtInt(openPurchaseOrdersState.totals?.linesOpen || 0)}</div>
+                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.orange}}>{openOrdersValue(fmtInt(openPurchaseOrdersState.totals?.linesOpen || 0))}</div>
               </div>
               <div style={{background:T.bg+"aa",border:`1px solid ${T.border}`,borderRadius:10,padding:"6px 8px"}}>
                 <div style={{fontSize:10,color:T.ivoryMuted}}>Qté en attente</div>
-                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.blue}}>{fmtInt(openPurchaseOrdersState.totals?.qtyOpen || 0)} u</div>
+                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.blue}}>{openOrdersValue(`${fmtInt(openPurchaseOrdersState.totals?.qtyOpen || 0)} u`)}</div>
               </div>
               <div style={{background:T.bg+"aa",border:`1px solid ${T.border}`,borderRadius:10,padding:"6px 8px"}}>
                 <div style={{fontSize:10,color:T.ivoryMuted}}>Montant HT</div>
-                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.green}}>{money(openPurchaseOrdersState.totals?.amountOpenHt || 0)}</div>
+                <div style={{fontFamily:"'DM Mono',monospace",fontSize:13,fontWeight:700,color:T.green}}>{openOrdersValue(money(openPurchaseOrdersState.totals?.amountOpenHt || 0))}</div>
               </div>
             </div>
             <div style={{marginTop:8,display:"grid",gap:5}}>
@@ -24762,14 +24814,14 @@ function PurchasesModule({
                 </div>
               )) : (
                 <div style={{fontSize:11,color:openPurchaseOrdersState.error ? T.red : T.ivoryMuted}}>
-                  {openPurchaseOrdersState.loading ? "Chargement..." : (openPurchaseOrdersState.error || "Aucune commande ouverte.")}
+                  {openPurchaseOrdersState.loading ? <LoadingRows /> : (openPurchaseOrdersState.error || "Aucune commande ouverte.")}
                 </div>
               )}
             </div>
             <div style={{marginTop:8,paddingTop:8,borderTop:`1px dashed ${T.border}`}}>
               <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>KPI arrivage (dates triées)</div>
               <div style={{marginTop:4,fontSize:10,color:T.ivoryMuted}}>
-                {fmtInt(openPurchaseArrivalSummary?.dates || 0)} date(s) · {fmtInt(openPurchaseArrivalSummary?.docs || 0)} doc(s)
+                {openOrdersValue(`${fmtInt(openPurchaseArrivalSummary?.dates || 0)} date(s) · ${fmtInt(openPurchaseArrivalSummary?.docs || 0)} doc(s)`)}
                 {openPurchaseArrivalSummary?.latestDate ? ` · Dernier arrivage: ${formatDateFr(openPurchaseArrivalSummary.latestDate, "—")}` : ""}
               </div>
               <div style={{marginTop:6,display:"grid",gap:4}}>
@@ -24782,7 +24834,7 @@ function PurchasesModule({
                   </div>
                 ))}
                 {openPurchaseArrivalsByDate.length === 0 && (
-                  <div style={{fontSize:10,color:T.ivoryMuted}}>Aucune date de livraison disponible.</div>
+                  <div style={{fontSize:10,color:T.ivoryMuted}}>{openOrdersPending ? "Chargement…" : openOrdersMissing ? "Indisponible" : "Aucune date de livraison disponible."}</div>
                 )}
               </div>
             </div>
@@ -25287,7 +25339,7 @@ function PurchasesModule({
                       {openPurchaseOrdersFilteredDocs.length === 0 && (
                         <tr>
                           <td colSpan={9} style={{padding:12,color:openPurchaseOrdersState.error ? T.red : T.ivoryMuted}}>
-                            {openPurchaseOrdersState.error || "Aucune commande en cours."}
+                            {openOrdersPending ? <LoadingRows /> : (openPurchaseOrdersState.error || "Aucune commande en cours.")}
                           </td>
                         </tr>
                       )}
@@ -25784,7 +25836,7 @@ function PurchasesModule({
                       </div>
                     </div>
                     <div className="supplier-card-footer">
-                      <div style={{fontSize:13,color:"#64748b"}}>Ventes Sage: <b style={{color:"#0f172a"}}>{fmtInt(r.salesSage)}</b></div>
+                      <div style={{fontSize:13,color:"#64748b"}}>Ventes Sage: <b style={{color:"#0f172a"}}>{salesPending ? <LoadingValue width="2em" /> : fmtInt(r.salesSage)}</b></div>
                       <button
                         onClick={() => openSupplierModal(r.key)}
                         style={{height:32,padding:"0 14px",borderRadius:999,border:`1px solid ${T.blue}55`,background:"#eef4ff",color:T.blue,fontSize:13,cursor:"pointer",fontFamily:"inherit",fontWeight:800}}
@@ -25874,14 +25926,14 @@ function PurchasesModule({
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>{r.refs}</td>
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>{r.stock}</td>
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",color:T.bronze,whiteSpace:"nowrap"}}>{money(r.stockValue)}</td>
-                        <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",color:T.gold,whiteSpace:"nowrap"}}>{money(r.caSageHt)}</td>
+                        <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",color:T.gold,whiteSpace:"nowrap"}}>{salesPending ? <LoadingValue /> : money(r.caSageHt)}</td>
                         <td
                           style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap",color:r.caRank > 0 ? T.ink : T.ivoryMuted}}
                           title={r.caRank > 0 ? `Rang ${fmtInt(r.caRank)} sur ${fmtInt(supplierCaRank.total)} fournisseurs avec CA` : "Aucun CA sur la période"}
                         >
                           {r.caRank > 0 ? <><b>#{fmtInt(r.caRank)}</b><span style={{color:T.ivoryMuted}}> / {fmtInt(supplierCaRank.total)}</span></> : "—"}
                         </td>
-                        <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>{r.salesSage}</td>
+                        <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>{salesPending ? <LoadingValue width="2em" /> : r.salesSage}</td>
                         <td style={{padding:supplierTableCellPadding,fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap"}}>
                           {r?.excludeFromKpi ? (
                             <span style={{color:T.orange,fontWeight:700}}>Exclu KPI</span>
@@ -25965,8 +26017,8 @@ function PurchasesModule({
               Période: <b style={{color:T.ink}}>{formatDateFr(dailyCashState.from, "—")}</b>
               {" "}→{" "}
               <b style={{color:T.ink}}>{formatDateFr(dailyCashState.to, "—")}</b>
-              {" "}· Règlements: {fmtInt(dailyCashState.totalRegs || 0)}
-              {" "}· Total: <b style={{color:T.ink}}>{money(dailyCashState.totalAmount || 0)}</b>
+              {" "}· Règlements: {dailyCashState.loading ? <LoadingValue width="2em" /> : fmtInt(dailyCashState.totalRegs || 0)}
+              {" "}· Total: <b style={{color:T.ink}}>{dailyCashState.loading ? <LoadingValue /> : money(dailyCashState.totalAmount || 0)}</b>
             </div>
             <div style={{padding:12,overflow:"auto"}}>
               {dailyCashState.loading ? (
@@ -26259,7 +26311,7 @@ function PurchasesModule({
                                 <td style={{padding:"10px 12px",fontWeight:700,color:T.ink}}>{mojibakeFix(p.name || "—")}</td>
                                 <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{fmtInt(p.stock)}</td>
                                 <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{money(p.stockValue)}</td>
-                                <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{fmtInt(p.salesSage)}</td>
+                                <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{salesPending ? <LoadingValue width="2em" /> : fmtInt(p.salesSage)}</td>
                                 <td style={{padding:"10px 12px"}}>
                                   <span style={{display:"inline-flex",alignItems:"center",padding:"3px 10px",borderRadius:999,border:`1px solid ${tone}44`,background:`${tone}14`,color:tone,fontSize:12,fontWeight:700}}>
                                     {fmtRate(rate, "0.0%")}
@@ -26580,16 +26632,16 @@ function PurchasesModule({
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{p.stock}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{money(p.unitCost)}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.bronze}}>{money(p.stockValue)}</td>
-                              <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{p.salesSage}</td>
+                              <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace"}}>{salesPending ? <LoadingValue width="2em" /> : p.salesSage}</td>
                               <td
                                 style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",whiteSpace:"nowrap",color:p.globalRank > 0 ? T.ink : T.ivoryMuted}}
                                 title={p.globalRank > 0 ? `Rang ${fmtInt(p.globalRank)} sur ${fmtInt(salesGlobalRank.total)} articles vendus (tous fournisseurs)` : "Aucune vente sur la période"}
                               >
                                 {p.globalRank > 0 ? <><b>#{fmtInt(p.globalRank)}</b><span style={{color:T.ivoryMuted}}> / {fmtInt(salesGlobalRank.total)}</span></> : "—"}
                               </td>
-                              <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.gold}}>{money(p.caSageHt)}</td>
+                              <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.gold}}>{salesPending ? <LoadingValue /> : money(p.caSageHt)}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:toNum(p.marginEstHt || 0) >= 0 ? T.green : T.red}}>{money(p.marginEstHt)}</td>
-                              <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.blue}}>{fmtRatio(p.stockTurn, "0.00x")}</td>
+                              <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.blue}}>{salesPending ? <LoadingValue width="2em" /> : fmtRatio(p.stockTurn, "0.00x")}</td>
                               <td style={{padding:"10px 12px",fontFamily:"'DM Mono',monospace",color:T.ivoryMuted}}>{fmtDays(p.daysInStock)}</td>
                               <td style={{padding:"10px 12px"}}>
                                 <button
@@ -26666,11 +26718,11 @@ function PurchasesModule({
                   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>
                     <div style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px"}}>
                       <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1}}>Rotation stock</div>
-                      <div style={{marginTop:6,fontFamily:"'DM Mono',monospace",fontSize:22,fontWeight:800,color:T.blue}}>{fmtRatio(supplierDetailView?.stockTurn, "0.00x")}</div>
+                      <div style={{marginTop:6,fontFamily:"'DM Mono',monospace",fontSize:22,fontWeight:800,color:T.blue}}>{salesPending ? <LoadingValue width="2em" /> : fmtRatio(supplierDetailView?.stockTurn, "0.00x")}</div>
                     </div>
                     <div style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px"}}>
                       <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1}}>Couverture estimée</div>
-                      <div style={{marginTop:6,fontFamily:"'DM Mono',monospace",fontSize:22,fontWeight:800,color:T.ink}}>{fmtDays(supplierDetailView?.daysCover)}</div>
+                      <div style={{marginTop:6,fontFamily:"'DM Mono',monospace",fontSize:22,fontWeight:800,color:T.ink}}>{salesPending ? <LoadingValue width="2em" /> : fmtDays(supplierDetailView?.daysCover)}</div>
                     </div>
                     <div style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px"}}>
                       <div style={{fontSize:10,color:T.ivoryMuted,textTransform:"uppercase",letterSpacing:1}}>Stock critique</div>
@@ -26684,7 +26736,7 @@ function PurchasesModule({
                   <div style={{background:"#fff",border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px"}}>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
                       <div style={{fontSize:12,fontWeight:700,color:T.ink}}>
-                        Top articles par ventes Sage ({fmtInt((supplierStrictStatsState.strictRows || []).length)})
+                        Top articles par ventes Sage ({supplierStrictStatsState.loading ? <LoadingValue width="2em" /> : fmtInt((supplierStrictStatsState.strictRows || []).length)})
                       </div>
                       <div style={{display:"inline-flex",gap:6,padding:4,borderRadius:999,border:`1px solid ${T.border}`,background:"#f8fafc"}}>
                         {[
@@ -42195,6 +42247,7 @@ function InventoryModule({
     { id: "lookup", label: "Recherche", desc: "Trouver un article vite", tone: "#7c3aed" },
     { id: "alerts", label: "Alertes", desc: "Priorités du jour", tone: "#be185d" },
   ];
+  const inventoryPending = standaloneMode && inventoryDataState.loading && !totalRefs;
   const quickAlerts = [
     { label: "Ruptures", value: zeroStockCount, tone: "danger", note: "À traiter dès maintenant" },
     { label: "Sous seuil", value: lowStockCount, tone: "warning", note: "Réassort terrain" },
@@ -42796,7 +42849,7 @@ function InventoryModule({
                   <div style={{ fontSize: 12, fontWeight: 800, color: "#0f172a" }}>{alert.label}</div>
                   <div style={{ marginTop: 3, fontSize: 11, color: "#64748b" }}>{alert.note}</div>
                 </div>
-                <UiStatusBadge label={String(alert.value)} tone={alert.tone} />
+                <UiStatusBadge label={inventoryPending ? <LoadingValue width="2em" /> : String(alert.value)} tone={alert.tone} />
               </div>
             ))}
           </GlassSection>
@@ -43118,11 +43171,11 @@ function InventoryModule({
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3,minmax(0,1fr))", gap: 8 }}>
               <div style={{ borderRadius: 18, background: "rgba(255,255,255,.08)", padding: "10px 10px 11px" }}>
                 <div style={{ fontSize: 10, color: "rgba(255,255,255,.52)", textTransform: "uppercase" }}>Réfs</div>
-                <div style={{ marginTop: 5, fontSize: 18, fontWeight: 900 }}>{inventoryFmtInt(totalRefs)}</div>
+                <div style={{ marginTop: 5, fontSize: 18, fontWeight: 900 }}>{inventoryPending ? <LoadingValue width="3em" /> : inventoryFmtInt(totalRefs)}</div>
               </div>
               <div style={{ borderRadius: 18, background: "rgba(255,255,255,.08)", padding: "10px 10px 11px" }}>
                 <div style={{ fontSize: 10, color: "rgba(255,255,255,.52)", textTransform: "uppercase" }}>Ruptures</div>
-                <div style={{ marginTop: 5, fontSize: 18, fontWeight: 900 }}>{inventoryFmtInt(zeroStockCount)}</div>
+                <div style={{ marginTop: 5, fontSize: 18, fontWeight: 900 }}>{inventoryPending ? <LoadingValue width="3em" /> : inventoryFmtInt(zeroStockCount)}</div>
               </div>
               <div style={{ borderRadius: 18, background: "rgba(255,255,255,.08)", padding: "10px 10px 11px" }}>
                 <div style={{ fontSize: 10, color: "rgba(255,255,255,.52)", textTransform: "uppercase" }}>Valeur</div>
@@ -43752,6 +43805,7 @@ export default function App() {
     setProductSheetState(next);
   }, []);
   const syncInFlightRef = useRef(false);
+  const lastGoodSourcesRef = useRef({}); // dernière lecture réussie de chaque source catalogue/stock
   const hasLiveDataRef = useRef(false);
   const bootSnapshotHydratedRef = useRef(false);
   const salesCacheRef = useRef({ at: 0, refsKey: "", sageMap: {}, prestaMap: {}, sageAmountMap: {}, sageAmountN1Map: {}, prestaAmountMap: {}, prestaAmountN1Map: {} });
@@ -45321,6 +45375,14 @@ export default function App() {
         clearTimeout(timer);
       }
     };
+    // Lecture échouée ou trop longue : reprendre la dernière lecture réussie, sinon tout le stock s'affiche à 0.
+    const fetchRowsKept = async (key, url, timeoutMs) => {
+      const failed = { rows: [] };
+      const res = await fetchJsonWithTimeout(url, failed, {}, timeoutMs);
+      if (res === failed || res?.ok === false) return lastGoodSourcesRef.current[key] || failed;
+      lastGoodSourcesRef.current[key] = res;
+      return res;
+    };
     try {
       const nc = forceFresh ? "&nocache=1" : "";
       if (forceFresh) {
@@ -45334,11 +45396,11 @@ export default function App() {
       const [sageHealth, psHealth, psProductsRes, psCombRes, psStockAvailRes, sageProductsRes, sageStockRes] = await Promise.all([
         fetchJsonWithTimeout(`${API_BASE}/sage/health`, { ok: false }, {}, 10000),
         fetchJsonWithTimeout(`${API_BASE}/prestashop/health`, { ok: false }, {}, 10000),
-        fetchJsonWithTimeout(`${API_BASE}/prestashop/products?lite=1&limit=5000&batch=1000${nc}`, { rows: [] }, {}, 45000),
-        fetchJsonWithTimeout(`${API_BASE}/prestashop/combinations?lite=1&limit=20000&batch=1000${nc}`, { rows: [] }, {}, 45000),
-        fetchJsonWithTimeout(`${API_BASE}/prestashop/stock-availables?lite=1&limit=50000${nc}`, { rows: [] }, {}, 45000),
-        fetchJsonWithTimeout(`${API_BASE}/sage/products?limit=20000${nc}`, { rows: [] }, {}, 30000),
-        fetchJsonWithTimeout(`${API_BASE}/sage/stock?limit=20000${nc}`, { rows: [] }, {}, 20000),
+        fetchRowsKept("psProducts", `${API_BASE}/prestashop/products?lite=1&limit=5000&batch=1000${nc}`, 45000),
+        fetchRowsKept("psCombinations", `${API_BASE}/prestashop/combinations?lite=1&limit=20000&batch=1000${nc}`, 45000),
+        fetchRowsKept("psStock", `${API_BASE}/prestashop/stock-availables?lite=1&limit=50000${nc}`, 45000),
+        fetchRowsKept("sageProducts", `${API_BASE}/sage/products?limit=20000${nc}`, 30000),
+        fetchRowsKept("sageStock", `${API_BASE}/sage/stock?limit=20000${nc}`, 45000),
       ]);
       const [taxRatesRes, taxGroupsRes, categoriesRes, suppliersRes, poRes, povRes, pfRes, pfvRes, sageTaxesRes, sageMonthlyRes, prestaOrdersRes, sagePromosRes] = await Promise.all([
         fetchJsonWithTimeout(`${API_BASE}/prestashop/tax-rates?limit=5000${nc}`, { map: {} }, {}, 30000),
@@ -45358,7 +45420,7 @@ export default function App() {
         ),
         deferHeavyPhase
           ? Promise.resolve({ rows: [] })
-          : fetchJsonWithTimeout(`${API_BASE}/prestashop/orders?limit=50000${nc}`, { rows: [] }, {}, 45000),
+          : fetchJsonWithTimeout(`${API_BASE}/prestashop/orders?limit=50000${nc}`, { ok: false, rows: [] }, {}, 45000),
         fetchJsonWithTimeout(
           `${API_BASE}/sage/promotions?active=0&limit=500${nc}`,
           { rows: [] },
@@ -45751,7 +45813,17 @@ export default function App() {
             disposalsAmount: v.disposalsAmount || 0,
             prestaAmount: v.prestaAmount || 0,
           }));
-        setSalesMonthly(mergedSalesMonthly);
+        // Commandes PrestaShop non lues (passe rapide) ou en échec : garder les montants web déjà connus, ne pas les remettre à 0.
+        const lightRows = mergedSalesMonthly;
+        setSalesMonthly((prev) => {
+          if (!deferHeavyPhase && prestaOrdersRes?.ok !== false) return lightRows;
+          const known = new Map((prev || []).filter((row) => row?.yearMonth).map((row) => [row.yearMonth, row]));
+          return lightRows.map((row) => ({
+            ...row,
+            presta: toNum(known.get(row.yearMonth)?.presta),
+            prestaAmount: toNum(known.get(row.yearMonth)?.prestaAmount),
+          }));
+        });
       }
       {
         const nextPromotions = Array.isArray(sagePromosRes?.rows) ? sagePromosRes.rows : [];
@@ -46205,6 +46277,11 @@ export default function App() {
     () => `${appFmtInt(topbarDayCash.regs || 0)} règl.`,
     [appFmtInt, topbarDayCash.regs]
   );
+  const topbarDayCashView = topbarDayCashAmountLabel === "—" && !topbarDayCash.error ? <LoadingValue /> : topbarDayCashAmountLabel;
+  const liveSync = useMemo(() => {
+    const syncing = !!(syncState.loading || syncState.refreshing);
+    return { syncing, salesPending: syncing && !PRODUCTS.some((p) => toNum(p?.salesSage) > 0 || toNum(p?.caSageHt) > 0) };
+  }, [syncState.loading, syncState.refreshing, version]);
   const webDesktopSummaryCards = useMemo(() => ([
     { label: "Références", value: appFmtInt(PRODUCTS.length), tone: "#ffffff" },
     { label: "Sync Presta", value: appFmtInt(PRODUCTS.filter((p) => !!p?.sage && !!p?.presta).length), tone: T.green },
@@ -46225,7 +46302,7 @@ export default function App() {
       ))
   ) : (
     <div style={{padding:"36px 32px",color:T.ink}}>
-      <h2 style={{fontFamily:"inherit",fontSize:24,margin:"0 0 8px"}}>Données live non chargées</h2>
+      <h2 style={{fontFamily:"inherit",fontSize:24,margin:"0 0 8px"}}>{syncState.loading || syncState.refreshing ? "Chargement des données…" : "Données live non chargées"}</h2>
       <p style={{fontSize:13,color:T.ivoryMuted,margin:0}}>
         {syncState.loading
           ? "Chargement en cours des données live (Sage + PrestaShop)..."
@@ -46514,11 +46591,11 @@ export default function App() {
   if (standaloneModule && STANDALONE_MODULE_IDS.has(standaloneModule) && CONTENT[standaloneModule]) {
     return (
       <div style={{ width: "100%", boxSizing: "border-box", minHeight: "100vh", background: standaloneModule === "inventory" ? "#dfe8f1" : "#f5f7fb", padding: standaloneModule === "inventory" ? 0 : 12, overflow: "auto" }}>
-        {CONTENT[standaloneModule]}
+        <LiveSyncContext.Provider value={liveSync}>{CONTENT[standaloneModule]}</LiveSyncContext.Provider>
       </div>
     );
   }
-  return (<>
+  return (<LiveSyncContext.Provider value={liveSync}>
     <div className={`hi-app-shell ${isWebMode && !isWebMobile ? "hi-app-shell--web-desktop" : ""} ${isWebMobile ? "hi-app-shell--web-mobile" : ""}`} style={{minHeight:"100vh"}}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500&family=Montserrat:wght@500;600;700&display=swap');
@@ -46941,7 +47018,7 @@ export default function App() {
           >
             <span style={{ width: 6, height: 6, borderRadius: "50%", background: topbarDayCash.error ? T.red : (topbarDayCash.loading ? HOUSE.yellow : T.green), boxShadow: `0 0 6px ${topbarDayCash.error ? T.red : (topbarDayCash.loading ? HOUSE.yellow : T.green)}` }} />
             <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {isWebMobile ? topbarDayCashAmountLabel : `Enc. jour ${topbarDayCashAmountLabel}`}
+              {isWebMobile ? topbarDayCashView : <>Enc. jour {topbarDayCashView}</>}
             </span>
           </button>
           {/* Point des encaissements de 12 h et 18 h : popup + notification système. */}
@@ -47260,9 +47337,9 @@ export default function App() {
                   </div>
                   <div className="hi-web-header-stats" role="group" aria-label="Catalogue complet, toutes références, sans filtre">
                     {webDesktopSummaryCards.map((card) => (
-                      <div key={`web-summary-${card.label}`} className="hi-web-stat-card" title={`${card.label} : ${card.value} — toutes les références Sage (déclinaisons comprises), sans filtre`}>
+                      <div key={`web-summary-${card.label}`} className="hi-web-stat-card" title={`${card.label} : ${hasLiveData ? card.value : "non chargé"} — toutes les références Sage (déclinaisons comprises), sans filtre`}>
                         <div className="hi-web-stat-label">{card.label}</div>
-                        <div className="hi-web-stat-value" style={{color:card.tone}}>{card.value}</div>
+                        <div className="hi-web-stat-value" style={{color:card.tone}}>{hasLiveData ? card.value : syncState.error ? "—" : <LoadingValue width="3em" />}</div>
                       </div>
                     ))}
                     <div className="hi-web-stat-scope">Toutes réf., sans filtre</div>
@@ -47796,7 +47873,7 @@ export default function App() {
           </div>
         )}
       </>)}
-  </>
+  </LiveSyncContext.Provider>
   );
 }
 

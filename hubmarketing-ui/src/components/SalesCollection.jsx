@@ -6,6 +6,7 @@ import SellerSheet from "./SellerSheet.jsx";
 import { ExportMenu } from "./kpiExport.jsx";
 import { dormantStock } from "./dormantStock.js";
 import { salesGoals } from "./salesGoals.js";
+import LoadingValue, { LoadingRows } from "./LoadingValue.jsx";
 import "./SalesCollection.css";
 
 const TABS = [["synthese", "Synthèse"], ["objectifs", "Objectifs"], ["quotidien", "Quotidien"], ["analyse", "Analyse"], ["promotions", "Promotions"]];
@@ -92,17 +93,18 @@ function Dialog({ title, side, web, actions, onClose, children }) {
 
 const Rows = ({ rows }) => rows.map(([k, v]) => <div className="sc-row" key={k}><span>{k}</span><b>{v}</b></div>);
 
-function Kpi({ label, value, foot, feature, onClick, data }) {
+// loading : chiffre pas encore reçu. La carte le montre et n’exporte rien.
+function Kpi({ label, value, foot, feature, onClick, data, loading }) {
   const Tag = onClick ? "button" : "div";
   const card = useRef(null);
   return (
     <div className={`sc-kpi-wrap${feature ? " sc-kpi-wrap-feature" : ""}`}>
       <Tag ref={card} {...(onClick ? { type: "button", onClick } : {})} className={`sc-kpi${feature ? " sc-kpi-feature" : ""}`}>
         <span className="sc-kpi-label">{label}</span>
-        <strong className="sc-kpi-value">{value}</strong>
-        <span className="sc-kpi-foot">{foot}</span>
+        <strong className="sc-kpi-value">{loading ? <LoadingValue /> : value}</strong>
+        <span className="sc-kpi-foot">{loading ? "Chargement…" : foot}</span>
       </Tag>
-      <ExportMenu title={label} target={card} data={data} />
+      {!loading && <ExportMenu title={label} target={card} data={data} />}
     </div>
   );
 }
@@ -117,7 +119,7 @@ function Panel({ title, sub, aside, data, children }) {
   );
 }
 
-const Status = ({ state }) => (state.loading ? <p className="sc-muted">Chargement…</p> : state.error ? <p className="sc-down">{state.error}</p> : null);
+const Status = ({ state }) => (state.loading ? <LoadingRows /> : state.error ? <p className="sc-down">{state.error}</p> : null);
 
 function ProductsInView({ apiBase, money, products, onOpenProduct }) {
   const today = new Date();
@@ -235,11 +237,12 @@ function MonthlyChart({ money, rows, rowsN1, selected, onSelect, source = "Sage"
   );
 }
 
-function ChannelShare({ money, segments, onOpen }) {
+function ChannelShare({ money, segments, onOpen, loading }) {
   const retail = segments.retail || {};
   const business = segments.pro || {};
   const total = n(retail.amountHt) + n(business.amountHt);
   const share = total > 0 ? (n(retail.amountHt) / total) * 100 : 0;
+  if (loading) return <Panel title="Répartition du CA" sub="Particuliers et professionnels · Sage"><LoadingRows rows={4} /></Panel>;
   return (
     <Panel title="Répartition du CA" sub="Particuliers et professionnels · Sage" data={() => segmentSheet(segments)}>
       <svg className="sc-gauge" viewBox="0 0 220 118" role="img" aria-label={`Part des particuliers : ${fmt(share, 1)} %`}>
@@ -317,7 +320,7 @@ function useWeekToDate(apiBase, enabled) {
   };
 }
 
-function Daily({ apiBase, money, day, onOpenPayments, onOpenLive, currentMonth }) {
+function Daily({ apiBase, money, day, onOpenPayments, onOpenLive, currentMonth, pending }) {
   const today = new Date();
   const monday = addDays(today, -((today.getDay() + 6) % 7));
   const week = useJson(`${apiBase}/sage/payments-daily?from=${iso(addDays(monday, -7))}&to=${iso(today)}`);
@@ -328,23 +331,23 @@ function Daily({ apiBase, money, day, onOpenPayments, onOpenLive, currentMonth }
   const previous = sum(iso(addDays(monday, -7)), iso(addDays(monday, -1)));
   const change = week.data ? pct(current.amount, sameDays.amount) : null;
   const wait = week.loading || week.error;
-  const avg = (s) => (s.regs > 0 ? money(Math.round(s.amount / s.regs)) : "—");
+  const avg = (s) => (week.loading ? <LoadingValue /> : s.regs > 0 ? money(Math.round(s.amount / s.regs)) : "—");
   const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
   const isCurrentMonth = currentMonth.yearMonth === iso(today).slice(0, 7);
   const daysSheet = () => [["Jour", "Montant encaissé", "Règlements"], ...(week.data?.days || []).map((d) => [d.day, Math.round(n(d.totalAmount)), n(d.regs)])];
   return (<>
     <div className="sc-kpis">
-      <Kpi data={indicator("Encaissements du jour", day.label, day.detail)} label="Encaissements du jour" value={day.label} foot={day.detail} feature onClick={() => onOpenPayments("today")} />
-      <Kpi data={daysSheet} label="Semaine en cours" value={wait ? "—" : money(current.amount)} foot={wait ? week.error || "Chargement…" : `${fmt(current.regs)} règlements, jusqu’à aujourd’hui`} onClick={() => onOpenPayments("weekCurrent")} />
-      <Kpi data={daysSheet} label="Écart à jours comparables" value={<span className={tone(change)}>{pctLabel(change)}</span>} foot={wait ? "" : `S-1 aux mêmes jours : ${money(sameDays.amount)}`} onClick={() => onOpenPayments("weekCompare")} />
-      <Kpi data={daysSheet} label="Semaine précédente" value={wait ? "—" : money(previous.amount)} foot={wait ? "" : `${fmt(previous.regs)} règlements`} onClick={() => onOpenPayments("weekPrevious")} />
+      <Kpi data={indicator("Encaissements du jour", day.label, day.detail)} loading={day.loading} label="Encaissements du jour" value={day.label} foot={day.detail} feature onClick={() => onOpenPayments("today")} />
+      <Kpi data={daysSheet} loading={week.loading} label="Semaine en cours" value={wait ? "—" : money(current.amount)} foot={wait ? week.error || "Chargement…" : `${fmt(current.regs)} règlements, jusqu’à aujourd’hui`} onClick={() => onOpenPayments("weekCurrent")} />
+      <Kpi data={daysSheet} loading={week.loading} label="Écart à jours comparables" value={<span className={tone(change)}>{pctLabel(change)}</span>} foot={wait ? week.error : `S-1 aux mêmes jours : ${money(sameDays.amount)}`} onClick={() => onOpenPayments("weekCompare")} />
+      <Kpi data={daysSheet} loading={week.loading} label="Semaine précédente" value={wait ? "—" : money(previous.amount)} foot={wait ? week.error : `${fmt(previous.regs)} règlements`} onClick={() => onOpenPayments("weekPrevious")} />
     </div>
     <div className="sc-split">
       <Panel title="Règlement moyen" sub="Montants encaissés / nombre de règlements" data={() => [["Semaine", "Montant encaissé", "Règlements", "Règlement moyen"], ...[["En cours", current], ["Précédente", previous]].map(([k, w]) => [k, Math.round(w.amount), w.regs, w.regs > 0 ? Math.round(w.amount / w.regs) : ""])]}>
         <div><Rows rows={[["Cette semaine", avg(current)], ["Semaine précédente", avg(previous)]]} /></div>
       </Panel>
-      <Panel title="Projection fin de mois" sub="Estimation linéaire sur le CA Sage HT" data={isCurrentMonth ? () => [["CA réalisé", "Jours écoulés", "Jours du mois", "Projection"], [Math.round(n(currentMonth.sageAmount)), today.getDate(), daysInMonth, Math.round((n(currentMonth.sageAmount) / today.getDate()) * daysInMonth)]] : undefined}>
-        {isCurrentMonth ? (<>
+      <Panel title="Projection fin de mois" sub="Estimation linéaire sur le CA Sage HT" data={isCurrentMonth && !pending.sage ? () => [["CA réalisé", "Jours écoulés", "Jours du mois", "Projection"], [Math.round(n(currentMonth.sageAmount)), today.getDate(), daysInMonth, Math.round((n(currentMonth.sageAmount) / today.getDate()) * daysInMonth)]] : undefined}>
+        {pending.sage ? <LoadingRows /> : isCurrentMonth ? (<>
           <p className="sc-big">{money(Math.round((n(currentMonth.sageAmount) / today.getDate()) * daysInMonth))}</p>
           <p className="sc-muted">{money(currentMonth.sageAmount)} réalisés en {today.getDate()} jours sur {daysInMonth}.</p>
         </>) : <p className="sc-muted">Aucune vente ce mois-ci sur la période choisie.</p>}
@@ -354,7 +357,7 @@ function Daily({ apiBase, money, day, onOpenPayments, onOpenLive, currentMonth }
   </>);
 }
 
-function Analysis({ apiBase, money, range, segments, products, fixText }) {
+function Analysis({ apiBase, money, range, segments, products, fixText, pending }) {
   const today = new Date();
   const year = useJson(`${apiBase}/sage/margin?from=${iso(addDays(today, -364))}&to=${iso(today)}&limit=5000`);
   const margin = useJson(range ? `${apiBase}/sage/margin?from=${range.from}&to=${range.to}&groupBy=family` : "");
@@ -375,10 +378,10 @@ function Analysis({ apiBase, money, range, segments, products, fixText }) {
   const familySheet = () => [["Famille", "CA HT", "Marge HT", "Marge %"], ...(margin.data?.rows || []).map((r) => [r.familyLabel, Math.round(r.amountHt), Math.round(r.marginHt), r.marginPct])];
   return (<>
     <div className="sc-kpis">
-      <Kpi data={basketSheet} label="Panier moyen HT" value={docs ? money(Math.round(amount / docs)) : "—"} foot="CA Sage / documents de vente" feature />
-      <Kpi data={totals ? familySheet : undefined} label="Marge commerciale HT" value={totals ? money(totals.marginHt) : "—"} foot={totals ? `${fmt(totals.marginPct, 1)} % · coût connu sur ${fmt(totals.costCoveragePct, 1)} % du CA${reliable ? "" : " : marge incomplète"}` : margin.error || "Chargement…"} />
-      <Kpi data={basketSheet} label="Documents de vente" value={docs ? fmt(docs) : "—"} foot="Sur la période" />
-      <Kpi data={basketSheet} label="Articles par document" value={docs ? fmt(qty / docs, 1) : "—"} foot="Unités / documents" />
+      <Kpi data={basketSheet} loading={pending.segments} label="Panier moyen HT" value={docs ? money(Math.round(amount / docs)) : "—"} foot="CA Sage / documents de vente" feature />
+      <Kpi data={totals ? familySheet : undefined} loading={margin.loading} label="Marge commerciale HT" value={totals ? money(totals.marginHt) : "—"} foot={totals ? `${fmt(totals.marginPct, 1)} % · coût connu sur ${fmt(totals.costCoveragePct, 1)} % du CA${reliable ? "" : " : marge incomplète"}` : margin.error || "Chargement…"} />
+      <Kpi data={basketSheet} loading={pending.segments} label="Documents de vente" value={docs ? fmt(docs) : "—"} foot="Sur la période" />
+      <Kpi data={basketSheet} loading={pending.segments} label="Articles par document" value={docs ? fmt(qty / docs, 1) : "—"} foot="Unités / documents" />
     </div>
     <div className="sc-split">
       <Panel title="CA par famille" sub="Familles Sage sur la période" data={familySheet}>
@@ -549,6 +552,7 @@ function Promotions({ money, promo }) {
   const name = (row) => row?.promo?.intitule || `Promo #${row.id}`;
   const day = (s) => (s ? new Date(s).toLocaleDateString("fr-FR") : "—");
   const period = (row) => (row.periods ? `${day(row.periods.duringStart)} — ${day(row.periods.duringEnd)}` : "Période non renseignée");
+  const firstLoad = performance.loading && !performance.rows.length;
   const missing = performance.rows.filter((r) => !r.periods).length;
   const rows = performance.rows
     .filter((r) => (filter === "all" || (filter === "valid") === !!r.periods) && name(r).toLowerCase().includes(search.trim().toLowerCase()))
@@ -566,19 +570,19 @@ function Promotions({ money, promo }) {
   const promoSheet = () => [["Promotion", "Période", "Remise %", "Articles", "Avant", "Pendant", "Évolution %", "Impact CA", "Impact marge", "ROI", "Stock"],
     ...rows.map((r) => [name(r), period(r), n(r.promo?.remise), r.articles, r.before, r.during, r.periods && r.deltaPct !== null ? Math.round(n(r.deltaPct) * 10) / 10 : "", Math.round(r.impactCa), Math.round(r.impactMargin), r.roi ?? "", r.stock])];
   return (
-    <Panel data={promoSheet} title="Performances des promotions" sub="Comparatif avant et pendant les opérations commerciales" aside={<span className="sc-badge">{summary.promotions} promotion(s)</span>}>
+    <Panel data={promoSheet} title="Performances des promotions" sub="Comparatif avant et pendant les opérations commerciales" aside={<span className="sc-badge">{firstLoad ? "Chargement…" : `${summary.promotions} promotion(s)`}</span>}>
       {performance.loading && <p className="sc-muted">Calcul des performances…</p>}
       {performance.error && <p className="sc-down">{performance.error}</p>}
       <div className="sc-kpis">
-        <Kpi data={promoSheet} label="Impact sur le CA" value={<span className={tone(summary.impactCa)}>{signed(summary.impactCa)} F</span>} foot={`${fmt(summary.articles)} articles`} />
-        <Kpi data={promoSheet} label="Évolution volume" value={<span className={tone(summary.deltaPct)}>{pctLabel(summary.deltaPct)}</span>} foot={`${signed(summary.delta)} unités`} />
-        <Kpi data={promoSheet} label="Impact marge" value={<span className={tone(summary.impactMargin)}>{signed(summary.impactMargin)} F</span>} foot="Estimation sur les prix catalogue" />
-        <Kpi data={promoSheet} label="ROI estimé" value={roi(summary.roi)} foot="Impact marge / coût des remises" />
+        <Kpi loading={firstLoad} data={promoSheet} label="Impact sur le CA" value={<span className={tone(summary.impactCa)}>{signed(summary.impactCa)} F</span>} foot={`${fmt(summary.articles)} articles`} />
+        <Kpi loading={firstLoad} data={promoSheet} label="Évolution volume" value={<span className={tone(summary.deltaPct)}>{pctLabel(summary.deltaPct)}</span>} foot={`${signed(summary.delta)} unités`} />
+        <Kpi loading={firstLoad} data={promoSheet} label="Impact marge" value={<span className={tone(summary.impactMargin)}>{signed(summary.impactMargin)} F</span>} foot="Estimation sur les prix catalogue" />
+        <Kpi loading={firstLoad} data={promoSheet} label="ROI estimé" value={roi(summary.roi)} foot="Impact marge / coût des remises" />
       </div>
       <div className="sc-split">
         <div>
           {[["Ventes avant", summary.before, "sc-prior"], ["Ventes pendant", summary.during, ""]].map(([label, value, cls]) => (
-            <div className="sc-bar-row" key={label}><span>{label}</span><div className="sc-track"><i className={cls} style={{ width: `${(value / volumeMax) * 100}%` }} /></div><b>{fmt(value)}</b></div>
+            <div className="sc-bar-row" key={label}><span>{label}</span><div className="sc-track"><i className={cls} style={{ width: `${(value / volumeMax) * 100}%` }} /></div><b>{firstLoad ? <LoadingValue width="2em" /> : fmt(value)}</b></div>
           ))}
         </div>
         {missing > 0 && <div className="sc-note"><b>{missing} promotion(s) sans période valide</b><p>Renseignez leurs dates dans Sage pour obtenir la comparaison avant / pendant.</p></div>}
@@ -654,7 +658,7 @@ function PaymentDonut({ payments, money }) {
 }
 
 // Vue PrestaShop : CA mensuel déjà calculé par le SalesModule, commandes et articles lus sur la boutique.
-function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, rows, rowsN1, priorRows, total, totalN1, totalStore, selectedMonth, onSelectMonth }) {
+function Web({ pending, apiBase, money, products, onOpenProduct, onOpenOrders, range, rows, rowsN1, priorRows, total, totalN1, totalStore, selectedMonth, onSelectMonth }) {
   const summary = useJson(range ? `${apiBase}/prestashop/sales-summary?from=${range.from}&to=${range.to}` : "");
   const [detail, setDetail] = useState(null);
   const data = summary.data;
@@ -669,10 +673,10 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
   const paymentSheet = data ? () => [["Paiement", "Commandes", "CA HT"], ...data.payments.map((p) => [p.label, p.orders, Math.round(p.amountHt)])] : undefined;
   return (<>
     <div className="sc-kpis">
-      <Kpi data={sheet} label="Chiffre d’affaires PrestaShop" value={money(total)} foot="CA HT · voir les commandes" feature onClick={onOpenOrders} />
-      <Kpi data={sheet} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={totalN1 ? <span className={tone(delta)}>{signed(delta)} F · {pctLabel(pct(total, totalN1))}</span> : "Pas de comparaison N-1 complète"} />
-      <Kpi data={sheet} label="Part du web" value={total + totalStore > 0 ? `${fmt((total / (total + totalStore)) * 100, 1)} %` : "N/D"} foot={`Magasin sur la période : ${money(totalStore)}`} />
-      <Kpi data={paymentSheet} label="Panier moyen HT" value={data?.orders ? money(Math.round(data.amountHt / data.orders)) : "—"} foot={data ? `${fmt(data.orders)} commandes · ${fmt(data.qty)} articles` : summary.error || "Chargement…"} />
+      <Kpi data={sheet} loading={pending.web} label="Chiffre d’affaires PrestaShop" value={money(total)} foot="CA HT · voir les commandes" feature onClick={onOpenOrders} />
+      <Kpi data={sheet} loading={pending.web} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={totalN1 ? <span className={tone(delta)}>{signed(delta)} F · {pctLabel(pct(total, totalN1))}</span> : "Pas de comparaison N-1 complète"} />
+      <Kpi data={sheet} loading={pending.web || pending.sage} label="Part du web" value={total + totalStore > 0 ? `${fmt((total / (total + totalStore)) * 100, 1)} %` : "N/D"} foot={`Magasin sur la période : ${money(totalStore)}`} />
+      <Kpi data={paymentSheet} loading={summary.loading} label="Panier moyen HT" value={data?.orders ? money(Math.round(data.amountHt / data.orders)) : "—"} foot={data ? `${fmt(data.orders)} commandes · ${fmt(data.qty)} articles` : summary.error || "Chargement…"} />
     </div>
     {data?.weekdays && (
       <div className="sc-kpis">
@@ -682,8 +686,10 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
         <Kpi data={indicator("Commandes non validées", data.invalidOrders, Math.round(data.invalidHt))} label="Commandes non validées" value={fmt(data.invalidOrders)} foot={`${money(Math.round(data.invalidHt))} HT non encaissés`} />
       </div>
     )}
-    <Goals money={money} rows={rows} priorRows={priorRows} source="Web" />
-    <MonthlyChart money={money} rows={rows} rowsN1={rowsN1} selected={selectedMonth} onSelect={onSelectMonth} source="Web" />
+    {pending.web ? <Panel title="Chiffre d’affaires mensuel"><LoadingRows rows={5} /></Panel> : (<>
+      <Goals money={money} rows={rows} priorRows={priorRows} source="Web" />
+      <MonthlyChart money={money} rows={rows} rowsN1={rowsN1} selected={selectedMonth} onSelect={onSelectMonth} source="Web" />
+    </>)}
     {data?.weekdays && (<>
       <div className="sc-split">
         <Panel title="Ventes par jour de la semaine" sub="Date de la commande · CA HT" data={barSheet("Jour", data.weekdays.map((x, i) => ({ ...x, label: DAYS[i] })))}>
@@ -726,7 +732,7 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
 export default function SalesCollection({
   apiBase, money, products, onOpenProduct, promo, periodMode, onPeriodMode, periodValue, periodOptions, onPeriodValue, periodLabel,
   rows, rowsN1, total, totalN1, totalPresta, selectedMonth, onSelectMonth, range, segments, day, onOpenPayments, onOpenSage, onOpenWeb, onOpenSegments, onOpenLive,
-  totalPrestaN1, sageN1, priorRows = [], customCards, renderMobileCard, fixText = (v) => v,
+  totalPrestaN1, sageN1, pending = {}, priorRows = [], customCards, renderMobileCard, fixText = (v) => v,
 }) {
   const [tab, setTab] = useState("synthese");
   const weekToDate = useWeekToDate(apiBase, !!renderMobileCard); // carte en tête de la Synthèse, sur téléphone
@@ -777,36 +783,37 @@ export default function SalesCollection({
           <select value={periodValue} onChange={(e) => onPeriodValue(Number(e.target.value))} aria-label="Période">
             {periodOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
-          <button type="button" className="sc-btn" onClick={exportCsv}>Exporter CSV</button>
+          <button type="button" className="sc-btn" onClick={exportCsv} disabled={isWeb ? pending.web : pending.sage}>Exporter CSV</button>
         </div>
       </div>
 
-      {isWeb && <Web apiBase={apiBase} money={money} products={products} onOpenProduct={onOpenProduct} onOpenOrders={onOpenWeb} range={range}
+      {isWeb && <Web pending={pending} apiBase={apiBase} money={money} products={products} onOpenProduct={onOpenProduct} onOpenOrders={onOpenWeb} range={range}
         rows={webRows} rowsN1={webRowsN1} priorRows={webPriorRows} total={totalPresta} totalN1={totalPrestaN1} totalStore={total} selectedMonth={selectedMonth} onSelectMonth={onSelectMonth} />}
       {!isWeb && tab === "synthese" && (<>
         {renderMobileCard?.(weekToDate)}
         <div className="sc-kpis">
-          <Kpi data={() => monthlySheet(rows, rowsN1)} label="Chiffre d’affaires Sage" value={money(total)} foot="CA HT · voir les pièces" feature onClick={onOpenSage} />
-          <Kpi data={() => monthlySheet(rows, rowsN1)} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={!sageN1.complete ? "Historique N-1 incomplet" : sageN1.disposalsN1 ? `Dont cessions d’immobilisations : ${money(sageN1.disposalsN1)}` : totalPresta ? `PrestaShop sur la période : ${money(totalPresta)}` : "Mois N-1 complets"} />
-          <Kpi data={() => monthlySheet(rows, rowsN1)} label="Écart de chiffre d’affaires" value={totalN1 ? <span className={tone(delta)}>{signed(delta)} F</span> : "N/D"} foot={<span className={tone(deltaPct)}>{pctLabel(deltaPct)} vs N-1{sageN1.deltaPctExDisposals === null ? "" : ` · hors cessions ${pctLabel(sageN1.deltaPctExDisposals)}`}</span>} />
-          <Kpi data={indicator("Encaissements du jour", day.label, day.detail)} label="Encaissements du jour" value={day.label} foot={day.detail} onClick={() => onOpenPayments("today")} />
+          <Kpi loading={pending.sage} data={() => monthlySheet(rows, rowsN1)} label="Chiffre d’affaires Sage" value={money(total)} foot="CA HT · voir les pièces" feature onClick={onOpenSage} />
+          <Kpi loading={pending.sage} data={() => monthlySheet(rows, rowsN1)} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={!sageN1.complete ? "Historique N-1 incomplet" : sageN1.disposalsN1 ? `Dont cessions d’immobilisations : ${money(sageN1.disposalsN1)}` : totalPresta ? `PrestaShop sur la période : ${money(totalPresta)}` : "Mois N-1 complets"} />
+          <Kpi loading={pending.sage} data={() => monthlySheet(rows, rowsN1)} label="Écart de chiffre d’affaires" value={totalN1 ? <span className={tone(delta)}>{signed(delta)} F</span> : "N/D"} foot={<span className={tone(deltaPct)}>{pctLabel(deltaPct)} vs N-1{sageN1.deltaPctExDisposals === null ? "" : ` · hors cessions ${pctLabel(sageN1.deltaPctExDisposals)}`}</span>} />
+          <Kpi data={indicator("Encaissements du jour", day.label, day.detail)} loading={day.loading} label="Encaissements du jour" value={day.label} foot={day.detail} onClick={() => onOpenPayments("today")} />
         </div>
         <ProductsInView apiBase={apiBase} money={money} products={products} onOpenProduct={onOpenProduct} />
         <div className="sc-split sc-split-wide">
-          <MonthlyChart money={money} rows={rows} rowsN1={rowsN1} selected={selectedMonth} onSelect={onSelectMonth} />
-          <ChannelShare money={money} segments={segmentTotals} onOpen={onOpenSegments} />
+          {pending.sage ? <Panel title="Chiffre d’affaires mensuel"><LoadingRows rows={5} /></Panel> : <MonthlyChart money={money} rows={rows} rowsN1={rowsN1} selected={selectedMonth} onSelect={onSelectMonth} />}
+          <ChannelShare money={money} segments={segmentTotals} onOpen={onOpenSegments} loading={pending.segments} />
         </div>
         {customCards}
       </>)}
-      {!isWeb && tab === "objectifs" && (<>
+      {!isWeb && tab === "objectifs" && pending.sage && <Panel title="Objectifs"><LoadingRows rows={5} /></Panel>}
+      {!isWeb && tab === "objectifs" && !pending.sage && (<>
         <Goals money={money} rows={rows} priorRows={priorRows} source="Magasin" />
         <Panel title="À surveiller" sub={`${insights.length} point(s)`} data={() => [["Point", "Détail", "Valeur"], ...insights.map((i) => [i.title, i.text, i.value])]}>
           {insights.map((item) => <div className="sc-row" key={item.title}><div><b>{item.title}</b><p>{item.text}</p></div><b className={item.tone}>{item.value}</b></div>)}
           {!insights.length && <p className="sc-muted">Rien à signaler.</p>}
         </Panel>
       </>)}
-      {!isWeb && tab === "quotidien" && <Daily apiBase={apiBase} money={money} day={day} onOpenPayments={onOpenPayments} onOpenLive={onOpenLive} currentMonth={latest} />}
-      {!isWeb && tab === "analyse" && <Analysis apiBase={apiBase} money={money} range={range} segments={segmentTotals} products={products} fixText={fixText} />}
+      {!isWeb && tab === "quotidien" && <Daily apiBase={apiBase} money={money} day={day} onOpenPayments={onOpenPayments} onOpenLive={onOpenLive} currentMonth={latest} pending={pending} />}
+      {!isWeb && tab === "analyse" && <Analysis apiBase={apiBase} money={money} range={range} segments={segmentTotals} products={products} fixText={fixText} pending={pending} />}
       {!isWeb && tab === "promotions" && <Promotions money={money} promo={promo} />}
     </div>
   );
