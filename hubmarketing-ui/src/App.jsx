@@ -45517,8 +45517,15 @@ export default function App() {
           linear-gradient(180deg,#f6f4f2 0%,#efebe7 100%),
           radial-gradient(circle at top left, rgba(227,6,19,.08), transparent 24%),
           radial-gradient(circle at bottom right, rgba(104,89,163,.10), transparent 22%)}
-        .hi-sidebar-rail{width:48px;background:var(--color-background-primary);border-right:.5px solid var(--color-border-tertiary);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:2px;flex-shrink:0;position:sticky;top:var(--topbar-h);height:calc(100vh - var(--topbar-h));overflow:auto}
-        .hi-nav-item{width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--color-text-secondary);font-size:13px;transition:background .12s;border:none;background:transparent}
+        .hi-sidebar-rail{width:48px;background:var(--color-background-primary);border-right:.5px solid var(--color-border-tertiary);display:flex;flex-direction:column;align-items:stretch;padding:10px 6px;gap:2px;flex-shrink:0;position:sticky;top:var(--topbar-h);height:calc(100vh - var(--topbar-h));overflow:hidden auto;scrollbar-width:none;z-index:40;transition:width .2s cubic-bezier(.2,.8,.2,1),margin-right .2s cubic-bezier(.2,.8,.2,1),box-shadow .2s ease}
+        /* Au survol (ou au clavier), la barre s'ouvre par-dessus la page avec les titres : la marge négative évite de décaler le contenu. */
+        @media (hover:hover){.hi-sidebar-rail:hover{width:232px;margin-right:-184px;box-shadow:14px 0 34px rgba(35,31,32,.14);transition-delay:.12s}.hi-sidebar-rail:hover .hi-nav-label{opacity:1;transition-delay:.16s}}
+        .hi-sidebar-rail:has(:focus-visible){width:232px;margin-right:-184px;box-shadow:14px 0 34px rgba(35,31,32,.14)}
+        .hi-sidebar-rail:has(:focus-visible) .hi-nav-label{opacity:1}
+        .hi-nav-item svg{flex-shrink:0}
+        .hi-nav-label{white-space:nowrap;font-weight:600;opacity:0;transition:opacity .14s ease}
+        @media (prefers-reduced-motion:reduce){.hi-sidebar-rail,.hi-nav-label{transition:none}}
+        .hi-nav-item{width:100%;height:36px;flex-shrink:0;overflow:hidden;padding:0 9px;gap:14px;border-radius:10px;display:flex;align-items:center;justify-content:flex-start;cursor:pointer;color:var(--color-text-secondary);font-size:13px;transition:background .12s;border:none;background:transparent}
         .hi-nav-item:hover{background:var(--color-background-secondary);color:var(--color-text-primary)}
         .hi-nav-item.active{background:var(--color-background-secondary);color:var(--color-text-primary)}
         .hi-nav-divider{width:24px;height:.5px;background:var(--color-border-tertiary);margin:8px 0}
@@ -46013,10 +46020,10 @@ export default function App() {
                   key={m.id}
                   onClick={()=>navTo(m.id)}
                   className={`hi-nav-item ${active===m.id ? "active" : ""}`}
-                  title={m.label + (DEDICATED_WINDOW_MODULES.has(m.id) ? " ↗" : "")}
                   aria-label={m.label}
                 >
                   <UiIcon name={m.icon} size={18} color="currentColor" />
+                  <span className="hi-nav-label">{m.label}{DEDICATED_WINDOW_MODULES.has(m.id) ? " ↗" : ""}</span>
                 </button>
               ))}
               <div className="hi-nav-spacer"/>
@@ -46027,6 +46034,7 @@ export default function App() {
                 aria-label="Profils"
               >
                 <UiIcon name="brand" size={18} color="currentColor" />
+                <span className="hi-nav-label">Profils</span>
               </button>
             </nav>
           </>
