@@ -350,9 +350,25 @@ function Charges({ apiBase, data, now, before, toDate, until, single, range, mon
   </>);
 }
 
+// Lecture de Sage en cours : les cartes de l'onglet sont déjà en place, une barre animée remplace chaque chiffre.
+const WAITING = {
+  overview: [["Résultat estimé", "Ventes HT", "Marge estimée", "Charges"], ["Ventes et dépenses par mois", "Ce que les charges prennent sur la marge"]],
+  charges: [["Charges de la période", "Écart avec N-1", "Poids sur les ventes", "Ventes à faire par mois"], ["Charges par famille", "Ce qui a le plus bougé"]],
+  treasury: [["Solde des banques", "Avec les virements en transit", "Encaissements différés", "Emprunts restants"], ["Solde des banques sur 12 mois", "Par banque"]],
+};
+function Waiting({ tab }) {
+  const [kpis, panels] = WAITING[tab];
+  return (
+    <div className="fi-wait" aria-busy="true">
+      <div className="sc-kpis">{kpis.map((label, i) => <Kpi key={label} label={label} feature={!i} loading />)}</div>
+      <div className="sc-split sc-split-wide">{panels.map((title) => <Panel key={title} title={title}><LoadingRows rows={5} /></Panel>)}</div>
+    </div>
+  );
+}
+
 function Treasury({ state, month, setMonth, money }) {
   const t = state.data;
-  if (!t) return <Panel title="Trésorerie"><Status state={state} /></Panel>;
+  if (!t) return state.error ? <Panel title="Trésorerie"><Status state={state} /></Panel> : <Waiting tab="treasury" />;
   const one = t.months.find((m) => m.month === month); // un seul mois, sinon les 12
   const natures = one ? t.natures.map((x) => ({ ...x, inflow: 0, outflow: 0, ...one.natures?.[x.id] })) : t.natures;
   const outflows = natures.filter((x) => x.outflow > 0).sort((a, b) => b.outflow - a.outflow);
@@ -473,7 +489,7 @@ export default function FinanceModule({ apiBase = "/api", money = (v) => `${fmt(
         note={tab === "treasury" ? "soldes au jour de la dernière écriture de chaque banque" : data ? `dernière charge saisie en comptabilité : ${dayName(data.freshness.charges)}` : ""} />
       {partial && <p className="sc-note">{single ? `Le mois de ${monthName(until)} est provisoire` : `Le cumul comprend ${monthName(until)}, encore provisoire`} : la paie ou des factures restent à saisir, le résultat affiché est donc trop élevé.</p>}
       {tab === "treasury" && <Treasury state={treasury} month={flowMonth} setMonth={setFlowMonth} money={money} />}
-      {tab !== "treasury" && !data && <Panel title="Comptabilité">{finance.error ? <p className="sc-down" role="alert">{finance.error}</p> : <LoadingRows rows={6} />}</Panel>}
+      {tab !== "treasury" && !data && (finance.error ? <Panel title="Comptabilité"><p className="sc-down" role="alert">{finance.error}</p></Panel> : <Waiting tab={tab} />)}
       {data && tab === "overview" && <Overview {...shared} treasury={treasury} setUntil={setChoice} openTab={setTab} />}
       {data && tab === "charges" && <Charges {...shared} apiBase={apiBase} />}
       {data && tab !== "treasury" && <p className="sc-muted">Résultat estimé avant impôt et hors exceptionnel. Le coût des marchandises vient de la gestion commerciale, car le stock n’est ajusté en comptabilité qu’en fin d’exercice. Lecture seule de Sage.</p>}

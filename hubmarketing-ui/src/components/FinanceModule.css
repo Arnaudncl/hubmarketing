@@ -116,3 +116,24 @@
 .fi-root .fi-seg button { flex: 1; min-height: 32px; padding: 0 16px; border: 0; border-radius: 999px; background: none; font-size: 13px; font-weight: 700; }
 .fi-root .fi-seg button[aria-pressed="true"] { background: var(--fi-ink); color: #fff; }
 .fi-root .fi-matrix th.fi-on { color: var(--sc-ink); box-shadow: inset 0 -2px var(--sc-pink); }
+
+.fi-wait { display: contents; }
+/* Apparition des cartes et tracé des graphiques à l'ouverture d'un onglet, comme Encaissement du jour. Une relecture de
+   Sage ne les rejoue pas. « backwards » : une fois jouée, l'animation ne laisse rien qui recouvrirait les infobulles. */
+@media (prefers-reduced-motion: no-preference) {
+  .fi-root > .fi-band, .fi-root > .sc-kpis > *, .fi-root > .sc-panel, .fi-root > .sc-split > * { animation: fi-in .42s cubic-bezier(.2, .8, .2, 1) backwards; }
+  .fi-root > .sc-kpis > :nth-child(2), .fi-root > .sc-split > :nth-child(2) { animation-delay: .05s; }
+  .fi-root > .sc-kpis > :nth-child(3) { animation-delay: .1s; }
+  .fi-root > .sc-kpis > :nth-child(4) { animation-delay: .15s; }
+  .fi-col i { transform-origin: bottom; animation: fi-grow-y .6s cubic-bezier(.2, .8, .2, 1) .15s backwards; transition: height .35s ease; }
+  .fi-root .sc-track i, .fi-tracks i, .fi-lane i { transform-origin: left; animation: fi-grow-x .7s cubic-bezier(.2, .8, .2, 1) .2s backwards; transition: width .35s ease, left .35s ease; }
+  .fi-gauge .sc-gauge-front { animation: fi-gauge .9s cubic-bezier(.2, .8, .2, 1) .15s backwards; transition: stroke-dasharray .35s ease; }
+  .fi-area, .fi-stroke { animation: fi-draw .9s cubic-bezier(.4, 0, .2, 1) .1s backwards; }
+  .fi-dot, .fi-cursor { animation: fi-show .3s ease .9s backwards; }
+}
+@keyframes fi-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes fi-grow-y { from { transform: scaleY(0); } }
+@keyframes fi-grow-x { from { transform: scaleX(0); } }
+@keyframes fi-gauge { from { stroke-dasharray: 0 100; } }
+@keyframes fi-draw { from { clip-path: inset(-10px 100% -10px -10px); } to { clip-path: inset(-10px); } }
+@keyframes fi-show { from { opacity: 0; } }
