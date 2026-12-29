@@ -34,7 +34,7 @@
 
   function hide() { box?.remove(); box = null; }
   function show() {
-    if (dismissed) return;
+    if (dismissed || window.hiHorsLigneActif?.()) return hide(); // Insight affiche déjà son bandeau hors ligne
     if (!box) {
       const style = document.createElement('style');
       style.textContent = css;
@@ -64,7 +64,9 @@
   function check() {
     running ||= (async () => {
       clearTimeout(timer);
-      if (await reachable()) { failures = 0; dismissed = false; hide(); }
+      const ok = await reachable();
+      window.dispatchEvent(new CustomEvent('hi-serveur', { detail: { ok } }));
+      if (ok) { failures = 0; dismissed = false; hide(); }
       else if ((failures += 1) >= 2) show(); // un seul échec : simple coupure ou redémarrage du serveur
       running = null;
       if (!document.hidden) timer = setTimeout(check, failures ? RETRY_MS : CHECK_MS);
