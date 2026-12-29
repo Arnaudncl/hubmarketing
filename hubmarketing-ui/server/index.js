@@ -9,6 +9,7 @@ import { spawn, spawnSync, execSync, execFileSync } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import http from 'http';
 import https from 'https';
 import { fileURLToPath } from 'url';
 import { DatabaseSync } from 'node:sqlite';
@@ -144,6 +145,11 @@ const ASSISTANT_CONTEXTUAL_DEBUG_LOGS = !['0', 'false', 'no', 'off'].includes(St
 const ASSISTANT_PROVIDER = String(process.env.ASSISTANT_PROVIDER || 'openai').trim().toLowerCase();
 const OFFLINE_CACHE_DIR = path.resolve(process.env.OFFLINE_CACHE_DIR || path.join(__dirname, '.offline-cache'));
 const HTTPS_PORT = Math.max(1, Number(process.env.HTTPS_PORT || 4443));
+// Adresse sans port (https://outils.house-store.com) : HTTPS aussi sur 443, et 80 qui y redirige.
+// Actif sur le serveur central seulement (--service-backend) ; STANDARD_PORTS=1 ou 0 pour forcer.
+const STANDARD_PORTS = String(process.env.STANDARD_PORTS ?? '').trim()
+  ? !['0', 'false', 'no', 'off'].includes(String(process.env.STANDARD_PORTS).trim().toLowerCase())
+  : process.argv.includes('--service-backend');
 const HTTPS_ENABLED = !['0', 'false', 'no', 'off'].includes(String(process.env.HTTPS_ENABLED ?? '1').trim().toLowerCase());
 const HTTPS_CERT_PATH = path.resolve(process.env.HTTPS_CERT_PATH || path.join(OFFLINE_CACHE_DIR, 'tls', 'hubmarketing-local.crt'));
 const HTTPS_KEY_PATH = path.resolve(process.env.HTTPS_KEY_PATH || path.join(OFFLINE_CACHE_DIR, 'tls', 'hubmarketing-local.key'));
@@ -20396,13 +20402,36 @@ if (HTTPS_ENABLED) {
         console.log(`[https] certificat local chargé: ${HTTPS_CERT_PATH}`);
       }
     });
+    // Écoute directe plutôt qu'un relais (netsh portproxy) : l'IP réelle du client sert aux droits.
+    // Un port déjà pris n'empêche pas le serveur de fonctionner sur PORT et HTTPS_PORT.
+    const standardHttpsServer = STANDARD_PORTS && HTTPS_PORT !== 443
+      ? https.createServer({ key: tls.key, cert: tls.cert }, app)
+      : null;
+    if (standardHttpsServer) {
+      standardHttpsServer.on('error', (error) => console.warn(`[https] port 443 indisponible: ${error?.message || error}`));
+      standardHttpsServer.listen(443, LISTEN_HOST, () => console.log('[https] adresse sans port active (443)'));
+    }
+    if (STANDARD_PORTS && PORT !== 80) {
+      const redirectServer = http.createServer((req, res) => {
+        const host = String(req.headers.host || '').split(':')[0];
+        if (!/^[a-z0-9.-]+$/i.test(host)) { res.writeHead(400); return res.end(); }
+        const port = HTTPS_PORT === 443 || standardHttpsServer?.listening ? '' : `:${HTTPS_PORT}`;
+        const target = String(req.url || '').startsWith('/') ? req.url : '/';
+        res.writeHead(307, { Location: `https://${host}${port}${target}`, 'Cache-Control': 'no-store' });
+        return res.end();
+      });
+      redirectServer.on('error', (error) => console.warn(`[http] port 80 indisponible: ${error?.message || error}`));
+      redirectServer.listen(80, LISTEN_HOST, () => console.log('[http] port 80 : redirection vers HTTPS'));
+    }
     // Certificat renouvelé sur disque (Let's Encrypt, tous les ~60 jours) : rechargé sans redémarrer le serveur.
     let certStamp = fs.existsSync(HTTPS_CERT_PATH) ? fs.statSync(HTTPS_CERT_PATH).mtimeMs : 0;
     setInterval(() => {
       try {
         const stamp = fs.statSync(HTTPS_CERT_PATH).mtimeMs;
         if (stamp === certStamp) return;
-        httpsServer.setSecureContext({ key: fs.readFileSync(HTTPS_KEY_PATH, 'utf8'), cert: fs.readFileSync(HTTPS_CERT_PATH, 'utf8') });
+        const context = { key: fs.readFileSync(HTTPS_KEY_PATH, 'utf8'), cert: fs.readFileSync(HTTPS_CERT_PATH, 'utf8') };
+        httpsServer.setSecureContext(context);
+        standardHttpsServer?.setSecureContext(context);
         certStamp = stamp;
         console.log(`[https] certificat rechargé: ${HTTPS_CERT_PATH}`);
       } catch (error) {
