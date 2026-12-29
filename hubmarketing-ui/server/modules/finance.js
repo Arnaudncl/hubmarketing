@@ -146,7 +146,7 @@ export function paidUsdRate(payments, sageRate) {
 }
 
 // Commandes import en cours : ce qui est déjà payé, l'acompte et le solde restants avec leur date.
-// orders : [{ piece, day, delivery, supplier, name, usd, rate, amount }] ; payments : [{ supplier, day, amount, label, matched }].
+// orders : [{ piece, day, delivery, supplier, name, usd, currency, rate, amount, foreignAmount }] ; payments : [{ supplier, day, amount, label, matched }].
 export function buildOrders({ orders, payments, today }) {
   const sageRate = num((orders || []).find((o) => o.usd && num(o.rate) > 0)?.rate);
   const usdRate = sageRate ? paidUsdRate(payments, sageRate) : 0;
@@ -156,6 +156,7 @@ export function buildOrders({ orders, payments, today }) {
     return {
       piece: text(o.piece), supplier: text(o.supplier), name: text(o.name) || text(o.supplier), day,
       delivery: known ? text(o.delivery) : addDays(day, ORDER_TERMS.leadDays), deliveryKnown: known,
+      currency: text(o.currency), foreign: num(o.foreignAmount),
       amount: num(o.amount) * (o.usd && num(o.rate) > 0 ? usdRate / num(o.rate) : 1), paid: 0,
     };
   }).sort((a, b) => a.day.localeCompare(b.day));
@@ -407,7 +408,8 @@ export async function loadTreasury({ runQuery, today }) {
     // Commandes fournisseurs en devise pas encore réceptionnées.
     runQuery(`
       SELECT e.DO_Piece AS piece, CONVERT(char(10), e.DO_Date, 23) AS day, CONVERT(char(10), e.DO_DateLivr, 23) AS delivery, e.DO_Tiers AS supplier, c.CT_Intitule AS name,
-             CASE WHEN d.D_Intitule LIKE '%US%' THEN 1 ELSE 0 END AS usd, e.DO_Cours AS rate, e.DO_TotalHTNet AS amount
+             CASE WHEN d.D_CodeISO = 'USD' THEN 1 ELSE 0 END AS usd, d.D_CodeISO AS currency, e.DO_Cours AS rate, e.DO_TotalHTNet AS amount,
+             (SELECT SUM(l.DL_Qte * l.DL_PUDevise) FROM F_DOCLIGNE l WHERE l.DO_Domaine = 1 AND l.DO_Type = e.DO_Type AND l.DO_Piece = e.DO_Piece) AS foreignAmount
       FROM F_DOCENTETE e LEFT JOIN F_COMPTET c ON c.CT_Num = e.DO_Tiers LEFT JOIN P_DEVISE d ON d.cbMarq = e.DO_Devise
       WHERE e.DO_Domaine = 1 AND e.DO_Type IN (11, 12) AND e.DO_Devise > 1 AND e.DO_TotalHTNet > 0`),
     // Paiements bancaires aux fournisseurs import. Un paiement lettré concerne une facture déjà reçue, pas une commande en cours.

@@ -127,7 +127,7 @@ test('Sage lu 2 fois par jour, chiffres de la veille au soir le matin', async ()
 test('prévisionnel : acompte de 30 %, solde avant l’arrivée, virements rattachés aux commandes', () => {
   const months = ['2026-01', '2026-02', '2026-03'].map((month) => ({ month, counterpart: '511', inflow: 1000, outflow: 0 }));
   const costs = [{ month: '2026-01', counterpart: '401', inflow: 0, outflow: 600 }, { month: '2026-01', counterpart: '164', inflow: 0, outflow: 50 }];
-  const order = (piece, supplier, day, delivery, amount) => ({ piece, supplier, day, delivery, amount, usd: 0, rate: 1 });
+  const order = (piece, supplier, day, delivery, amount) => ({ piece, supplier, day, delivery, amount, usd: 0, rate: 1, currency: 'EUR', foreignAmount: amount / 100 });
   const { forecast: f, months: shown } = buildTreasury({
     today: '2026-12-29', balances: [], flows: [...months, ...costs],
     loans: [{ account: '164', label: 'Emprunt', balance: -1000, lastRepayment: 40 }],
@@ -145,6 +145,7 @@ test('prévisionnel : acompte de 30 %, solde avant l’arrivée, virements ratta
   assert.equal(shown.length, 12);
   assert.deepEqual(f.months.map((m) => m.month), ['2027-01', '2027-02', '2027-03']);
   const [a, b, c] = ['A', 'B', 'C'].map((piece) => f.orders.find((o) => o.piece === piece));
+  assert.deepEqual([a.currency, a.foreign], ['EUR', 10]);
   assert.deepEqual([a.paid, a.deposit, a.balance, a.balanceDay], [310, 0, 690, '2027-02-08']);
   assert.deepEqual([b.paid, b.deposit, b.balance, b.delivery, b.deliveryKnown], [0, 150, 350, '2027-03-20', false]);
   assert.equal(c.rest, 0);

@@ -142,3 +142,5 @@
 .fi-plan .fi-total td { border-top: 2px solid var(--fi-ink); font-weight: 700; font-size: 15px; }
 .fi-check { display: flex; gap: 10px; align-items: center; min-height: 44px; margin-top: 8px; cursor: pointer; }
 .fi-check input { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--fi-ink); }
+.fi-orders td > b + small:not(:empty) { display: block; font-size: 12px; font-weight: 400; }
+.fi-orders td:first-child > b + small { display: inline; }
