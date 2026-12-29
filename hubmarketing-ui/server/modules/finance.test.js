@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildResults, buildTreasury, canDetail, classifyAccount, loadEntries } from './finance.js';
+import { buildResults, buildTreasury, canDetail, classifyAccount, createReads, loadEntries, nextRead, readOnTime } from './finance.js';
 import { requiredRight, rightDenied } from './insight-rights.js';
 import { DEFAULT_ROLES, PERMISSIONS, sanitizeAccess } from './campaigns/access.js';
 
@@ -88,4 +88,36 @@ test('droit Gestion : exigé en lecture, donné à aucun rôle sauf administrate
   const knownPermissions = PERMISSIONS.map((p) => p.key).filter((k) => k !== 'finance.view');
   const { roles } = sanitizeAccess({ knownPermissions, roles: DEFAULT_ROLES, users: [] });
   for (const [id, role] of Object.entries(roles)) assert.equal(role.permissions.includes('finance.view'), id === 'admin', id);
+});
+
+test('Sage lu 2 fois par jour, chiffres de la veille au soir le matin', async () => {
+  assert.deepEqual(nextRead(new Date(2026, 11, 31, 18, 0)), new Date(2027, 0, 1, 12));
+  let now = new Date(2026, 11, 29, 9, 0);
+  let count = 0;
+  let down = false;
+  const reads = createReads(() => now);
+  const load = async () => { if (down) throw new Error('Sage'); return { n: ++count }; };
+  const tick = readOnTime(() => reads.read('x', load), () => now);
+  for (let minute = 9 * 60; minute < 33 * 60; minute += 1) { // personne n'ouvre l'écran
+    now = new Date(2026, 11, 29, 0, minute);
+    await tick();
+  }
+  assert.equal(count, 2);
+  const morning = await Promise.all([reads.read('x', load), reads.read('x', load)]); // deux postes, le lendemain à 9 h
+  assert.equal(count, 2);
+  assert.deepEqual(new Date(morning[0].loadedAt), new Date(2026, 11, 29, 18));
+  await reads.read('x', load, true); // bouton Actualiser
+  assert.equal(count, 3);
+  down = true;
+  await assert.rejects(reads.read('x', load, true));
+  assert.equal((await reads.read('x', load)).n, 3); // lecture ratée : les chiffres précédents restent
+  now = new Date(2026, 11, 30, 12, 0);
+  await assert.rejects(tick());
+  down = false;
+  now = new Date(2026, 11, 30, 12, 14);
+  await tick();
+  assert.equal(count, 3);
+  now = new Date(2026, 11, 30, 12, 15);
+  await tick();
+  assert.equal(count, 4);
 });

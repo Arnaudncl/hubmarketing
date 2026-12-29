@@ -398,17 +398,20 @@ function Treasury({ state, month, setMonth, money }) {
   </>);
 }
 
-const REFRESH_MS = 10 * 60 * 1000;
-const readTime = (iso) => { const d = new Date(iso); return `${d.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })} à ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}`; };
+const RETRY_MS = 15 * 60 * 1000;
+const hour = (iso) => new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+const readTime = (iso) => { const d = new Date(iso); return `${d.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })} à ${hour(iso)}`; };
 
-// Heure de lecture de Sage, relecture à la demande et toutes les 10 minutes tant que l'écran est visible.
+// Heure de lecture de Sage, relecture à la demande et aux heures fixées par le serveur (2 par jour, communes à tous les postes).
 function Refresh({ sources, note }) {
   const busy = sources.some((s) => s.loading || s.refreshing);
   const failed = sources.find((s) => s.refreshError);
   const loadedAt = sources.map((s) => s.data?.loadedAt).filter(Boolean).sort()[0]; // la plus ancienne des lectures affichées
   const reloadAll = (force) => sources.forEach((s) => s.reload(force));
+  const nextReadAt = sources.map((s) => s.data?.nextReadAt).filter(Boolean).sort()[0];
   const tick = useRef(null);
-  useEffect(() => { tick.current = () => { if (!busy && !document.hidden && loadedAt && Date.now() - new Date(loadedAt) > REFRESH_MS) reloadAll(false); }; });
+  const tried = useRef(0); // après un échec, nouvel essai 15 minutes plus tard
+  useEffect(() => { tick.current = () => { if (busy || document.hidden || !nextReadAt || Date.now() < new Date(nextReadAt) || Date.now() - tried.current < RETRY_MS) return; tried.current = Date.now(); reloadAll(false); }; });
   useEffect(() => {
     const run = () => tick.current();
     const timer = setInterval(run, 60000);
@@ -418,11 +421,11 @@ function Refresh({ sources, note }) {
   return (
     <div className="fi-refresh">
       <p role="status">
-        {loadedAt ? <>Sage lu le <b>{readTime(loadedAt)}</b></> : "Lecture de Sage…"}
+        {loadedAt ? <>Sage lu le <b>{readTime(loadedAt)}</b>{nextReadAt && ` · prochaine lecture ${new Date(nextReadAt).toDateString() === new Date().toDateString() ? "" : "demain "}à ${hour(nextReadAt)}`}</> : "Lecture de Sage…"}
         {failed && <span className="sc-down"> · Actualisation impossible, chiffres précédents conservés ({failed.refreshError})</span>}
         {!failed && note && <span> · {note}</span>}
       </p>
-      <button type="button" disabled={busy} onClick={() => reloadAll(true)} title="Relire Sage maintenant. Sinon, relecture automatique toutes les 10 minutes.">
+      <button type="button" disabled={busy} onClick={() => reloadAll(true)} title="Relire Sage maintenant. Sinon, relecture automatique à 12 h et 18 h.">
         <svg viewBox="0 0 24 24" className={busy ? "fi-spin" : ""} aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7" /></svg>
         {busy ? "Actualisation…" : "Actualiser"}
       </button>

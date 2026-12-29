@@ -178,6 +178,47 @@ const MONTH = 'CONVERT(char(7), e.JM_Date, 120)';
 const MOVEMENT = "e.EC_ANType = 0 AND e.JO_Num <> 'RAN'"; // hors à-nouveaux
 const D = (name) => `CONVERT(date, @${name}, 23)`;
 
+// Sage est lu 2 fois par jour, à la mi-journée et en fin de journée (heure du serveur) : le matin, on voit les chiffres de la veille au soir.
+export const READ_HOURS = [12, 18];
+export function nextRead(now) {
+  const at = (day, hour) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hour);
+  return READ_HOURS.map((hour) => at(0, hour)).find((d) => d > now) || at(1, READ_HOURS[0]);
+}
+
+// Mémoire à part : le cache général du serveur est vidé à chaque synchronisation des postes.
+export function createReads(clock = () => new Date()) {
+  const kept = new Map();
+  const running = new Map();
+  return {
+    clear() { kept.clear(); running.clear(); },
+    read(key, load, refresh = false) {
+      const now = clock();
+      const hit = kept.get(key);
+      if (!refresh && hit && new Date(hit.nextReadAt) > now) return Promise.resolve(hit);
+      if (running.has(key)) return running.get(key);
+      const job = (async () => {
+        const value = { loadedAt: now.toISOString(), nextReadAt: nextRead(now).toISOString(), ...(await load()) };
+        if (running.get(key) === job) kept.set(key, value); // pas après un clear() : la base a pu changer
+        return value;
+      })().finally(() => { if (running.get(key) === job) running.delete(key); });
+      running.set(key, job);
+      return job;
+    },
+  };
+}
+
+// À appeler chaque minute : lance load() à chaque heure de READ_HOURS, nouvel essai 15 minutes après un échec.
+export function readOnTime(load, clock = () => new Date()) {
+  let due = nextRead(clock());
+  return async () => {
+    const now = clock();
+    if (now < due) return;
+    due = new Date(now.getTime() + 15 * 60_000);
+    await load();
+    due = nextRead(now);
+  };
+}
+
 export async function loadExercises(runQuery, today) {
   const fields = Array.from({ length: 5 }, (_, i) => `CONVERT(char(10), D_DebutExo0${i + 1}, 23) AS from${i}, CONVERT(char(10), D_FinExo0${i + 1}, 23) AS to${i}`);
   const [row = {}] = await runQuery(`SELECT TOP 1 ${fields.join(', ')} FROM P_DOSSIER`);

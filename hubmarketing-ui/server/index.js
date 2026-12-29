@@ -19,7 +19,7 @@ import nodemailer from 'nodemailer';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { loadSalesInsights, loadSellerDetail, summarizeWebOrders } from './modules/sales-insights.js';
-import { canDetail, loadEntries, loadFinance, loadTreasury } from './modules/finance.js';
+import { canDetail, createReads, loadEntries, loadFinance, loadTreasury, readOnTime } from './modules/finance.js';
 import { createPhotoshopConnectorRouter } from './modules/photoshop-connector/router.js';
 import { createAutopilotRouter } from './modules/autopilot/router.js';
 import { createRemotionRouter } from './modules/remotion/router.js';
@@ -3438,6 +3438,7 @@ function startReportingSync() {
 }
 
 function resetSageRuntimeCaches() {
+  financeReads.clear();
   responseCache.clear();
   inFlightCache.clear();
   sageFamilyLabelsCache = { at: 0, map: new Map() };
@@ -3820,6 +3821,14 @@ function cleanupCache(limit = 2000) {
   toDelete.forEach(([k]) => responseCache.delete(k));
 }
 
+// Chiffres de Gestion : 2 lectures de Sage par jour (voir READ_HOURS), communes à tous les postes.
+const financeReads = createReads();
+const readFinance = (key, load, refresh = false) => financeReads.read(
+  `${scopedSageDatabase() || ''}|${key}`,
+  () => withTimeout(load(), CACHE_FETCH_TIMEOUT_MS, `gestion:${key}`),
+  refresh,
+);
+
 function toStableKey(value) {
   if (value === null || value === undefined) return '';
   if (Array.isArray(value)) return JSON.stringify([...value]);
@@ -3845,12 +3854,11 @@ function withTimeout(promise, timeoutMs, label = 'operation') {
   });
 }
 
-// refresh : relit la source même si le cache est encore valable, puis remplace le cache.
-async function cachedFetch({ key: baseKey, ttlMs = CACHE_TTL_MS, skipCache = false, refresh = false, fetcher }) {
+async function cachedFetch({ key: baseKey, ttlMs = CACHE_TTL_MS, skipCache = false, fetcher }) {
   const scopedDb = scopedSageDatabase();
   const key = scopedDb ? `sage-db:${scopedDb.toLowerCase()}|${baseKey}` : baseKey;
   const current = nowMs();
-  if (!skipCache && !refresh) {
+  if (!skipCache) {
     const hit = responseCache.get(key);
     if (hit && hit.expiresAt > current) return hit.value;
   }
@@ -14883,23 +14891,23 @@ const financeRoute = (load) => async (req, res) => {
     return res.status(error?.status || 500).json({ ok: false, source: 'sage', message: error?.message || 'Comptabilité indisponible.' });
   }
 };
-// loadedAt : heure de lecture de Sage, gardée avec les chiffres en cache. ?refresh=1 force une nouvelle lecture.
-const stamped = async (load) => ({ loadedAt: new Date().toISOString(), ...(await load) });
+const readResult = (exerciseKey, today, refresh) => readFinance(`resultat:${exerciseKey}`, () => loadFinance({ runQuery, tables: { lines: TABLE_SALES_LINES, products: TABLE_PRODUCTS }, exerciseKey, today }), refresh);
+const readTreasury = (today, refresh) => readFinance('tresorerie', () => loadTreasury({ runQuery, today }), refresh);
+// Serveur central seulement : lit Sage à la mi-journée et en fin de journée, même si personne n'ouvre Gestion.
+if (STANDARD_PORTS) {
+  const tick = readOnTime(async () => {
+    const today = localIsoDay();
+    await readResult('', today);
+    await readTreasury(today);
+  });
+  setInterval(() => tick().catch((error) => console.warn(`[gestion] lecture de Sage impossible: ${error?.message || error}`)), 60_000).unref();
+}
+// ?refresh=1 : bouton Actualiser.
 app.get('/api/sage/finance', financeRoute((req, today) => {
   const exerciseKey = /^\d{4}$/.test(String(req.query.exercise || '')) ? String(req.query.exercise) : '';
-  return cachedFetch({
-    key: makeCacheKey('sage/finance', `${exerciseKey}|${today}`),
-    ttlMs: CACHE_TTL_MS,
-    refresh: req.query.refresh === '1',
-    fetcher: () => stamped(loadFinance({ runQuery, tables: { lines: TABLE_SALES_LINES, products: TABLE_PRODUCTS }, exerciseKey, today })),
-  });
+  return readResult(exerciseKey, today, req.query.refresh === '1');
 }));
-app.get('/api/sage/finance/treasury', financeRoute((req, today) => cachedFetch({
-  key: makeCacheKey('sage/finance/treasury', today),
-  refresh: req.query.refresh === '1',
-  ttlMs: CACHE_TTL_MS,
-  fetcher: () => stamped(loadTreasury({ runQuery, today })),
-})));
+app.get('/api/sage/finance/treasury', financeRoute((req, today) => readTreasury(today, req.query.refresh === '1')));
 app.get('/api/sage/finance/entries', financeRoute((req) => {
   const from = parseIsoDayValue(req.query.from || '');
   const to = parseIsoDayValue(req.query.to || '');
