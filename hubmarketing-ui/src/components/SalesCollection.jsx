@@ -670,7 +670,7 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
   return (<>
     <div className="sc-kpis">
       <Kpi data={sheet} label="Chiffre d’affaires PrestaShop" value={money(total)} foot="CA HT · voir les commandes" feature onClick={onOpenOrders} />
-      <Kpi data={sheet} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={totalN1 ? <span className={tone(delta)}>{signed(delta)} F · {pctLabel(pct(total, totalN1))}</span> : "Mois N-1 complets"} />
+      <Kpi data={sheet} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={totalN1 ? <span className={tone(delta)}>{signed(delta)} F · {pctLabel(pct(total, totalN1))}</span> : "Pas de comparaison N-1 complète"} />
       <Kpi data={sheet} label="Part du web" value={total + totalStore > 0 ? `${fmt((total / (total + totalStore)) * 100, 1)} %` : "N/D"} foot={`Magasin sur la période : ${money(totalStore)}`} />
       <Kpi data={paymentSheet} label="Panier moyen HT" value={data?.orders ? money(Math.round(data.amountHt / data.orders)) : "—"} foot={data ? `${fmt(data.orders)} commandes · ${fmt(data.qty)} articles` : summary.error || "Chargement…"} />
     </div>
@@ -726,7 +726,7 @@ function Web({ apiBase, money, products, onOpenProduct, onOpenOrders, range, row
 export default function SalesCollection({
   apiBase, money, products, onOpenProduct, promo, periodMode, onPeriodMode, periodValue, periodOptions, onPeriodValue, periodLabel,
   rows, rowsN1, total, totalN1, totalPresta, selectedMonth, onSelectMonth, range, segments, day, onOpenPayments, onOpenSage, onOpenWeb, onOpenSegments, onOpenLive,
-  totalPrestaN1, priorRows = [], customCards, renderMobileCard, fixText = (v) => v,
+  totalPrestaN1, sageN1, priorRows = [], customCards, renderMobileCard, fixText = (v) => v,
 }) {
   const [tab, setTab] = useState("synthese");
   const weekToDate = useWeekToDate(apiBase, !!renderMobileCard); // carte en tête de la Synthèse, sur téléphone
@@ -787,8 +787,8 @@ export default function SalesCollection({
         {renderMobileCard?.(weekToDate)}
         <div className="sc-kpis">
           <Kpi data={() => monthlySheet(rows, rowsN1)} label="Chiffre d’affaires Sage" value={money(total)} foot="CA HT · voir les pièces" feature onClick={onOpenSage} />
-          <Kpi data={() => monthlySheet(rows, rowsN1)} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={totalPresta ? `PrestaShop sur la période : ${money(totalPresta)}` : "Mois N-1 complets"} />
-          <Kpi data={() => monthlySheet(rows, rowsN1)} label="Écart de chiffre d’affaires" value={totalN1 ? <span className={tone(delta)}>{signed(delta)} F</span> : "N/D"} foot={<span className={tone(deltaPct)}>{pctLabel(deltaPct)} vs N-1</span>} />
+          <Kpi data={() => monthlySheet(rows, rowsN1)} label="Même période N-1" value={totalN1 ? money(totalN1) : "N/D"} foot={!sageN1.complete ? "Historique N-1 incomplet" : sageN1.disposalsN1 ? `Dont cessions d’immobilisations : ${money(sageN1.disposalsN1)}` : totalPresta ? `PrestaShop sur la période : ${money(totalPresta)}` : "Mois N-1 complets"} />
+          <Kpi data={() => monthlySheet(rows, rowsN1)} label="Écart de chiffre d’affaires" value={totalN1 ? <span className={tone(delta)}>{signed(delta)} F</span> : "N/D"} foot={<span className={tone(deltaPct)}>{pctLabel(deltaPct)} vs N-1{sageN1.deltaPctExDisposals === null ? "" : ` · hors cessions ${pctLabel(sageN1.deltaPctExDisposals)}`}</span>} />
           <Kpi data={indicator("Encaissements du jour", day.label, day.detail)} label="Encaissements du jour" value={day.label} foot={day.detail} onClick={() => onOpenPayments("today")} />
         </div>
         <ProductsInView apiBase={apiBase} money={money} products={products} onOpenProduct={onOpenProduct} />

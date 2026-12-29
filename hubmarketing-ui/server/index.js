@@ -700,6 +700,8 @@ const SAGE_PAYMENTS_DATE_SQL = process.env.SAGE_PAYMENTS_DATE_SQL || 'RG_Date';
 const SAGE_PAYMENTS_AMOUNT_SQL = process.env.SAGE_PAYMENTS_AMOUNT_SQL || 'RG_Montant';
 // RG_Heure : entier HHMMSS (ex: 94900 = 09:49:00), même format que F_TICKETARCHIVE.TA_Heure.
 const SAGE_PAYMENTS_TIME_SQL = process.env.SAGE_PAYMENTS_TIME_SQL || 'RG_Heure';
+// Article Sage des cessions d'immobilisations : dans le CA facturé, mais hors activité du magasin.
+const SAGE_DISPOSAL_REF = 'CESIMMO';
 const SALES_MONTHS_DEFAULT = Math.max(1, Number(process.env.SALES_MONTHS_DEFAULT || 12));
 // DO_Type = 7 = Facture/Avoir (vente clôturée). DO_Type = 6 = ticket de caisse déjà vendu mais pas
 // encore clôturé/facturé (passe à 7 à la clôture de caisse) : vérifié le 08/09/2026, TOUTES les ventes
@@ -8589,7 +8591,7 @@ async function performOfflineWarmup({ quick = true, includeSage = true, imageLim
       {
         name: 'salesMonthly',
         run: async () => {
-          const r = await fetch(`http://127.0.0.1:${PORT}/api/sage/sales-monthly?months=24`);
+          const r = await fetch(`http://127.0.0.1:${PORT}/api/sage/sales-monthly?months=60`);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return r.json();
         },
@@ -14574,9 +14576,12 @@ app.get('/api/sage/sales-monthly', async (req, res) => {
                 THEN TRY_CONVERT(float, DL_PUTTC) * TRY_CONVERT(float, DL_Qte)
               ELSE 0
             END
-          ) AS amountHt
+          ) AS amountHt,
+          SUM(CASE WHEN UPPER(LTRIM(RTRIM(CAST(AR_Ref AS NVARCHAR(64))))) = '${SAGE_DISPOSAL_REF}'
+            THEN ISNULL(TRY_CONVERT(float, DL_MontantHT), 0) ELSE 0 END) AS disposalsHt
         FROM ${TABLE_SALES_LINES}
-        WHERE TRY_CONVERT(datetime, ${SAGE_SALES_DATE_SQL}) >= DATEADD(month, -${months}, GETDATE())
+        -- Toujours depuis le 1er d'un mois (mois en cours compris) : un premier mois coupé fausserait le N-1.
+        WHERE TRY_CONVERT(datetime, ${SAGE_SALES_DATE_SQL}) >= DATEADD(month, DATEDIFF(month, 0, GETDATE()) - ${months - 1}, 0)
           AND ${SAGE_SALES_FILTER}
         GROUP BY
           DATEPART(year, TRY_CONVERT(datetime, ${SAGE_SALES_DATE_SQL})),
@@ -14592,6 +14597,7 @@ app.get('/api/sage/sales-monthly', async (req, res) => {
         monthLabel: monthLabelFromYearMonth(yearMonth),
         qty: Number(r.qty || 0),
         amountHt: Number(r.amountHt || 0),
+        disposalsHt: Number(r.disposalsHt || 0),
       };
     });
     res.json({
@@ -14712,7 +14718,7 @@ avec <code>fetch('/api/…').then(r =&gt; r.json())</code> (même site, la sessi
 Réponse : <code>periods[]</code> {label, from, to, totals {qty, docs, amountHt}, productCount, products[]}. La période en cours est la première et est incomplète.</p>
 
 <h2>4. Évolution mensuelle</h2>
-<p><code>GET /api/sage/sales-monthly?months=12</code> — <code>rows[]</code> {yearMonth, monthLabel, qty, amountHt}.</p>
+<p><code>GET /api/sage/sales-monthly?months=12</code> — <code>rows[]</code> {yearMonth, monthLabel, qty, amountHt, disposalsHt} ; <code>disposalsHt</code> = cessions d'immobilisations, incluses dans <code>amountHt</code>.</p>
 
 <h2>5. Tableau de bord d'une période (comparaisons N-1)</h2>
 <p><code>GET /api/sage/sales-live-dashboard?granularity=day|week|month&amp;refDate=AAAA-MM-JJ&amp;topLimit=20</code> —

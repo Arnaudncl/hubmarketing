@@ -30,6 +30,7 @@ import ProClientsMobileList from "./components/ProClientsMobileList.jsx";
 import PasskeyPanel from "./components/PasskeyPanel.jsx";
 import DayCashModule from "./components/DayCashModule.jsx";
 import SalesCollection from "./components/SalesCollection.jsx";
+import { compareN1, fullPeriods } from "./components/salesN1.js";
 import CashDigestPopup from "./components/CashDigestPopup.jsx";
 import NotificationsAdmin from "./components/NotificationsAdmin.jsx";
 import { groupZipImageEntries, buildProductMatcher, mimeForImageName } from "./components/supplierImagesMatch.js";
@@ -17998,15 +17999,17 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const [dayWeekKpi, setDayWeekKpi] = useState({ loading: true, error: "", data: null });
 
   const calendarYears = useMemo(() => {
-    return [...new Set(sortedRows.map(r => r.monthDate ? r.monthDate.getFullYear() : null).filter(v => v !== null))].sort((a, b) => a - b);
+    const years = [...new Set(sortedRows.map(r => r.monthDate ? r.monthDate.getFullYear() : null).filter(v => v !== null))].sort((a, b) => a - b);
+    return fullPeriods(years, sortedRows.find(r => r.monthDate)?.yearMonth || "", 1);
   }, [sortedRows]);
   const fiscalYears = useMemo(() => {
-    return [...new Set(sortedRows.map(r => {
+    const years = [...new Set(sortedRows.map(r => {
       if (!r.monthDate) return null;
       const y = r.monthDate.getFullYear();
       const m = r.monthDate.getMonth();
       return m >= 6 ? y : (y - 1);
     }).filter(v => v !== null))].sort((a, b) => a - b);
+    return fullPeriods(years, sortedRows.find(r => r.monthDate)?.yearMonth || "", 7);
   }, [sortedRows]);
 
   useEffect(() => {
@@ -18079,14 +18082,15 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
   const priorEnd = new Date(priorStart.getFullYear() + 1, priorStart.getMonth(), 1);
   const priorRows = sortedRows.filter(r => r.monthDate && r.monthDate >= priorStart && r.monthDate < priorEnd);
   const totalS = windowRows.reduce((s, d) => s + d.sageAmount, 0);
-  const totalSageN1 = windowRowsN1.reduce((s, d) => s + (d?.sageAmount || 0), 0);
+  const sageN1 = compareN1(windowRows, windowRowsN1);
+  const totalSageN1 = sageN1.totalN1;
   const totalP = windowRows.reduce((s, d) => s + d.prestaAmount, 0);
   const totalAll = totalS + totalP;
   const totalQty = windowRows.reduce((s, d) => s + d.totalQty, 0);
   const shareWeb = totalAll > 0 ? (totalP / totalAll) * 100 : 0;
   const avgMonthly = totalAll / Math.max(1, windowRows.length);
-  const deltaN1Amount = totalS - totalSageN1;
-  const deltaN1Pct = totalSageN1 > 0 ? (deltaN1Amount / totalSageN1) * 100 : null;
+  const deltaN1Amount = sageN1.delta;
+  const deltaN1Pct = sageN1.deltaPct;
   const periodLabel = useMemo(() => {
     if (periodMode === "calendar") {
       const y = selectedCalendarYear ?? (selectedDate ? selectedDate.getFullYear() : null);
@@ -19337,8 +19341,8 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
       ],
       exercice: [
         { label: `CA Sage N (${periodShort})`, value: money(totalS), sub: "Toucher pour le détail", onClick: () => openOrdersBreakdown("sage") },
-        { label: "Même période N-1", value: money(totalSageN1), sub: periodShort },
-        { label: "Écart N vs N-1", value: deltaN1Pct === null ? "--" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`, sub: `${deltaN1Amount >= 0 ? "+" : "-"}${money(Math.abs(deltaN1Amount))}`, tone: deltaN1Amount >= 0 ? T.green : T.red },
+        { label: "Même période N-1", value: totalSageN1 ? money(totalSageN1) : "N/D", sub: !sageN1.complete ? "Historique N-1 incomplet" : sageN1.disposalsN1 ? `Dont cessions d’immobilisations : ${money(sageN1.disposalsN1)}` : periodShort },
+        { label: "Écart N vs N-1", value: deltaN1Pct === null ? "--" : `${deltaN1Pct >= 0 ? "+" : ""}${deltaN1Pct.toFixed(1)} %`, sub: deltaN1Amount === null ? "" : `${deltaN1Amount >= 0 ? "+" : "-"}${money(Math.abs(deltaN1Amount))}${sageN1.deltaPctExDisposals === null ? "" : ` · hors cessions ${sageN1.deltaPctExDisposals >= 0 ? "+" : ""}${sageN1.deltaPctExDisposals.toFixed(1)} %`}`, tone: deltaN1Amount === null ? undefined : deltaN1Amount >= 0 ? T.green : T.red },
       ],
     };
     const [main, ...tiles] = views[mobileSummary];
@@ -20727,8 +20731,9 @@ function SalesModule({ salesData = SALES, promotions = [], customKpis = [], onRe
         priorRows={priorRows}
         total={totalS}
         totalN1={totalSageN1}
+        sageN1={sageN1}
         totalPresta={totalP}
-        totalPrestaN1={windowRowsN1.reduce((s, d) => s + (d?.prestaAmount || 0), 0)}
+        totalPrestaN1={compareN1(windowRows, windowRowsN1, "prestaAmount").totalN1}
         selectedMonth={selectedYearMonth}
         onSelectMonth={setSelectedYearMonth}
         range={salesRangeIso}
@@ -37229,7 +37234,7 @@ function AssistantModule({
         syncError: String(syncInfo?.error || ""),
       },
       products: productsRows,
-      salesMonthly: (salesData || []).map(s => ({
+      salesMonthly: (salesData || []).slice(-24).map(s => ({
         month: String(s?.month || ""),
         sageUnits: toNum(s?.sage || 0),
         webUnits: toNum(s?.presta || 0),
@@ -45346,7 +45351,7 @@ export default function App() {
         fetchJsonWithTimeout(`${API_BASE}/prestashop/product-feature-values?lite=1&limit=20000${nc}`, { rows: [] }, {}, 30000),
         fetchJsonWithTimeout(`${API_BASE}/sage/taxes?limit=2000${nc}`, { map: {} }, {}, 20000),
         fetchJsonWithTimeout(
-          `${API_BASE}/sage/sales-monthly?months=24`,
+          `${API_BASE}/sage/sales-monthly?months=60`,
           { rows: [] },
           {},
           deferHeavyPhase ? 12000 : 30000
@@ -45690,13 +45695,14 @@ export default function App() {
           sage: toNum(r.qty || 0),
           presta: 0,
           sageAmount: toNum(r.amountHt || r.amountTtc || 0),
+          disposalsAmount: toNum(r.disposalsHt || 0),
           prestaAmount: 0,
         });
       });
       const prestaMonthlyRows = (() => {
         const orders = Array.isArray(prestaOrdersRes?.rows) ? prestaOrdersRes.rows : [];
         const now = new Date();
-        const minDate = new Date(now.getFullYear(), now.getMonth() - 23, 1); // 24 mois
+        const minDate = new Date(now.getFullYear(), now.getMonth() - 59, 1); // 60 mois, comme l'historique Sage
         const map = new Map();
         orders
           .filter(o => String(o?.valid || "0") === "1")
@@ -45742,6 +45748,7 @@ export default function App() {
             sage: v.sage,
             presta: v.presta,
             sageAmount: v.sageAmount || 0,
+            disposalsAmount: v.disposalsAmount || 0,
             prestaAmount: v.prestaAmount || 0,
           }));
         setSalesMonthly(mergedSalesMonthly);
