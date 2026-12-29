@@ -1,11 +1,11 @@
 // Calculs de l'écran Gestion à partir des mois renvoyés par /api/sage/finance.
 const FIELDS = ["sales", "cost", "margin", "income", "exceptional", "charges", "staffEstimate", "result"];
 
-// Cumul du début de l'exercice jusqu'au mois choisi, pour N ("current") ou N-1 ("previous").
-export function sumMonths(months, until, side) {
+// Cumul des mois donnés, pour N ("current") ou N-1 ("previous").
+export function sumMonths(months, side) {
   const total = Object.fromEntries(FIELDS.map((f) => [f, 0]));
   total.families = {};
-  months.filter((m) => m.month <= until).forEach((m) => {
+  months.forEach((m) => {
     FIELDS.forEach((f) => { total[f] += m[side][f]; });
     Object.entries(m[side].families).forEach(([id, v]) => { total.families[id] = (total.families[id] || 0) + v; });
   });
@@ -20,10 +20,11 @@ export function breakEven(total, monthCount) {
   return rate > 0 && monthCount > 0 ? Math.max(0, total.charges - total.income) / rate / monthCount : null;
 }
 
-const sumTo = (values, count) => values.slice(0, count).reduce((a, b) => a + b, 0);
-export const accountTotals = (account, count) => {
-  const now = sumTo(account.current, count);
-  const before = sumTo(account.previous, count);
+// range : [premier mois, dernier mois exclu], en rang dans l'exercice.
+const sumRange = (values, range) => values.slice(...range).reduce((a, b) => a + b, 0);
+export const accountTotals = (account, range) => {
+  const now = sumRange(account.current, range);
+  const before = sumRange(account.previous, range);
   return { ...account, now, before, delta: now - before };
 };
 
@@ -34,11 +35,11 @@ const NATURES = {
   626: "Téléphone, internet et courrier", 627: "Frais bancaires", 628: "Cotisations et services divers", 633: "Formation", 635: "Patente et taxes", 651: "Licences et abonnements", 654: "Créances perdues", 658: "Charges de gestion courante",
   661: "Intérêts bancaires", 666: "Pertes de change", 681: "Amortissements et provisions",
 };
-export function natureMoves(accounts, count) {
+export function natureMoves(accounts, range) {
   const groups = new Map();
   accounts.filter((a) => a.kind === "charge").forEach((a) => {
     const code = a.code.slice(0, 3);
-    const t = accountTotals(a, count);
+    const t = accountTotals(a, range);
     const g = groups.get(code) || { code, label: NATURES[code] || a.label, now: 0, before: 0, delta: 0 };
     groups.set(code, { ...g, now: g.now + t.now, before: g.before + t.before, delta: g.delta + t.delta });
   });

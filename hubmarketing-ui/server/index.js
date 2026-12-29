@@ -3847,11 +3847,12 @@ function withTimeout(promise, timeoutMs, label = 'operation') {
   });
 }
 
-async function cachedFetch({ key: baseKey, ttlMs = CACHE_TTL_MS, skipCache = false, fetcher }) {
+// refresh : relit la source même si le cache est encore valable, puis remplace le cache.
+async function cachedFetch({ key: baseKey, ttlMs = CACHE_TTL_MS, skipCache = false, refresh = false, fetcher }) {
   const scopedDb = scopedSageDatabase();
   const key = scopedDb ? `sage-db:${scopedDb.toLowerCase()}|${baseKey}` : baseKey;
   const current = nowMs();
-  if (!skipCache) {
+  if (!skipCache && !refresh) {
     const hit = responseCache.get(key);
     if (hit && hit.expiresAt > current) return hit.value;
   }
@@ -14884,18 +14885,22 @@ const financeRoute = (load) => async (req, res) => {
     return res.status(error?.status || 500).json({ ok: false, source: 'sage', message: error?.message || 'Comptabilité indisponible.' });
   }
 };
+// loadedAt : heure de lecture de Sage, gardée avec les chiffres en cache. ?refresh=1 force une nouvelle lecture.
+const stamped = async (load) => ({ loadedAt: new Date().toISOString(), ...(await load) });
 app.get('/api/sage/finance', financeRoute((req, today) => {
   const exerciseKey = /^\d{4}$/.test(String(req.query.exercise || '')) ? String(req.query.exercise) : '';
   return cachedFetch({
     key: makeCacheKey('sage/finance', `${exerciseKey}|${today}`),
     ttlMs: CACHE_TTL_MS,
-    fetcher: () => loadFinance({ runQuery, tables: { lines: TABLE_SALES_LINES, products: TABLE_PRODUCTS }, exerciseKey, today }),
+    refresh: req.query.refresh === '1',
+    fetcher: () => stamped(loadFinance({ runQuery, tables: { lines: TABLE_SALES_LINES, products: TABLE_PRODUCTS }, exerciseKey, today })),
   });
 }));
-app.get('/api/sage/finance/treasury', financeRoute((_req, today) => cachedFetch({
+app.get('/api/sage/finance/treasury', financeRoute((req, today) => cachedFetch({
   key: makeCacheKey('sage/finance/treasury', today),
+  refresh: req.query.refresh === '1',
   ttlMs: CACHE_TTL_MS,
-  fetcher: () => loadTreasury({ runQuery, today }),
+  fetcher: () => stamped(loadTreasury({ runQuery, today })),
 })));
 app.get('/api/sage/finance/entries', financeRoute((req) => {
   const from = parseIsoDayValue(req.query.from || '');

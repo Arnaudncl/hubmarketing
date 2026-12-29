@@ -61,6 +61,7 @@ test('trésorerie : soldes de fin de mois remontés depuis le solde actuel, vire
   assert.equal(t.months.length, 12);
   assert.equal(at('2026-12').balance, -300);
   assert.equal(at('2026-12').outflow, 100);
+  assert.deepEqual(at('2026-12').natures, { suppliers: { inflow: 0, outflow: 100 } }); // virement interne exclu
   assert.equal(at('2026-11').balance, -150);
   assert.equal(at('2026-10').balance, -225);
   assert.equal(t.loans[0].monthsLeft, 4);

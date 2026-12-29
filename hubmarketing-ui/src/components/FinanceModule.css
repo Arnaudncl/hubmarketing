@@ -100,3 +100,19 @@
 @media (max-width: 480px) {
   .fi-root .sc-nav-line .sc-actions { grid-template-columns: 1fr; }
 }
+
+.fi-refresh { display: flex; align-items: center; justify-content: space-between; gap: 6px 16px; }
+.fi-root .fi-refresh p { margin: 0; font-size: 13px; }
+.fi-refresh p b { color: var(--sc-ink); }
+.fi-root .fi-refresh button { display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 38px; padding: 0 16px; border: 1px solid var(--sc-line); border-radius: 999px; background: #fff; font-size: 13px; font-weight: 700; }
+.fi-root .fi-refresh button:hover:not(:disabled) { background: var(--sc-soft); }
+.fi-refresh svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fi-spin { animation: fi-spin 1s linear infinite; }
+@keyframes fi-spin { to { transform: rotate(-360deg); } }
+@media (prefers-reduced-motion: reduce) { .fi-spin { animation: none; } }
+/* Application de bureau : la page n'a pas de marge propre, contrairement à la version navigateur. */
+@media (min-width: 861px) { .hi-main:not(.hi-main-web) .fi-root:not(.sc-portal) { padding: 16px 20px; } }
+.fi-seg { display: inline-flex; padding: 3px; border: 1px solid var(--sc-line); border-radius: 999px; background: #fff; }
+.fi-root .fi-seg button { flex: 1; min-height: 32px; padding: 0 16px; border: 0; border-radius: 999px; background: none; font-size: 13px; font-weight: 700; }
+.fi-root .fi-seg button[aria-pressed="true"] { background: var(--fi-ink); color: #fff; }
+.fi-root .fi-matrix th.fi-on { color: var(--sc-ink); box-shadow: inset 0 -2px var(--sc-pink); }

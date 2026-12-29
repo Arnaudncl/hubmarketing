@@ -137,7 +137,7 @@ export function buildTreasury({ balances, flows, transit, toBank, loans, deferre
     .sort((a, b) => a.balance - b.balance);
   const total = banks.reduce((s, b) => s + b.balance, 0);
   const list = monthRange(addMonths(today.slice(0, 7), -11), 12);
-  const months = new Map(list.map((month) => [month, { month, inflow: 0, outflow: 0, net: 0, balance: 0 }]));
+  const months = new Map(list.map((month) => [month, { month, inflow: 0, outflow: 0, net: 0, balance: 0, natures: {} }]));
   const natures = new Map([...NATURES.map(([id, label]) => [id, { id, label, inflow: 0, outflow: 0 }]), ['other', { id: 'other', label: 'Autres mouvements', inflow: 0, outflow: 0 }]]);
   (flows || []).forEach((f) => {
     const row = months.get(text(f.month));
@@ -147,8 +147,8 @@ export function buildTreasury({ balances, flows, transit, toBank, loans, deferre
     row.inflow += num(f.inflow);
     row.outflow += num(f.outflow);
     const nature = natures.get(natureOf(f.counterpart));
-    nature.inflow += num(f.inflow);
-    nature.outflow += num(f.outflow);
+    const monthly = (row.natures[nature.id] ||= { inflow: 0, outflow: 0 });
+    [nature, monthly].forEach((x) => { x.inflow += num(f.inflow); x.outflow += num(f.outflow); });
   });
   let balance = total;
   for (const month of [...list].reverse()) {

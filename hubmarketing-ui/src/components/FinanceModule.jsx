@@ -163,14 +163,14 @@ function Gauge({ share }) {
   );
 }
 
-function MonthlyResult({ months, until, onSelect, money }) {
+function MonthlyResult({ months, until, single, onSelect, money }) {
   const [table, setTable] = useState(false);
   const shown = months.filter((m) => m.status !== "future");
   const heads = ["Mois", "Ventes HT", "Marge estimée", "Autres produits", "Charges", "Résultat estimé", "Résultat N-1"];
   const cells = (m) => [m.current.sales, m.current.margin, m.current.income, m.current.charges, m.current.result, m.previous.result].map(r);
   const partial = shown.some((m) => m.status === "partial");
   return (
-    <Panel title="Ventes et dépenses par mois" sub="Millions de F HT · sous chaque mois : résultat estimé · cliquez pour arrêter le cumul à ce mois"
+    <Panel title="Ventes et dépenses par mois" sub={`Millions de F HT · sous chaque mois : résultat estimé · ${single ? "cliquez sur un mois pour l’afficher" : "cliquez pour arrêter le cumul à ce mois"}`}
       data={() => [[...heads, "État"], ...shown.map((m) => [m.month, ...cells(m), m.status === "partial" ? "Provisoire" : "Complet"])]}
       aside={<button type="button" className="sc-link" onClick={() => setTable((v) => !v)}>{table ? "Graphique" : "Tableau"}</button>}>
       {table ? (
@@ -202,34 +202,34 @@ function watchList({ data, treasury, now, before, money }) {
   return list;
 }
 
-function Overview({ data, treasury, now, before, until, setUntil, monthCount, money, openTab }) {
+function Overview({ data, treasury, now, before, toDate, until, single, setUntil, monthCount, money, openTab }) {
   const t = treasury.data;
   const compare = data.hasPrevious;
   const share = now.margin + now.income > 0 ? (now.charges / (now.margin + now.income)) * 100 : 0;
-  const alerts = watchList({ data, treasury: t, now, before, money });
+  const alerts = watchList({ data, treasury: t, ...toDate, money });
   const sheet = () => [["Indicateur", "N", "N-1 (mêmes mois)"], ...[["Ventes HT", "sales"], ["Coût des marchandises", "cost"], ["Marge estimée", "margin"], ["Autres produits", "income"], ["Charges", "charges"], ["dont estimation personnel", "staffEstimate"], ["Résultat estimé", "result"], ["Exceptionnel (hors résultat estimé)", "exceptional"]].map(([k, f]) => [k, r(now[f]), compare ? r(before[f]) : ""])];
   const foot = (value, previous, upIsGood) => (compare ? <><Delta now={value} before={previous} upIsGood={upIsGood} /> · N-1 : {money(r(previous))}</> : "Pas d’exercice précédent");
   return (<>
-    <Band icon="result" title="Résultat" stats={[["Mois cumulés", monthCount], ["Taux de marge", now.sales ? `${fmt((now.margin / now.sales) * 100, 1)} %` : "—"], ["Charges / ventes", now.sales ? `${fmt((now.charges / now.sales) * 100, 1)} %` : "—"], ["Exceptionnel", signedM(now.exceptional)]]} />
+    <Band icon="result" title="Résultat" stats={[single ? ["Mois", monthName(until)] : ["Mois cumulés", monthCount], ["Taux de marge", now.sales ? `${fmt((now.margin / now.sales) * 100, 1)} %` : "—"], ["Charges / ventes", now.sales ? `${fmt((now.charges / now.sales) * 100, 1)} %` : "—"], ["Exceptionnel", signedM(now.exceptional)]]} />
     <div className="sc-kpis">
-      <Kpi feature data={sheet} label="Résultat estimé" value={money(r(now.result))} foot={compare ? `N-1 aux mêmes mois : ${money(r(before.result))}` : "Avant impôt et exceptionnel"} />
+      <Kpi feature data={sheet} label="Résultat estimé" value={money(r(now.result))} foot={compare ? `N-1 ${single ? "au même mois" : "aux mêmes mois"} : ${money(r(before.result))}` : "Avant impôt et exceptionnel"} />
       <Kpi data={sheet} label="Ventes HT" value={money(r(now.sales))} foot={foot(now.sales, before.sales)} />
       <Kpi data={sheet} label="Marge estimée" value={money(r(now.margin))} foot={foot(now.margin, before.margin)} />
       <Kpi data={sheet} label="Charges" value={money(r(now.charges))} foot={foot(now.charges, before.charges, false)} onClick={() => openTab("charges")} />
     </div>
     <div className="sc-split sc-split-wide">
-      <MonthlyResult months={data.months} until={until} onSelect={setUntil} money={money} />
+      <MonthlyResult months={data.months} until={until} single={single} onSelect={setUntil} money={money} />
       <Panel title="Ce que les charges prennent sur la marge" sub="Marge et autres produits, sur la période" data={() => [["Marge et autres produits", "Charges", "Part %"], [r(now.margin + now.income), r(now.charges), r(share * 10) / 10]]}>
         <Gauge share={share} />
         <div className="sc-two">
-          <div className="sc-box"><span className="sc-muted">Charges par mois</span><b>{millions(now.charges / monthCount)}</b></div>
-          <div className="sc-box"><span className="sc-muted">{now.result < 0 ? "Manque par mois" : "Reste par mois"}</span><b className={good(now.result)}>{millions(now.result / monthCount)}</b></div>
+          <div className="sc-box"><span className="sc-muted">{single ? "Charges du mois" : "Charges par mois"}</span><b>{millions(now.charges / monthCount)}</b></div>
+          <div className="sc-box"><span className="sc-muted">{`${now.result < 0 ? "Manque" : "Reste"} ${single ? "ce mois-là" : "par mois"}`}</span><b className={good(now.result)}>{millions(now.result / monthCount)}</b></div>
         </div>
       </Panel>
     </div>
     <div className="sc-split">
-      <Panel title="Des ventes au résultat" sub="Cumul de la période, en millions de F HT" data={sheet}><Cascade total={now} families={data.families} money={money} /></Panel>
-      <Panel title="À surveiller" sub={`${alerts.length} point(s) avant de se fier aux chiffres`} data={() => [["Point", "Détail", "Valeur"], ...alerts]}>
+      <Panel title="Des ventes au résultat" sub={`${single ? monthName(until) : "Cumul de la période"}, en millions de F HT`} data={sheet}><Cascade total={now} families={data.families} money={money} /></Panel>
+      <Panel title="À surveiller" sub={`${alerts.length} point(s) avant de se fier aux chiffres${single ? " · depuis le début de l’exercice" : ""}`} data={() => [["Point", "Détail", "Valeur"], ...alerts]}>
         <div className="sc-fill">{alerts.map(([title, detail, value]) => <div className="sc-row" key={title}><div><b>{title}</b><p>{detail}</p></div><b className="fi-nowrap">{value}</b></div>)}</div>
         {!alerts.length && <p className="sc-muted">Rien à signaler.</p>}
       </Panel>
@@ -261,17 +261,17 @@ function Entries({ apiBase, account, from, to, money }) {
 }
 
 // Fiche d'une famille (ou des produits) : mois N / N-1, comptes, puis écritures du compte choisi.
-function FamilyDialog({ apiBase, family, data, count, until, money, onClose }) {
+function FamilyDialog({ apiBase, family, data, range, until, single, money, onClose }) {
   const [open, setOpen] = useState(null);
   const isIncome = family.id === "income";
   const value = (cell) => (isIncome ? cell.income : cell.families[family.id]);
-  const months = data.months.slice(0, count);
-  const accounts = data.accounts.filter((a) => a.family === family.id).map((a) => accountTotals(a, count)).filter((a) => r(a.now) || r(a.before)).sort((a, b) => b.now - a.now);
+  const months = data.months.slice(0, range[1]);
+  const accounts = data.accounts.filter((a) => a.family === family.id).map((a) => accountTotals(a, range)).filter((a) => r(a.now) || r(a.before)).sort((a, b) => b.now - a.now);
   return (
     <Dialog title={family.label} side className="fi-root" onClose={onClose}>
       <h2 className="fi-sheet-title">{family.label}</h2>
-      <p>{monthName(data.months[0].month)} à {monthName(until)} · comparé aux mêmes mois de l’an dernier · graphique en millions de F</p>
-      <PairChart names={["N", "N-1"]} classes={["fi-red", "fi-prior"]} rows={months.map((m) => ({ key: m.month, a: value(m.current), b: value(m.previous), foot: inMillions(value(m.current)), partial: m.status === "partial" }))} />
+      <p>{single ? `${monthName(until)} · comparé au même mois de l’an dernier` : `${monthName(data.months[0].month)} à ${monthName(until)} · comparé aux mêmes mois de l’an dernier`} · graphique en millions de F</p>
+      <PairChart names={["N", "N-1"]} classes={["fi-red", "fi-prior"]} selected={single ? until : undefined} rows={months.map((m) => ({ key: m.month, a: value(m.current), b: value(m.previous), foot: inMillions(value(m.current)), partial: m.status === "partial" }))} />
       {family.id === "staff" ? <p className="sc-note">Les salaires sont affichés en total seulement, sans détail par compte ni par personne.</p> : (<>
         <h3>Comptes</h3>
         {accounts.map((a) => (
@@ -280,7 +280,7 @@ function FamilyDialog({ apiBase, family, data, count, until, money, onClose }) {
               <span><b>{a.label}</b><small>{a.code}</small></span>
               <span><b>{money(r(a.now))}</b><small>N-1 : {money(r(a.before))} · <Delta now={a.now} before={a.before} upIsGood={isIncome} /></small></span>
             </button>
-            {open === a.code && <Entries apiBase={apiBase} account={a} from={data.exercise.from} to={lastDay(until)} money={money} />}
+            {open === a.code && <Entries apiBase={apiBase} account={a} from={single ? `${until}-01` : data.exercise.from} to={lastDay(until)} money={money} />}
           </div>
         ))}
         {!accounts.length && <p className="sc-muted">Aucun mouvement sur la période.</p>}
@@ -289,27 +289,29 @@ function FamilyDialog({ apiBase, family, data, count, until, money, onClose }) {
   );
 }
 
-function Charges({ apiBase, data, now, before, until, monthCount, money }) {
+function Charges({ apiBase, data, now, before, toDate, until, single, range, monthCount, money }) {
+  const same = single ? "même mois" : "mêmes mois";
   const [family, setFamily] = useState(null);
   const compare = data.hasPrevious;
   const families = data.families.map((f) => ({ ...f, now: now.families[f.id] || 0, before: before.families[f.id] || 0 })).filter((f) => r(f.now) || r(f.before)).sort((a, b) => b.now - a.now);
   const max = Math.max(1, ...families.flatMap((f) => [f.now, f.before]));
-  const accounts = data.accounts.map((a) => accountTotals(a, monthCount));
-  const moves = natureMoves(data.accounts, monthCount).slice(0, 6);
-  const late = new Set(compare ? lateFamilies(data.families, now, before).map((f) => f.id) : []);
+  const accounts = data.accounts.map((a) => accountTotals(a, range));
+  const moves = natureMoves(data.accounts, range).slice(0, 6);
+  const late = new Set(compare ? lateFamilies(data.families, toDate.now, toDate.before).map((f) => f.id) : []);
   const income = accounts.filter((a) => a.kind === "income" && (r(a.now) || r(a.before))).sort((a, b) => b.now - a.now);
-  const months = data.months.slice(0, monthCount);
+  const months = data.months.slice(0, range[1]); // graphiques et tableau : toujours depuis le début de l’exercice
+  const rows = data.families.map((f) => ({ ...f, total: toDate.now.families[f.id] || 0 })).filter((f) => months.some((m) => r(m.current.families[f.id]))).sort((a, b) => b.total - a.total);
   const point = breakEven(now, monthCount);
   const fixed = families.filter((f) => ["staff", "rent"].includes(f.id)).reduce((s, f) => s + f.now, 0);
   const familySheet = () => [["Famille", "N", "N-1 (mêmes mois)", "Écart"], ...families.map((f) => [f.label, r(f.now), r(f.before), r(f.now - f.before)])];
-  const matrix = () => [["Famille", ...months.map((m) => m.month), "Total"], ...families.map((f) => [f.label, ...months.map((m) => r(m.current.families[f.id])), r(f.now)])];
+  const matrix = () => [["Famille", ...months.map((m) => m.month), "Total"], ...rows.map((f) => [f.label, ...months.map((m) => r(m.current.families[f.id])), r(f.total)])];
   return (<>
-    <Band icon="charges" title="Charges" stats={[["Total", money(r(now.charges))], ["Par mois", money(r(now.charges / monthCount))], ["Personnel et loyers", now.charges ? `${fmt((fixed / now.charges) * 100)} %` : "—"]]} />
+    <Band icon="charges" title="Charges" stats={[[single ? monthName(until) : "Total", money(r(now.charges))], ...(single ? [] : [["Par mois", money(r(now.charges / monthCount))]]), ["Personnel et loyers", now.charges ? `${fmt((fixed / now.charges) * 100)} %` : "—"]]} />
     <div className="sc-kpis">
-      <Kpi feature data={familySheet} label="Charges de la période" value={money(r(now.charges))} foot={now.staffEstimate ? `Dont ${money(r(now.staffEstimate))} estimés, à saisir` : "Toutes saisies"} />
-      <Kpi data={familySheet} label="Écart avec N-1" value={compare ? <span className={good(now.charges - before.charges, false)}>{now.charges > before.charges ? "+" : ""}{money(r(now.charges - before.charges))}</span> : "N/D"} foot={compare ? <>Mêmes mois : <Delta now={now.charges} before={before.charges} upIsGood={false} /></> : "Pas d’exercice précédent"} />
+      <Kpi feature data={familySheet} label={single ? "Charges du mois" : "Charges de la période"} value={money(r(now.charges))} foot={now.staffEstimate ? `Dont ${money(r(now.staffEstimate))} estimés, à saisir` : "Toutes saisies"} />
+      <Kpi data={familySheet} label="Écart avec N-1" value={compare ? <span className={good(now.charges - before.charges, false)}>{now.charges > before.charges ? "+" : ""}{money(r(now.charges - before.charges))}</span> : "N/D"} foot={compare ? <>{single ? "Même mois" : "Mêmes mois"} : <Delta now={now.charges} before={before.charges} upIsGood={false} /></> : "Pas d’exercice précédent"} />
       <Kpi data={familySheet} label="Poids sur les ventes" value={now.sales ? `${fmt((now.charges / now.sales) * 100, 1)} %` : "—"} foot={compare && before.sales ? `N-1 : ${fmt((before.charges / before.sales) * 100, 1)} %` : "Charges / ventes HT"} />
-      <Kpi data={() => [["Ventes mensuelles nécessaires", "Ventes mensuelles réalisées"], [point === null ? "" : r(point), r(now.sales / monthCount)]]} label="Ventes à faire par mois" value={point === null ? "N/D" : money(r(point))} foot={`Pour couvrir les charges · réalisé : ${money(r(now.sales / monthCount))}`} />
+      <Kpi data={() => [["Ventes mensuelles nécessaires", "Ventes mensuelles réalisées"], [point === null ? "" : r(point), r(now.sales / monthCount)]]} label={single ? "Ventes à faire ce mois-là" : "Ventes à faire par mois"} value={point === null ? "N/D" : money(r(point))} foot={`Pour couvrir les charges · réalisé : ${money(r(now.sales / monthCount))}`} />
     </div>
     <div className="sc-split sc-split-wide">
       <Panel title="Charges par famille" sub="Cliquez sur une famille pour voir ses mois, ses comptes et ses écritures" data={familySheet}>
@@ -320,23 +322,23 @@ function Charges({ apiBase, data, now, before, until, monthCount, money }) {
             <span className="fi-amount"><b>{money(r(f.now))}</b>{compare && <small>{late.has(f.id) ? <span className="sc-muted">Saisie à vérifier</span> : <Delta now={f.now} before={f.before} upIsGood={false} />}</small>}</span>
           </button>
         ))}</div>
-        <Legend items={compare ? [["Cette année", "fi-red"], ["Mêmes mois N-1", "fi-prior"]] : []} />
+        <Legend items={compare ? [[single ? monthName(until) : "Cette année", "fi-red"], [single ? "Même mois N-1" : "Mêmes mois N-1", "fi-prior"]] : []} />
       </Panel>
-      <Panel title="Ce qui a le plus bougé" sub="Par nature de dépense, mêmes mois N-1, hors personnel" data={() => [["Comptes", "Nature", "N", "N-1", "Écart"], ...moves.map((a) => [a.code, a.label, r(a.now), r(a.before), r(a.delta)])]}>
+      <Panel title="Ce qui a le plus bougé" sub={`Par nature de dépense, ${same} N-1, hors personnel`} data={() => [["Comptes", "Nature", "N", "N-1", "Écart"], ...moves.map((a) => [a.code, a.label, r(a.now), r(a.before), r(a.delta)])]}>
         {compare ? <div className="sc-fill">{moves.map((a) => <div className="sc-row" key={a.code}><div><b>{a.label}</b><p>{money(r(a.before))} → {money(r(a.now))}</p></div><b className={`fi-nowrap ${good(a.delta, false)}`}>{a.delta > 0 ? "+" : ""}{money(r(a.delta))}</b></div>)}</div> : <p className="sc-muted">Pas d’exercice précédent à comparer.</p>}
       </Panel>
     </div>
     <Panel title="Charges mois par mois" sub="Millions de F HT · plus la case est foncée, plus la charge est forte" data={matrix}>
-      <div className="sc-table-wrap"><table className="fi-table fi-matrix"><thead><tr><th>Famille</th>{months.map((m) => <th key={m.month}>{short(m.month)}{m.status === "partial" ? " *" : ""}</th>)}<th>Total</th></tr></thead>
-        <tbody>{families.map((f) => {
-          const top = Math.max(1, ...families.flatMap((g) => months.map((m) => m.current.families[g.id])));
-          return <tr key={f.id}><td>{f.label}</td>{months.map((m) => { const v = m.current.families[f.id]; return <td key={m.month} title={money(r(v))} style={{ background: v > 0 ? `rgba(227, 6, 19, ${0.04 + (v / top) * 0.3})` : undefined }}>{r(v) ? fixed2(v / 1e6) : "—"}</td>; })}<td><b>{fixed2(f.now / 1e6)}</b></td></tr>;
+      <div className="sc-table-wrap"><table className="fi-table fi-matrix"><thead><tr><th>Famille</th>{months.map((m) => <th key={m.month} className={single && m.month === until ? "fi-on" : ""}>{short(m.month)}{m.status === "partial" ? " *" : ""}</th>)}<th>Total</th></tr></thead>
+        <tbody>{rows.map((f) => {
+          const top = Math.max(1, ...rows.flatMap((g) => months.map((m) => m.current.families[g.id])));
+          return <tr key={f.id}><td>{f.label}</td>{months.map((m) => { const v = m.current.families[f.id]; return <td key={m.month} title={money(r(v))} style={{ background: v > 0 ? `rgba(227, 6, 19, ${0.04 + (v / top) * 0.3})` : undefined }}>{r(v) ? fixed2(v / 1e6) : "—"}</td>; })}<td><b>{fixed2(f.total / 1e6)}</b></td></tr>;
         })}</tbody></table></div>
     </Panel>
     <Band icon="products" title="Produits" stats={[["Ventes HT", money(r(now.sales))], ["Autres produits", money(r(now.income))]]} />
     <div className="sc-split">
-      <Panel title="Ventes HT" sub="Comptabilité, N et N-1" data={() => [["Mois", "N", "N-1"], ...months.map((m) => [m.month, r(m.current.sales), r(m.previous.sales)])]}>
-        <PairChart names={["N", "N-1"]} classes={["fi-ink", "fi-prior"]} rows={months.map((m) => { const c = change(m.current.sales, m.previous.sales); return { key: m.month, a: m.current.sales, b: m.previous.sales, foot: pctText(c), footClass: good(c), partial: m.status === "partial" }; })} footLabel="Évolution" />
+      <Panel title="Ventes HT" sub="Depuis le début de l’exercice, N et N-1" data={() => [["Mois", "N", "N-1"], ...months.map((m) => [m.month, r(m.current.sales), r(m.previous.sales)])]}>
+        <PairChart names={["N", "N-1"]} classes={["fi-ink", "fi-prior"]} selected={single ? until : undefined} rows={months.map((m) => { const c = change(m.current.sales, m.previous.sales); return { key: m.month, a: m.current.sales, b: m.previous.sales, foot: pctText(c), footClass: good(c), partial: m.status === "partial" }; })} footLabel="Évolution" />
       </Panel>
       <Panel title="Autres produits" sub="Subventions, produits divers, gains de change" data={() => [["Compte", "Intitulé", "N", "N-1"], ...income.map((a) => [a.code, a.label, r(a.now), r(a.before)])]}
         aside={<button type="button" className="sc-link" onClick={() => setFamily({ id: "income", label: "Autres produits" })}>Voir les écritures</button>}>
@@ -344,20 +346,22 @@ function Charges({ apiBase, data, now, before, until, monthCount, money }) {
         {!income.length && <p className="sc-muted">Aucun autre produit sur la période.</p>}
       </Panel>
     </div>
-    {family && <FamilyDialog apiBase={apiBase} family={family} data={data} count={monthCount} until={until} money={money} onClose={() => setFamily(null)} />}
+    {family && <FamilyDialog apiBase={apiBase} family={family} data={data} range={range} until={until} single={single} money={money} onClose={() => setFamily(null)} />}
   </>);
 }
 
-function Treasury({ state, money }) {
+function Treasury({ state, month, setMonth, money }) {
   const t = state.data;
   if (!t) return <Panel title="Trésorerie"><Status state={state} /></Panel>;
-  const outflows = t.natures.filter((x) => x.outflow > 0).sort((a, b) => b.outflow - a.outflow);
+  const one = t.months.find((m) => m.month === month); // un seul mois, sinon les 12
+  const natures = one ? t.natures.map((x) => ({ ...x, inflow: 0, outflow: 0, ...one.natures?.[x.id] })) : t.natures;
+  const outflows = natures.filter((x) => x.outflow > 0).sort((a, b) => b.outflow - a.outflow);
   const totalOut = outflows.reduce((s, x) => s + x.outflow, 0);
   const max = Math.max(1, ...outflows.map((x) => x.outflow));
   const debt = t.loans.reduce((s, l) => s + l.remaining, 0);
   const deferred = t.deferred.reduce((s, d) => s + d.amount, 0);
   const maxDeferred = Math.max(1, ...t.deferred.map((d) => d.amount));
-  const natureSheet = () => [["Nature", "Entrées", "Sorties"], ...t.natures.map((x) => [x.label, r(x.inflow), r(x.outflow)])];
+  const natureSheet = () => [["Nature", "Entrées", "Sorties"], ...natures.map((x) => [x.label, r(x.inflow), r(x.outflow)])];
   return (<>
     <Band icon="bank" title="Banques" stats={t.banks.map((b) => [b.label, money(r(b.balance)), b.balance < 0 ? "sc-down" : ""])} />
     <div className="sc-kpis">
@@ -370,12 +374,14 @@ function Treasury({ state, money }) {
       <Panel title="Solde des banques sur 12 mois" sub="Fin de mois, en millions de F" data={() => balanceSheet(t)}><BalanceChart months={t.months} /></Panel>
       <Panel title="Par banque" sub="Solde comptable du jour" data={() => bankSheet(t)}><Banks t={t} money={money} /></Panel>
     </div>
+    {one && <Band icon="result" title={`Mouvements de ${monthName(month)}`} stats={[["Entrées", money(r(one.inflow))], ["Sorties", money(r(one.outflow))], ["Différence", money(r(one.inflow - one.outflow)), good(one.inflow - one.outflow)], ["Solde fin de mois", money(r(one.balance)), one.balance < 0 ? "sc-down" : ""]]} />}
     <div className="sc-split">
-      <Panel title="Entrées et sorties" sub="Millions de F · hors virements internes · sous chaque mois : la différence" data={() => balanceSheet(t)}>
-        <PairChart names={["Entrées", "Sorties"]} footLabel="Différence" rows={t.months.map((m) => ({ key: m.month, a: m.inflow, b: m.outflow, foot: `${m.inflow > m.outflow ? "+" : ""}${inMillions(m.inflow - m.outflow)}`, footClass: good(m.inflow - m.outflow) }))} />
+      <Panel title="Entrées et sorties" sub="Millions de F · hors virements internes · sous chaque mois : la différence · cliquez sur un mois pour son détail" data={() => balanceSheet(t)}>
+        <PairChart names={["Entrées", "Sorties"]} footLabel="Différence" selected={one?.month} onSelect={(m) => setMonth(m === month ? "" : m)} rows={t.months.map((m) => ({ key: m.month, a: m.inflow, b: m.outflow, foot: `${m.inflow > m.outflow ? "+" : ""}${inMillions(m.inflow - m.outflow)}`, footClass: good(m.inflow - m.outflow) }))} />
       </Panel>
-      <Panel title="Où part l’argent" sub={`${money(r(totalOut))} de sorties sur 12 mois`} data={natureSheet}>
+      <Panel title="Où part l’argent" sub={`${money(r(totalOut))} de sorties ${one ? `en ${monthName(month)}` : "sur 12 mois"}`} data={natureSheet}>
         <div className="sc-fill">{outflows.map((x) => <div className="sc-bar-row" key={x.id} title={`${fmt((x.outflow / totalOut) * 100, 1)} % des sorties`}><span>{x.label}</span><div className="sc-track"><i style={{ width: `${(x.outflow / max) * 100}%` }} /></div><b>{money(r(x.outflow))}</b></div>)}</div>
+        {!outflows.length && <p className="sc-muted">Aucune sortie sur ce mois.</p>}
       </Panel>
     </div>
     <Band icon="loan" title="À venir" stats={[["Encaissements différés", money(r(deferred))], ["Capital à rembourser", money(r(debt))]]} />
@@ -392,18 +398,54 @@ function Treasury({ state, money }) {
   </>);
 }
 
+const REFRESH_MS = 10 * 60 * 1000;
+const readTime = (iso) => { const d = new Date(iso); return `${d.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })} à ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}`; };
+
+// Heure de lecture de Sage, relecture à la demande et toutes les 10 minutes tant que l'écran est visible.
+function Refresh({ sources, note }) {
+  const busy = sources.some((s) => s.loading || s.refreshing);
+  const failed = sources.find((s) => s.refreshError);
+  const loadedAt = sources.map((s) => s.data?.loadedAt).filter(Boolean).sort()[0]; // la plus ancienne des lectures affichées
+  const reloadAll = (force) => sources.forEach((s) => s.reload(force));
+  const tick = useRef(null);
+  useEffect(() => { tick.current = () => { if (!busy && !document.hidden && loadedAt && Date.now() - new Date(loadedAt) > REFRESH_MS) reloadAll(false); }; });
+  useEffect(() => {
+    const run = () => tick.current();
+    const timer = setInterval(run, 60000);
+    document.addEventListener("visibilitychange", run);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", run); };
+  }, []);
+  return (
+    <div className="fi-refresh">
+      <p role="status">
+        {loadedAt ? <>Sage lu le <b>{readTime(loadedAt)}</b></> : "Lecture de Sage…"}
+        {failed && <span className="sc-down"> · Actualisation impossible, chiffres précédents conservés ({failed.refreshError})</span>}
+        {!failed && note && <span> · {note}</span>}
+      </p>
+      <button type="button" disabled={busy} onClick={() => reloadAll(true)} title="Relire Sage maintenant. Sinon, relecture automatique toutes les 10 minutes.">
+        <svg viewBox="0 0 24 24" className={busy ? "fi-spin" : ""} aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7" /></svg>
+        {busy ? "Actualisation…" : "Actualiser"}
+      </button>
+    </div>
+  );
+}
+
 export default function FinanceModule({ apiBase = "/api", money = (v) => `${fmt(v)} F` }) {
   const [tab, setTab] = useState("overview");
   const [exercise, setExercise] = useState("");
   const [choice, setChoice] = useState(null); // mois choisi, propre à un exercice
+  const [single, setSingle] = useState(false); // un seul mois, au lieu du cumul depuis le début de l’exercice
+  const [flowMonth, setFlowMonth] = useState(""); // trésorerie : vide = 12 derniers mois
   const finance = useJson(`${apiBase}/sage/finance${exercise ? `?exercise=${exercise}` : ""}`);
   const treasury = useJson(`${apiBase}/sage/finance/treasury`);
   const data = finance.data;
   const until = data ? (data.months.some((m) => m.month === choice) ? choice : data.defaultUntil) : "";
   const started = data ? data.months.filter((m) => m.status !== "future") : [];
-  const monthCount = started.filter((m) => m.month <= until).length;
-  const period = data ? { now: sumMonths(data.months, until, "current"), before: sumMonths(data.months, until, "previous") } : null;
-  const shared = { data, ...period, until, monthCount, money };
+  const end = started.filter((m) => m.month <= until).length;
+  const range = [single ? end - 1 : 0, end];
+  const totals = ([a, b]) => { const months = started.slice(a, b); return { now: sumMonths(months, "current"), before: sumMonths(months, "previous") }; };
+  const shared = { data, ...totals(range), toDate: totals([0, end]), range, until, single, monthCount: end - range[0], money };
+  const partial = data && tab !== "treasury" && started[end - 1]?.status === "partial";
   return (
     <div className="sc-root fi-root">
       <h1 className="fi-sr">Gestion</h1>
@@ -414,12 +456,20 @@ export default function FinanceModule({ apiBase = "/api", money = (v) => `${fmt(
         {data && tab !== "treasury" && (
           <div className="sc-actions">
             <select value={data.exercise.key} onChange={(e) => setExercise(e.target.value)} aria-label="Exercice">{data.exercises.map((x) => <option key={x.key} value={x.key}>Exercice {x.label}</option>)}</select>
-            <select value={until} onChange={(e) => setChoice(e.target.value)} aria-label="Cumul arrêté à">{started.map((m) => <option key={m.month} value={m.month}>Jusqu’à {monthName(m.month)}{m.status === "partial" ? " (provisoire)" : ""}</option>)}</select>
+            <div className="fi-seg" role="group" aria-label="Période">{[[false, "Cumul"], [true, "Mois"]].map(([v, label]) => <button type="button" key={label} aria-pressed={single === v} onClick={() => setSingle(v)}>{label}</button>)}</div>
+            <select value={until} onChange={(e) => setChoice(e.target.value)} aria-label={single ? "Mois affiché" : "Cumul arrêté à"}>{started.map((m) => <option key={m.month} value={m.month}>{single ? "" : "Jusqu’à "}{monthName(m.month)}{m.status === "partial" ? " (provisoire)" : ""}</option>)}</select>
           </div>
         )}
-        {tab === "treasury" && treasury.data && <span className="sc-muted">Soldes au jour de la dernière écriture de chaque banque</span>}
+        {tab === "treasury" && treasury.data && (
+          <div className="sc-actions">
+            <select value={flowMonth} onChange={(e) => setFlowMonth(e.target.value)} aria-label="Mois des entrées et sorties"><option value="">12 derniers mois</option>{[...treasury.data.months].reverse().map((m) => <option key={m.month} value={m.month}>{monthName(m.month)}</option>)}</select>
+          </div>
+        )}
       </div>
-      {tab === "treasury" && <Treasury state={treasury} money={money} />}
+      <Refresh sources={tab === "overview" ? [finance, treasury] : tab === "charges" ? [finance] : [treasury]}
+        note={tab === "treasury" ? "soldes au jour de la dernière écriture de chaque banque" : data ? `dernière charge saisie en comptabilité : ${dayName(data.freshness.charges)}` : ""} />
+      {partial && <p className="sc-note">{single ? `Le mois de ${monthName(until)} est provisoire` : `Le cumul comprend ${monthName(until)}, encore provisoire`} : la paie ou des factures restent à saisir, le résultat affiché est donc trop élevé.</p>}
+      {tab === "treasury" && <Treasury state={treasury} month={flowMonth} setMonth={setFlowMonth} money={money} />}
       {tab !== "treasury" && !data && <Panel title="Comptabilité">{finance.error ? <p className="sc-down" role="alert">{finance.error}</p> : <LoadingRows rows={6} />}</Panel>}
       {data && tab === "overview" && <Overview {...shared} treasury={treasury} setUntil={setChoice} openTab={setTab} />}
       {data && tab === "charges" && <Charges {...shared} apiBase={apiBase} />}
