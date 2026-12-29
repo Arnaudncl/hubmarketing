@@ -2901,13 +2901,11 @@ if (WEB_DIST_AVAILABLE) {
   };
 
   const MOVED_TO_STORE = { inventory: '/inventaire/?tab=inventaires', labels: '/inventaire/?tab=etiquettes' };
-  app.get('/app', (_req, res) => {
-    sendWebIndex(_req, res);
-  });
   app.get('/app/index.html', (_req, res) => {
     sendWebIndex(_req, res);
   });
-  app.get('/app/', (req, res) => {
+  // Une seule route pour /app et /app/ : Express les confond, une route « /app » placée avant masquerait la redirection.
+  app.get('/app', (req, res) => {
     // Inventaire mobile et Étiquettes ont quitté House Insight : anciens raccourcis renvoyés vers House Store.
     const moved = MOVED_TO_STORE[String(req.query.standalone || '').toLowerCase()];
     if (moved) return res.redirect(302, moved);
