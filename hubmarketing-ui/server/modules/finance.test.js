@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildResults, buildTreasury, canDetail, classifyAccount, createReads, loadEntries, nextRead, readOnTime } from './finance.js';
+import { buildResults, buildTreasury, canDetail, classifyAccount, createReads, loadEntries, nextRead, paidUsdRate, readOnTime } from './finance.js';
 import { requiredRight, rightDenied } from './insight-rights.js';
 import { DEFAULT_ROLES, PERMISSIONS, sanitizeAccess } from './campaigns/access.js';
 
@@ -122,4 +122,42 @@ test('Sage lu 2 fois par jour, chiffres de la veille au soir le matin', async ()
   now = new Date(2026, 11, 30, 12, 15);
   await tick();
   assert.equal(count, 4);
+});
+
+test('prévisionnel : acompte de 30 %, solde avant l’arrivée, virements rattachés aux commandes', () => {
+  const months = ['2026-01', '2026-02', '2026-03'].map((month) => ({ month, counterpart: '511', inflow: 1000, outflow: 0 }));
+  const costs = [{ month: '2026-01', counterpart: '401', inflow: 0, outflow: 600 }, { month: '2026-01', counterpart: '164', inflow: 0, outflow: 50 }];
+  const order = (piece, supplier, day, delivery, amount) => ({ piece, supplier, day, delivery, amount, usd: 0, rate: 1 });
+  const { forecast: f, months: shown } = buildTreasury({
+    today: '2026-12-29', balances: [], flows: [...months, ...costs],
+    loans: [{ account: '164', label: 'Emprunt', balance: -1000, lastRepayment: 40 }],
+    orders: [
+      order('A', 'F1', '2026-11-11', '2027-03-01', 1000), // acompte versé, solde le 8 février
+      order('B', 'F1', '2026-12-20', '1753-01-01', 500), // rien de versé, arrivée estimée le 20 mars
+      order('C', 'F2', '2026-10-01', '2026-12-30', 100), // entièrement payée
+    ],
+    payments: [
+      { supplier: 'F1', day: '2026-01-10', amount: 200, matched: 1 }, { supplier: 'F1', day: '2026-11-20', amount: 310, matched: 0 },
+      { supplier: 'F2', day: '2026-10-02', amount: 30, matched: 0 }, { supplier: 'F2', day: '2026-12-10', amount: 69, matched: 0 },
+    ],
+    usualOrders: 100,
+  });
+  assert.equal(shown.length, 12);
+  assert.deepEqual(f.months.map((m) => m.month), ['2027-01', '2027-02', '2027-03']);
+  const [a, b, c] = ['A', 'B', 'C'].map((piece) => f.orders.find((o) => o.piece === piece));
+  assert.deepEqual([a.paid, a.deposit, a.balance, a.balanceDay], [310, 0, 690, '2027-02-08']);
+  assert.deepEqual([b.paid, b.deposit, b.balance, b.delivery, b.deliveryKnown], [0, 150, 350, '2027-03-20', false]);
+  assert.equal(c.rest, 0);
+  const [jan, feb] = f.months;
+  // Charges courantes : 600 de fournisseurs l'an dernier, moins 200 d'import ; prêt de décembre non saisi compté en janvier.
+  assert.deepEqual([jan.inflow, jan.running, jan.deposits, jan.balances, jan.loans, jan.left], [1000, 400, 150, 0, 80, 370]);
+  assert.equal(feb.balances, 690 + 350);
+  assert.deepEqual(f.months.map((m) => m.future), [30, 30, 100]);
+});
+
+test('prévisionnel : dollar au taux réellement payé', () => {
+  const pay = (day, amount, label) => ({ day, amount, label });
+  const list = [pay('2026-11-26', 1100, 'VIR A 10 USD'), pay('2026-11-12', 1080, 'VIR B 10,00 USD'), pay('2026-10-22', 1070, 'VIR C 10.00 USD'), pay('2026-10-01', 999999, 'VIR D 10 USD'), pay('2026-09-01', 500, 'VIR E')];
+  assert.equal(paidUsdRate(list, 100), 108);
+  assert.equal(paidUsdRate(list.slice(3), 100), 100, 'trop peu de virements : taux de Sage');
 });

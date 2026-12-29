@@ -137,3 +137,8 @@
 @keyframes fi-gauge { from { stroke-dasharray: 0 100; } }
 @keyframes fi-draw { from { clip-path: inset(-10px 100% -10px -10px); } to { clip-path: inset(-10px); } }
 @keyframes fi-show { from { opacity: 0; } }
+
+.fi-plan td, .fi-plan th, .fi-orders td, .fi-orders th { white-space: nowrap; }
+.fi-plan .fi-total td { border-top: 2px solid var(--fi-ink); font-weight: 700; font-size: 15px; }
+.fi-check { display: flex; gap: 10px; align-items: center; min-height: 44px; margin-top: 8px; cursor: pointer; }
+.fi-check input { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--fi-ink); }

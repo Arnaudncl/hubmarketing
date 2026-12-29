@@ -130,14 +130,101 @@ const NATURES = [
 export const natureOf = (counterpart) => (NATURES.find(([, , match]) => match.test(text(counterpart))) || ['other'])[0];
 const isInternal = (counterpart) => /^(58|512)/.test(text(counterpart));
 
+// Conditions des commandes import : acompte à la commande, livraison 3 mois après si Sage n'a pas de date,
+// solde payé environ 3 semaines avant l'arrivée (constaté sur les paiements de 2026).
+export const ORDER_TERMS = { deposit: 0.3, leadDays: 90, balanceBeforeDays: 21 };
+const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+const daysBetween = (a, b) => (Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 864e5;
+
+// Taux du dollar réellement payé : médiane des derniers virements dont le libellé donne le montant en USD.
+export function paidUsdRate(payments, sageRate) {
+  const rates = [...(payments || [])].sort((a, b) => text(b.day).localeCompare(text(a.day))).map((p) => {
+    const usd = Number((/(\d[\d ]*(?:[.,]\d+)?) ?USD/i.exec(text(p.label))?.[1] || '').replace(/ /g, '').replace(',', '.'));
+    return usd > 0 ? num(p.amount) / usd : 0;
+  }).filter((rate) => rate > sageRate * 0.8 && rate < sageRate * 1.25).slice(0, 7).sort((a, b) => a - b);
+  return rates.length >= 3 ? rates[Math.floor(rates.length / 2)] : sageRate;
+}
+
+// Commandes import en cours : ce qui est déjà payé, l'acompte et le solde restants avec leur date.
+// orders : [{ piece, day, delivery, supplier, name, usd, rate, amount }] ; payments : [{ supplier, day, amount, label, matched }].
+export function buildOrders({ orders, payments, today }) {
+  const sageRate = num((orders || []).find((o) => o.usd && num(o.rate) > 0)?.rate);
+  const usdRate = sageRate ? paidUsdRate(payments, sageRate) : 0;
+  const list = (orders || []).map((o) => {
+    const day = text(o.day);
+    const known = text(o.delivery) > '2000';
+    return {
+      piece: text(o.piece), supplier: text(o.supplier), name: text(o.name) || text(o.supplier), day,
+      delivery: known ? text(o.delivery) : addDays(day, ORDER_TERMS.leadDays), deliveryKnown: known,
+      amount: num(o.amount) * (o.usd && num(o.rate) > 0 ? usdRate / num(o.rate) : 1), paid: 0,
+    };
+  }).sort((a, b) => a.day.localeCompare(b.day));
+  // Sage ne relie pas un virement à sa commande : un petit montant est l'acompte de la commande la plus proche, le reste solde les plus anciennes.
+  (payments || []).filter((p) => !p.matched).sort((a, b) => text(a.day).localeCompare(text(b.day))).forEach((p) => {
+    let left = num(p.amount);
+    const mine = list.filter((o) => o.supplier === text(p.supplier) && daysBetween(text(p.day), o.day) <= 15);
+    const deposit = mine.filter((o) => !o.paid && left <= o.amount * 0.45 && daysBetween(o.day, text(p.day)) <= 45)
+      .sort((a, b) => Math.abs(daysBetween(a.day, text(p.day))) - Math.abs(daysBetween(b.day, text(p.day))))[0];
+    (deposit ? [deposit] : mine).forEach((o) => {
+      const part = Math.min(left, o.amount - o.paid);
+      o.paid += part;
+      left -= part;
+    });
+  });
+  const later = (day) => (day < today ? today : day);
+  return {
+    usdRate, sageRate,
+    list: list.map((o) => {
+      const rest = o.amount - o.paid < o.amount * 0.05 ? 0 : o.amount - o.paid; // écart de change : commande soldée
+      const deposit = o.paid ? 0 : o.amount * ORDER_TERMS.deposit;
+      const balanceDay = addDays(o.delivery, -ORDER_TERMS.balanceBeforeDays);
+      return { ...o, rest, deposit, depositDay: later(o.day), balance: rest - deposit, balanceDay: later(balanceDay), late: rest > 0 && balanceDay < today };
+    }),
+  };
+}
+
+// Prévisionnel sur 3 mois : entrées et charges courantes du même mois de l'an dernier, vraies échéances pour les commandes et les prêts.
+// Après le 20, il commence le mois suivant ; ce qui est déjà dû est placé dans le premier mois.
+export function buildForecast({ months, loans, orders, payments, usualOrders, today }) {
+  const current = today.slice(0, 7);
+  const first = Number(today.slice(8, 10)) > 20 ? addMonths(current, 1) : current;
+  const { list, usdRate, sageRate } = buildOrders({ orders, payments, today });
+  const range = monthRange(first, 3);
+  const slot = (day) => (day.slice(0, 7) < first ? first : day.slice(0, 7));
+  const importsOf = (month) => (payments || []).filter((p) => text(p.day).startsWith(month)).reduce((s, p) => s + num(p.amount), 0);
+  const usual = num(usualOrders);
+  const loanDue = (i) => loans.filter((l) => l.monthsLeft > i).reduce((s, l) => s + l.monthly, 0);
+  // Échéance du mois en cours pas encore saisie : elle reste à payer.
+  const loanLate = first > current ? Math.max(0, loanDue(0) - (months.get(current)?.natures.loans?.outflow || 0)) : 0;
+  return {
+    usdRate, sageRate, usualOrders: usual, terms: ORDER_TERMS, orders: list,
+    months: range.map((month, i) => {
+      const before = months.get(addMonths(month, -12)) || { inflow: 0, outflow: 0, natures: {} };
+      const loansBefore = before.natures.loans?.outflow || 0;
+      const due = (key, day) => list.filter((o) => slot(o[day]) === month).reduce((s, o) => s + o[key], 0);
+      const row = {
+        month,
+        inflow: before.inflow,
+        running: Math.max(0, before.outflow - loansBefore - importsOf(before.month || '-')),
+        deposits: due('deposit', 'depositDay'),
+        balances: due('balance', 'balanceDay') + (month === current ? importsOf(month) : 0),
+        loans: loanDue(i) + (i ? 0 : loanLate),
+        // Commandes à venir au rythme habituel : acompte chaque mois, solde deux mois après la commande.
+        future: usual * ORDER_TERMS.deposit + (i >= 2 ? usual * (1 - ORDER_TERMS.deposit) : 0),
+      };
+      return { ...row, left: row.inflow - row.running - row.deposits - row.balances - row.loans };
+    }),
+  };
+}
+
 // balances : [{ account, label, balance, lastEntry }] ; flows : [{ month, counterpart, inflow, outflow }] sur les comptes 512.
 // cash : [{ month, amount }], espèces sorties des caisses vers la banque. Elles passent par le compte de virements internes, mais viennent des clients.
-export function buildTreasury({ balances, flows, cash, transit, toBank, loans, deferred, today }) {
+export function buildTreasury({ balances, flows, cash, transit, toBank, loans, deferred, orders, payments, usualOrders, today }) {
   const banks = (balances || []).map((b) => ({ code: text(b.account), label: text(b.label).replace(/^Banque\s+/i, ''), balance: num(b.balance), lastEntry: text(b.lastEntry) }))
     .filter((b) => Math.round(b.balance) !== 0)
     .sort((a, b) => a.balance - b.balance);
   const total = banks.reduce((s, b) => s + b.balance, 0);
-  const list = monthRange(addMonths(today.slice(0, 7), -11), 12);
+  const list = monthRange(addMonths(today.slice(0, 7), -12), 13); // le 13e mois ne sert qu'au prévisionnel
   const months = new Map(list.map((month) => [month, { month, inflow: 0, outflow: 0, net: 0, balance: 0, natures: {} }]));
   const natures = new Map([...NATURES.map(([id, label]) => [id, { id, label, inflow: 0, outflow: 0 }]), ['other', { id: 'other', label: 'Autres mouvements', inflow: 0, outflow: 0 }]]);
   (flows || []).forEach((f) => {
@@ -149,13 +236,14 @@ export function buildTreasury({ balances, flows, cash, transit, toBank, loans, d
     row.outflow += num(f.outflow);
     const nature = natures.get(natureOf(f.counterpart));
     const monthly = (row.natures[nature.id] ||= { inflow: 0, outflow: 0 });
-    [nature, monthly].forEach((x) => { x.inflow += num(f.inflow); x.outflow += num(f.outflow); });
+    (row.month === list[0] ? [monthly] : [nature, monthly]).forEach((x) => { x.inflow += num(f.inflow); x.outflow += num(f.outflow); });
   });
   (cash || []).forEach((c) => {
     const row = months.get(text(c.month));
     if (!row) return;
     row.inflow += num(c.amount);
-    [natures.get('clients'), (row.natures.clients ||= { inflow: 0, outflow: 0 })].forEach((x) => { x.inflow += num(c.amount); });
+    const monthly = (row.natures.clients ||= { inflow: 0, outflow: 0 });
+    (row.month === list[0] ? [monthly] : [natures.get('clients'), monthly]).forEach((x) => { x.inflow += num(c.amount); });
   });
   let balance = total;
   for (const month of [...list].reverse()) {
@@ -163,18 +251,20 @@ export function buildTreasury({ balances, flows, cash, transit, toBank, loans, d
     row.balance = balance;
     balance -= row.net;
   }
+  const debts = (loans || []).map((l) => {
+    const remaining = -num(l.balance);
+    const monthly = num(l.lastRepayment);
+    return { code: text(l.account), label: text(l.label), remaining, monthly, monthsLeft: monthly > 0 ? Math.ceil(remaining / monthly) : null };
+  }).filter((l) => l.remaining > 0).sort((a, b) => b.remaining - a.remaining);
   return {
     banks,
     total,
     transit: num(transit),
     toBank: num(toBank),
-    months: [...months.values()],
+    months: [...months.values()].slice(1),
+    forecast: buildForecast({ months, loans: debts, orders, payments, usualOrders, today }),
     natures: [...natures.values()].filter((x) => x.inflow || x.outflow),
-    loans: (loans || []).map((l) => {
-      const remaining = -num(l.balance);
-      const monthly = num(l.lastRepayment);
-      return { code: text(l.account), label: text(l.label), remaining, monthly, monthsLeft: monthly > 0 ? Math.ceil(remaining / monthly) : null };
-    }).filter((l) => l.remaining > 0).sort((a, b) => b.remaining - a.remaining),
+    loans: debts,
     deferred: (deferred || []).map((d) => ({ month: text(d.month), amount: num(d.amount), count: num(d.count) })),
   };
 }
@@ -270,9 +360,9 @@ export async function loadTreasury({ runQuery, today }) {
   // Dernier exercice dont les à-nouveaux sont passés : le solde d'un compte se cumule à partir de là.
   const [opening] = await runQuery("SELECT CONVERT(char(10), MAX(e.JM_Date), 23) AS base FROM F_ECRITUREC e WHERE e.EC_ANType <> 0 AND e.CG_Num LIKE '512%'");
   const params = { base: text(opening?.base) || '1900-01-01', today };
-  const since = `${addMonths(today.slice(0, 7), -11)}-01`;
+  const since = `${addMonths(today.slice(0, 7), -12)}-01`;
   const sinceBase = `e.JM_Date >= ${D('base')} AND ${DAY} <= ${D('today')}`;
-  const [balances, flows, [others = {}], loans, deferred, cash] = await Promise.all([
+  const [balances, flows, [others = {}], loans, deferred, cash, orders, payments, [usual = {}]] = await Promise.all([
     runQuery(`
       SELECT e.CG_Num AS account, MAX(g.CG_Intitule) AS label, SUM(${AMOUNT}) AS balance, CONVERT(char(10), MAX(${DAY}), 23) AS lastEntry
       FROM F_ECRITUREC e LEFT JOIN F_COMPTEG g ON g.CG_Num = e.CG_Num
@@ -314,8 +404,26 @@ export async function loadTreasury({ runQuery, today }) {
       FROM F_ECRITUREC e JOIN F_JOURNAUX j ON j.JO_Num = e.JO_Num
       WHERE e.CG_Num LIKE '58%' AND j.CG_Num LIKE '53%' AND ${MOVEMENT} AND e.JM_Date >= ${D('since')} AND ${DAY} <= ${D('today')}
       GROUP BY ${MONTH}`, { since, today }),
+    // Commandes fournisseurs en devise pas encore réceptionnées.
+    runQuery(`
+      SELECT e.DO_Piece AS piece, CONVERT(char(10), e.DO_Date, 23) AS day, CONVERT(char(10), e.DO_DateLivr, 23) AS delivery, e.DO_Tiers AS supplier, c.CT_Intitule AS name,
+             CASE WHEN d.D_Intitule LIKE '%US%' THEN 1 ELSE 0 END AS usd, e.DO_Cours AS rate, e.DO_TotalHTNet AS amount
+      FROM F_DOCENTETE e LEFT JOIN F_COMPTET c ON c.CT_Num = e.DO_Tiers LEFT JOIN P_DEVISE d ON d.cbMarq = e.DO_Devise
+      WHERE e.DO_Domaine = 1 AND e.DO_Type IN (11, 12) AND e.DO_Devise > 1 AND e.DO_TotalHTNet > 0`),
+    // Paiements bancaires aux fournisseurs import. Un paiement lettré concerne une facture déjà reçue, pas une commande en cours.
+    runQuery(`
+      SELECT e.CT_Num AS supplier, CONVERT(char(10), ${DAY}, 23) AS day, e.EC_Montant AS amount, e.EC_Intitule AS label, CASE WHEN ISNULL(e.EC_Lettrage, '') = '' THEN 0 ELSE 1 END AS matched
+      FROM F_ECRITUREC e JOIN F_JOURNAUX j ON j.JO_Num = e.JO_Num
+      WHERE j.CG_Num LIKE '512%' AND e.CG_Num LIKE '40%' AND e.EC_Sens = 0 AND ${MOVEMENT} AND e.JM_Date >= ${D('since')} AND ${DAY} <= ${D('today')}
+        AND e.CT_Num IN (SELECT DO_Tiers FROM F_DOCENTETE WHERE DO_Domaine = 1 AND DO_Devise > 1)`, { since, today }),
+    // Rythme habituel des commandes import, moyenne sur 12 mois (en cours et déjà reçues).
+    runQuery(`
+      SELECT SUM(l.DL_MontantHT) / 12 AS amount
+      FROM F_DOCLIGNE l JOIN F_DOCENTETE e ON e.DO_Domaine = l.DO_Domaine AND e.DO_Type = l.DO_Type AND e.DO_Piece = l.DO_Piece
+      WHERE l.DO_Domaine = 1 AND e.DO_Devise > 1 AND (l.DO_Type IN (11, 12) OR (l.DO_Type IN (16, 17) AND l.DL_PieceBC <> ''))
+        AND CASE WHEN l.DO_Type IN (16, 17) THEN l.DL_DateBC ELSE e.DO_Date END >= DATEADD(year, -1, ${D('today')})`, { today }),
   ]);
-  return buildTreasury({ balances, flows, cash, transit: others.transit, toBank: others.toBank, loans, deferred, today });
+  return buildTreasury({ balances, flows, cash, transit: others.transit, toBank: others.toBank, loans, deferred, orders, payments, usualOrders: usual.amount, today });
 }
 
 // Écritures d'un compte de charge ou de produit : jamais les salaires, ni un compte de bilan.

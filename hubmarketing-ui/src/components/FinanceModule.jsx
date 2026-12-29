@@ -367,6 +367,40 @@ function Waiting({ tab }) {
   );
 }
 
+// Prévisionnel sur 3 mois : même mois de l'an dernier pour le courant, vraies échéances pour les commandes et les prêts.
+function Forecast({ data: f, money }) {
+  const [future, setFuture] = useState(false); // ajoute des commandes au rythme habituel
+  const months = f.months.map((m) => ({ ...m, left: m.left - (future ? m.future : 0) }));
+  const total = (key) => months.reduce((s, m) => s + m[key], 0);
+  const open = f.orders.filter((o) => o.rest > 0).sort((a, b) => a.balanceDay.localeCompare(b.balanceDay));
+  const rest = open.reduce((s, o) => s + o.rest, 0);
+  const lines = [["Entrées", "inflow", 1], ["Charges courantes", "running", -1], ["Commandes : acomptes à verser", "deposits", -1], ["Commandes : soldes à payer", "balances", -1], ...(future ? [["Nouvelles commandes", "future", -1]] : []), ["Prêts", "loans", -1]];
+  const pct = Math.round(f.terms.deposit * 100);
+  const plan = () => [["Prévision", ...months.map((m) => m.month), "3 mois"], ...lines.map(([label, key, sign]) => [label, ...months.map((m) => sign * r(m[key])), sign * r(total(key))]), ["Reste", ...months.map((m) => r(m.left)), r(total("left"))]];
+  const orderSheet = () => [["Fournisseur", "Pièce", "Commande", "Arrivée", "Montant", "Déjà payé", "Acompte à verser", "Solde", "Solde vers le"], ...open.map((o) => [o.name, o.piece, o.day, o.delivery, r(o.amount), r(o.paid), r(o.deposit), r(o.balance), o.balanceDay])];
+  return (<>
+    <Band icon="products" title="Prévisionnel" stats={[...months.map((m) => [monthName(m.month), `${m.left > 0 ? "+" : ""}${millions(m.left)}`, good(m.left)]), ["Sur 3 mois", `${total("left") > 0 ? "+" : ""}${millions(total("left"))}`, good(total("left"))]]} />
+    <Panel title="Ce qui devrait rester" sub="Entrées et charges courantes : même mois de l’an dernier · commandes et prêts : échéances réelles" data={plan}>
+      <div className="sc-table-wrap"><table className="fi-table fi-plan">
+        <thead><tr><th>En F</th>{months.map((m) => <th key={m.month}>{monthName(m.month, { month: "long" })}</th>)}<th>3 mois</th></tr></thead>
+        <tbody>
+          {lines.map(([label, key, sign]) => <tr key={key}><td>{label}</td>{months.map((m) => <td key={m.month}>{r(m[key]) ? fmt(sign * r(m[key])) : "—"}</td>)}<td>{fmt(sign * r(total(key)))}</td></tr>)}
+          <tr className="fi-total"><td>Reste</td>{months.map((m) => <td key={m.month} className={good(m.left)}>{fmt(r(m.left))}</td>)}<td className={good(total("left"))}>{fmt(r(total("left")))}</td></tr>
+        </tbody>
+      </table></div>
+      <label className="fi-check"><input type="checkbox" checked={future} onChange={(e) => setFuture(e.target.checked)} /><span>Ajouter de nouvelles commandes au rythme habituel ({millions(f.usualOrders)} par mois)</span></label>
+      <p className="sc-muted">La colonne {monthName(months[0].month, { month: "long" })} comprend ce qui est déjà dû et pas encore saisi. {!future && "Sans nouvelle commande : c’est un minimum de dépenses."}</p>
+    </Panel>
+    <Panel title="Commandes en cours" sub={`${money(r(rest))} à payer sur ${open.length} commandes · ${pct} % à la commande, solde environ ${Math.round(f.terms.balanceBeforeDays / 7)} semaines avant l’arrivée${f.usdRate > f.sageRate ? ` · dollar à ${fmt(f.usdRate, 1)} F, taux de vos derniers virements` : ""}`} data={orderSheet}>
+      {open.length ? <div className="sc-table-wrap"><table className="fi-table fi-orders">
+        <thead><tr><th>Fournisseur</th><th>Commande</th><th>Arrivée</th><th>Montant</th><th>Déjà payé</th><th>Acompte à verser</th><th>Solde</th><th>Solde vers le</th></tr></thead>
+        <tbody>{open.map((o) => <tr key={o.piece}><td><b>{o.name}</b><small className="sc-muted"> · {o.piece}</small></td><td>{dayName(o.day)}</td><td>{o.deliveryKnown ? "" : "≈ "}{dayName(o.delivery)}</td><td>{fmt(r(o.amount))}</td><td>{o.paid ? fmt(r(o.paid)) : "—"}</td><td>{o.deposit ? fmt(r(o.deposit)) : "—"}</td><td>{fmt(r(o.balance))}</td><td>{o.late ? <span className="sc-down">À vérifier</span> : dayName(o.balanceDay)}</td></tr>)}</tbody>
+      </table></div> : <p className="sc-muted">Aucune commande en cours à payer.</p>}
+      <p className="sc-muted">≈ : date absente dans Sage, arrivée comptée {Math.round(f.terms.leadDays / 30)} mois après la commande. À vérifier : le solde aurait déjà dû être payé, il l’est peut-être sans être saisi.</p>
+    </Panel>
+  </>);
+}
+
 function Treasury({ state, month, setMonth, money }) {
   const t = state.data;
   if (!t) return state.error ? <Panel title="Trésorerie"><Status state={state} /></Panel> : <Waiting tab="treasury" />;
@@ -404,6 +438,7 @@ function Treasury({ state, month, setMonth, money }) {
         {!outflows.length && <p className="sc-muted">Aucune sortie sur ce mois.</p>}
       </Panel>
     </div>
+    {t.forecast && <Forecast data={t.forecast} money={money} />}
     <Band icon="loan" title="À venir" stats={[["Encaissements différés", money(r(deferred))], ["Capital à rembourser", money(r(debt))]]} />
     <div className="sc-split">
       <Panel title="Encaissements différés par mois" sub="Règlements clients déjà enregistrés" data={() => [["Mois", "Montant", "Règlements"], ...t.deferred.map((d) => [d.month, r(d.amount), d.count])]}>
