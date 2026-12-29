@@ -1,4 +1,4 @@
-// Onglets Étiquettes, Inventaire et Dock de House Store masqués par rôle (droits « Voir »).
+// Onglets de House Store masqués par rôle (droits « Voir »).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import { createInventoryRouter } from '../inventory/router.js';
 import { createDockRouter } from '../dock/router.js';
 import { appsFor } from '../portal/apps.js';
 
-const TABS = ['labels.view', 'inventory.view', 'dock.view'];
+const TABS = ['stock.view', 'labels.view', 'inventory.view', 'dock.view', 'docs.view'];
 const users = [{ username: 'v', role: 'vendeur' }, { username: 'g', role: 'gerant' }, { username: 'a', role: 'admin' }];
 const hide = (source) => {
   const access = structuredClone(source);
@@ -24,7 +24,7 @@ test('onglets : visibles à la mise à jour, puis le choix de l’administrateur
   for (const u of ['v', 'g', 'a']) assert.deepEqual(resolveAccess(access, u).hiddenTabs, [], u);
   assert.ok(!access.roles.lecture.permissions.some((p) => TABS.includes(p)));
   const hidden = hide(access);
-  assert.deepEqual(resolveAccess(hidden, 'v').hiddenTabs, ['labels', 'inventory', 'dock']);
+  assert.deepEqual(resolveAccess(hidden, 'v').hiddenTabs, ['stock', 'labels', 'inventory', 'dock', 'docs']);
   assert.deepEqual(resolveAccess(hidden, 'a').hiddenTabs, []);
   // Les droits d'action restent enregistrés, et l'équipe de vente ne voit toujours pas les marges.
   assert.ok(hidden.roles.vendeur.permissions.includes('labels.print') && hidden.roles.vendeur.permissions.includes('inventory.count'));
@@ -34,6 +34,27 @@ test('onglets : visibles à la mise à jour, puis le choix de l’administrateur
   assert.ok(!appsFor(resolveAccess(hidden, 'v')).some((a) => a.id === 'inventaire-direction'));
   assert.ok(appsFor(resolveAccess(hidden, 'v')).some((a) => a.id === 'inventaire'));
   assert.ok(appsFor(resolveAccess(hidden, 'g')).some((a) => a.id === 'inventaire-direction'));
+});
+
+test('Magasin et Inventaire réunis : un rôle qui n’avait que l’un des deux garde exactement ses onglets', () => {
+  const before = PERMISSIONS.map((p) => p.key).filter((k) => !TABS.includes(k));
+  const apps = (store, inventory) => ({ portal: true, store, inventory });
+  const raw = { knownPermissions: before, roles: {
+    ...DEFAULT_ROLES,
+    docker: { label: 'Docker', permissions: ['inventory.count', 'inventory.additions'], applications: apps(false, true) },
+    caisse: { label: 'Caisse', permissions: ['sales.create', 'inventory.validate'], applications: apps(true, false) },
+    special: { label: 'Spécial', permissions: ['inventory.count', 'sales.create'], applications: apps(false, true) },
+  }, users: [{ username: 'd', role: 'docker' }, { username: 'c', role: 'caisse' }, { username: 's', role: 'special', applicationOverrides: { store: true } }] };
+  const access = sanitizeAccess(raw);
+  const docker = resolveAccess(access, 'd');
+  assert.deepEqual([docker.applications.store, docker.applications.inventory, docker.hiddenTabs], [true, true, ['stock', 'labels', 'dock']]);
+  const caisse = resolveAccess(access, 'c');
+  assert.deepEqual([caisse.applications.inventory, caisse.hiddenTabs, caisse.permissions.has('inventory.validate')], [true, ['inventory'], false]);
+  // Une exception de compte s'appuie sur ce rôle : il n'est pas modifié.
+  assert.equal(access.roles.special.applications.store, false);
+  assert.ok(resolveAccess(access, 's').permissions.has('sales.create'));
+  // Reprise faite une seule fois.
+  assert.deepEqual(sanitizeAccess(access).roles.docker, access.roles.docker);
 });
 
 test('API : un onglet masqué est aussi refusé par le serveur', async () => {
@@ -62,7 +83,7 @@ test('API : un onglet masqué est aussi refusé par le serveur', async () => {
       assert.equal((await call(u, '/inv/free', {})).status, 403);
     }
     const me = (await call('v', '/inv/me')).json;
-    assert.deepEqual(me.hiddenTabs, ['labels', 'inventory', 'dock']);
+    assert.deepEqual(me.hiddenTabs, ['stock', 'labels', 'inventory', 'dock', 'docs']);
     assert.ok(!me.permissions.includes('labels.print') && !me.permissions.includes('inventory.count') && me.permissions.includes('sales.create'));
     // Comptage fait hors ligne avant la fermeture de l'onglet : pas refusé pour ce motif (ici, demande inexistante).
     assert.equal((await call('v', '/inv/inconnu/count', { code: 'A', delta: 1 })).status, 404);

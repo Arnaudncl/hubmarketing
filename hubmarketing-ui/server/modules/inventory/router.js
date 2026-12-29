@@ -113,7 +113,7 @@ export function createInventoryRouter({
   // Onglet masqué pour le rôle (droit « Voir » décoché) : ses actions sont refusées. La direction garde sa page.
   const TAB_ACTIONS = { 'labels.print': 'labels', 'inventory.count': 'inventory', 'inventory.uncount': 'inventory', 'inventory.additions': 'inventory' };
   const can = (req, perm) => allowed(req, perm) && !(TAB_ACTIONS[perm] && tabHidden(req.invUser, TAB_ACTIONS[perm]));
-  const needStore = (req,res,next) => canAccessApp(req.invUser,'store') ? next() : res.status(403).json({error:'Votre rôle ne donne pas accès à Magasin.'});
+  const needStore = (req,res,next) => canAccessApp(req.invUser,'store') ? next() : res.status(403).json({error:'Votre rôle ne donne pas accès à House Store.'});
   const need = (perm, message) => (req, res, next) => (can(req, perm) ? next() : res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: message }));
   const userOf = (req) => req.invUser.displayName || req.invUser.username;
   const isManager = (req) => ['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].some((p) => can(req, p));

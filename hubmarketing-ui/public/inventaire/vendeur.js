@@ -61,11 +61,11 @@ const scopeLabel = (inv) => {
 };
 
 // ── Navigation ───────────────────────────────────────────────────────────────
-// Onglets masqués par l'administrateur pour ce rôle (écran des rôles, « Magasin »).
-const TAB_NAMES = { etiquettes: 'labels', inventaires: 'inventory', dock: 'dock' };
+// Onglets masqués par l'administrateur pour ce rôle (écran des rôles, « House Store »).
+const TAB_NAMES = { stock: 'stock', suivi: 'docs', etiquettes: 'labels', inventaires: 'inventory', dock: 'dock' };
 const tabShown = (tab) => !state.me?.hiddenTabs?.includes(TAB_NAMES[tab]);
 function setTab(tab) {
-  if (!tabShown(tab)) return;
+  if (!tabShown(tab)) { if (state.tab !== tab) render(); return; } // onglet masqué : l'écran en cours est redessiné
   if (state.me?.applications?.store === false && ['stock','vente','etiquettes','dock'].includes(tab)) return;
   if (state.me?.applications?.inventory === false && tab === 'inventaires') return;
   state.tab = tab;
@@ -1667,7 +1667,7 @@ quick.addEventListener('submit', (e) => {
   e.preventDefault();
   const q = quickInput.value.trim();
   toggleQuickSearch(false);
-  if (state.me?.applications?.store === false) return;
+  if (state.me?.applications?.store === false || !tabShown('stock')) return;
   state.search.q = q;
   if (state.tab !== 'stock') setTab('stock');
   else renderStock();
@@ -1696,8 +1696,10 @@ document.addEventListener('keydown', (e) => {
   }
   const hasStore = state.me.applications?.store !== false;
   const hasInventory = state.me.applications?.inventory !== false;
-  document.querySelector('[data-tab="stock"]').hidden = !hasStore;
-  $('#fabSearch').hidden = !hasStore;
+  const hasStock = hasStore && tabShown('stock');
+  document.querySelector('[data-tab="stock"]').hidden = !hasStock;
+  $('#fabSearch').hidden = !hasStock;
+  document.querySelector('[data-tab="suivi"]').hidden = !tabShown('suivi');
   const hasLabels = hasStore && tabShown('etiquettes');
   const countTab = hasInventory && tabShown('inventaires');
   $('#navLabels').hidden = !hasLabels;
@@ -1714,7 +1716,7 @@ document.addEventListener('keydown', (e) => {
   const isDirection = hasInventory && state.me.permissions.some(p => ['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].includes(p));
   $('#navDirection').hidden = !isDirection;
   if (isDirection) directionTab = createDirectionTab({ view, me: state.me, scopeLabel, onChange: () => refreshList() });
-  // DOCK : transferts entre dépôts, pour les comptes Magasin dont le rôle voit l'onglet.
+  // Transfert (dock.js) : bons entre dépôts, pour les comptes dont le rôle voit l'onglet.
   if (hasStore && tabShown('dock')) { dockTab = createDockTab({ view }); $('#navDock').hidden = false; }
   // Catalogue des articles sur l'appareil : recherche possible sans réseau, mis à jour automatiquement.
   if (hasStore) { onCatalogChange(renderCatalogState); startCatalog(); }
@@ -1724,9 +1726,16 @@ document.addEventListener('keydown', (e) => {
   const requested = query.get('tab');
   // Lien d'un email : ouvre la demande d'ajout (direction : écran de contrôle ; vendeur : détail).
   const additionId = query.get('addition');
-  if (!hasStore || (requested === 'inventaires' && countTab)) state.tab = countTab ? 'inventaires' : isDirection ? 'direction' : 'suivi';
-  else if (['dock', 'etiquettes'].includes(requested) && hasStore && tabShown(requested)) state.tab = requested;
-  setTab(state.tab);
+  // Onglet demandé par le lien s'il est visible, sinon le premier onglet du compte.
+  const visible = navTabs().map((b) => b.dataset.tab);
+  const first = ['inventaires', 'dock', 'etiquettes'].includes(requested) && visible.includes(requested) ? requested : visible[0];
+  if (!first) {
+    view.innerHTML = '<div class="empty">' + icon('alert-triangle', 28) + '<p>Aucun onglet de House Store n’est ouvert pour votre rôle. Demandez l’accès à l’administrateur.</p></div>';
+    if (hasInventory) scheduleFlush(500);
+    return;
+  }
+  state.tab = first;
+  setTab(first);
   // Lien « Imprimer les étiquettes » de Campagnes : la campagne est chargée à l'ouverture.
   const campaignId = query.get('campagne');
   if (campaignId && state.tab === 'etiquettes') {

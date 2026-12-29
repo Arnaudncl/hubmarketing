@@ -21,7 +21,7 @@ access.save({ ...base, users: [{ username: 'essai', displayName: 'Essai', role: 
 const setTabs = (role, keys) => {
   const a = access.get();
   a.users[0].role = role;
-  if (keys) a.roles[role].permissions = [...a.roles[role].permissions.filter((p) => !['labels.view', 'inventory.view', 'dock.view'].includes(p)), ...keys];
+  if (keys) a.roles[role].permissions = [...a.roles[role].permissions.filter((p) => !['stock.view', 'labels.view', 'inventory.view', 'dock.view', 'docs.view'].includes(p)), ...keys];
   access.save(a, 'essai');
 };
 
@@ -55,9 +55,10 @@ const shot = (page, name) => shots && page.screenshot({ path: path.join(shots, `
 try {
   let r = await open('');
   assert.deepEqual(r.tabs, ['stock', 'vente', 'etiquettes', 'inventaires', 'dock', 'suivi', 'direction']);
+  assert.equal((await r.page.locator('#navDock').innerText()).trim(), 'Transfert');
   await shot(r.page, 'onglets-tous');
 
-  setTabs('gerant', []);
+  setTabs('gerant', ['stock.view', 'docs.view']);
   for (const width of [1280, 390]) {
     r = await open('', width);
     assert.deepEqual(r.tabs, ['stock', 'vente', 'suivi', 'direction']);
@@ -68,6 +69,17 @@ try {
   for (const tab of ['dock', 'etiquettes', 'inventaires']) assert.equal((await open(`?tab=${tab}`)).on, 'stock', tab);
   await r.page.locator('.bottomnav [data-tab="suivi"]').click();
   assert.equal(await r.page.getByText('Aucun inventaire.').count(), 0);
+
+  // Stock masqué : l'écran s'ouvre sur le premier onglet restant.
+  setTabs('gerant', []);
+  r = await open('');
+  assert.deepEqual([r.tabs, r.on], [['vente', 'direction'], 'vente']);
+  assert.equal(await r.page.locator('#fabSearch:visible').count(), 0);
+  setTabs('lecture', []);
+  { const a = access.get(); a.roles.lecture.applications.store = true; access.save(a, 'essai'); }
+  r = await open('');
+  assert.deepEqual(r.tabs, []);
+  assert.equal(await r.page.getByText('Aucun onglet de House Store').count(), 1);
 
   setTabs('gerant', ['dock.view']);
   r = await open('?tab=dock');

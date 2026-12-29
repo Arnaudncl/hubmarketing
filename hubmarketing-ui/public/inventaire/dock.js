@@ -130,7 +130,7 @@ export function createDockTab({ view }) {
       <input class="field" type="search" data-dock-search placeholder="Rechercher : DK-2026-…, MT…, dépôt" value="${esc(state.q)}" autocomplete="off">
       <div data-dock-list>${listRowsHtml()}</div>`;
     return `<section class="stack dock">
-      <div class="row between"><h2 class="dock-title"><i class="fa-solid fa-truck-ramp-box"></i> DOCK · Transferts</h2>${modeChip()}</div>
+      <div class="row between"><h2 class="dock-title"><i class="fa-solid fa-truck-ramp-box"></i> Transferts</h2>${modeChip()}</div>
       ${state.error ? `<div class="card warn" role="alert">${esc(state.error)}</div>` : ''}
       ${state.me && !state.me.canCreate ? '' : `<div class="card stack">
         <span class="lbl">Nouveau transfert · dépôt de départ</span>

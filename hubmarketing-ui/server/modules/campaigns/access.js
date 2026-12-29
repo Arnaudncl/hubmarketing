@@ -61,6 +61,8 @@ export function verifySession(token, secret, now = Date.now()) {
 // group / item / action : présentation de l'écran des rôles (une ligne par élément, une case par action).
 // label : libellé complet, pour les écrans qui affichent une simple liste.
 const perm = (key, group, item, action, label = `${group} · ${item} : ${action.toLowerCase()}`) => ({ key, group, item, action, label });
+// House Store : une section par onglet. Le droit « Voir » d'un onglet porte le nom de sa section.
+const house = (key, section, item, action) => ({ ...perm(key, 'House Store', item, action, `House Store · ${section === item ? section : `${section} · ${item}`} : ${action.toLowerCase()}`), section });
 export const PERMISSIONS = [
   perm('view', 'Campagnes', 'Campagnes', 'Voir'),
   perm('planning.create', 'Campagnes', 'Campagnes', 'Créer'),
@@ -76,30 +78,32 @@ export const PERMISSIONS = [
   perm('visuals.delete', 'Campagnes', 'Visuels', 'Supprimer'),
   perm('publish', 'Campagnes', 'Stratégie et budget', 'Modifier'),
   perm('outlook.sync', 'Campagnes', 'Synchronisation Outlook', 'Lancer'),
-  perm('labels.view', 'Magasin', 'Onglet Étiquettes', 'Voir'),
-  perm('inventory.view', 'Magasin', 'Onglet Inventaire', 'Voir'),
-  perm('dock.view', 'Magasin', 'Onglet Dock', 'Voir'),
-  perm('sales.create', 'Magasin', 'Devis et bons de commande', 'Créer'),
-  perm('sales.send', 'Magasin', 'Devis et bons de commande', 'Transmettre à Sage'),
-  perm('sales.checkout', 'Magasin', 'Caisse', 'Encaisser'),
-  perm('labels.print', 'Magasin', 'Étiquettes promo et PLV', 'Imprimer'),
-  perm('inventory.count', 'Inventaire', 'Comptages', 'Compter et envoyer'),
-  perm('inventory.uncount', 'Inventaire', 'Comptages', 'Retirer une ligne'),
-  perm('inventory.additions', 'Inventaire', 'Ajouts de stock', 'Proposer'),
-  perm('inventory.request', 'Inventaire', 'Demandes d’inventaire', 'Créer'),
-  perm('inventory.recount', 'Inventaire', 'Demandes d’inventaire', 'Renvoyer en recomptage'),
-  perm('inventory.cancel', 'Inventaire', 'Demandes d’inventaire', 'Annuler'),
-  perm('inventory.validate', 'Inventaire', 'Écarts et ajouts', 'Valider et ajuster Sage'),
-  perm('inventory.reject', 'Inventaire', 'Écarts et ajouts', 'Rejeter'),
+  house('stock.view', 'Stock', 'Stock', 'Voir'),
+  house('sales.create', 'Vente', 'Devis et bons de commande', 'Créer'),
+  house('sales.send', 'Vente', 'Devis et bons de commande', 'Transmettre à Sage'),
+  house('sales.checkout', 'Vente', 'Caisse', 'Encaisser'),
+  house('labels.view', 'Étiquettes', 'Étiquettes', 'Voir'),
+  house('labels.print', 'Étiquettes', 'Étiquettes promo et PLV', 'Imprimer'),
+  house('inventory.view', 'Inventaire', 'Inventaire', 'Voir'),
+  house('inventory.count', 'Inventaire', 'Comptages', 'Compter et envoyer'),
+  house('inventory.uncount', 'Inventaire', 'Comptages', 'Retirer une ligne'),
+  house('inventory.additions', 'Inventaire', 'Ajouts de stock', 'Proposer'),
+  house('dock.view', 'Transfert', 'Transfert', 'Voir'),
+  house('dock.create', 'Transfert', 'Bons de transfert', 'Créer'),
+  house('dock.scan', 'Transfert', 'Bons de transfert', 'Scanner'),
+  house('dock.ship', 'Transfert', 'Bons de transfert', 'Expédier'),
+  house('dock.validate', 'Transfert', 'Bons de transfert', 'Valider dans Sage'),
+  house('dock.cancel', 'Transfert', 'Bons de transfert', 'Annuler avant expédition'),
+  house('dock.reopen', 'Transfert', 'Bons déjà expédiés', 'Rouvrir'),
+  house('dock.recall', 'Transfert', 'Bons déjà expédiés', 'Annuler'),
+  house('dock.force', 'Transfert', 'Bons déjà expédiés', 'Forcer un écart, relancer Sage'),
+  house('docs.view', 'Suivi Docs', 'Suivi Docs', 'Voir'),
+  house('inventory.request', 'Direction', 'Demandes d’inventaire', 'Créer'),
+  house('inventory.recount', 'Direction', 'Demandes d’inventaire', 'Renvoyer en recomptage'),
+  house('inventory.cancel', 'Direction', 'Demandes d’inventaire', 'Annuler'),
+  house('inventory.validate', 'Direction', 'Écarts et ajouts', 'Valider et ajuster Sage'),
+  house('inventory.reject', 'Direction', 'Écarts et ajouts', 'Rejeter'),
   { key: 'hflow', label: 'Ancien droit H-Flow (les accès sont désormais gérés dans Applications)' },
-  perm('dock.create', 'DOCK', 'Bons de transfert', 'Créer'),
-  perm('dock.scan', 'DOCK', 'Bons de transfert', 'Scanner'),
-  perm('dock.ship', 'DOCK', 'Bons de transfert', 'Expédier'),
-  perm('dock.validate', 'DOCK', 'Bons de transfert', 'Valider dans Sage'),
-  perm('dock.cancel', 'DOCK', 'Bons de transfert', 'Annuler avant expédition'),
-  perm('dock.reopen', 'DOCK', 'Bons déjà expédiés', 'Rouvrir'),
-  perm('dock.recall', 'DOCK', 'Bons déjà expédiés', 'Annuler'),
-  perm('dock.force', 'DOCK', 'Bons déjà expédiés', 'Forcer un écart, relancer Sage'),
   perm('insight.prices', 'House Insight', 'Prix Sage et PrestaShop', 'Modifier'),
   perm('insight.products.view', 'House Insight', 'Fiches produits PrestaShop', 'Voir le détail'),
   perm('insight.products.sync', 'House Insight', 'Fiches produits PrestaShop', 'Créer et synchroniser'),
@@ -152,19 +156,19 @@ const LEGACY_PERMISSION_KEYS = ['view', 'planning.edit', 'products.edit', 'disco
 // Droits des applications qui n'avaient que l'accès oui / non : à la première lecture d'un ancien fichier,
 // un rôle reçoit ceux des applications qu'il ouvre (lui-même, ou l'un de ses comptes par exception).
 const DOCK_MANAGER = ['dock.reopen', 'dock.recall', 'dock.force'];
-const appOfPermission = (p) => (p.startsWith('insight.') ? 'insight' : p.startsWith('articles.') ? 'articles' : p.startsWith('dock.') || p === 'labels.view' ? 'store' : p === 'inventory.view' ? 'inventory' : '');
+const appOfPermission = (p) => (p.startsWith('insight.') ? 'insight' : p.startsWith('articles.') ? 'articles' : p.startsWith('dock.') || ['stock.view', 'labels.view'].includes(p) ? 'store' : p === 'inventory.view' ? 'inventory' : p === 'docs.view' ? 'house' : '');
 // Onglets de House Store qu'un rôle peut masquer (droit « Voir » décoché). Les droits d'action du rôle sont
 // gardés : ils reprennent effet quand l'onglet est rouvert. Contrôlé par les routes de chaque module.
-const TAB_RIGHTS = { labels: 'labels.view', inventory: 'inventory.view', dock: 'dock.view' };
+const TAB_RIGHTS = { stock: 'stock.view', labels: 'labels.view', inventory: 'inventory.view', dock: 'dock.view', docs: 'docs.view' };
 const hiddenTabsOf = (permissions) => (permissions.includes('admin') ? []
   : Object.keys(TAB_RIGHTS).filter((tab) => !permissions.includes(TAB_RIGHTS[tab])));
 export const tabHidden = (who, tab) => !!who?.hiddenTabs?.includes(tab);
 
 export const DEFAULT_ROLES = {
   admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
-  gerant: { label: 'Gérant', permissions: ['view', 'planning.create', 'planning.edit', 'planning.delete', 'products.edit', 'products.remove', 'discounts.edit', 'outlook.sync', 'labels.print', 'labels.view', 'inventory.view', 'dock.view',
+  gerant: { label: 'Gérant', permissions: ['view', 'planning.create', 'planning.edit', 'planning.delete', 'products.edit', 'products.remove', 'discounts.edit', 'outlook.sync', 'labels.print', 'stock.view', 'labels.view', 'inventory.view', 'dock.view', 'docs.view',
     'inventory.count', 'inventory.uncount', 'inventory.additions', 'inventory.request', 'inventory.recount', 'inventory.cancel', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
-  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'labels.view', 'inventory.view', 'dock.view', 'inventory.count', 'inventory.uncount', 'inventory.additions', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
+  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'stock.view', 'labels.view', 'inventory.view', 'dock.view', 'docs.view', 'inventory.count', 'inventory.uncount', 'inventory.additions', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
   lecture: { label: 'Lecture seule', permissions: ['view'] },
 };
 
@@ -281,14 +285,22 @@ export function sanitizeAccess(raw) {
   }
   const rawUsers = Array.isArray(raw?.users) ? raw.users : [];
   for (const [id, role] of Object.entries(roles)) {
-    const opens = (app) => role.applications[app] || role.permissions.includes('admin')
-      || rawUsers.some((u) => (roles[str(u?.role, 30)] ? str(u.role, 30) : 'lecture') === id && u?.applicationOverrides?.[app] === true);
+    const opens = (app) => (app === 'house' ? opens('store') || opens('inventory') : role.applications[app] || role.permissions.includes('admin')
+      || rawUsers.some((u) => (roles[str(u?.role, 30)] ? str(u.role, 30) : 'lecture') === id && u?.applicationOverrides?.[app] === true));
     for (const p of PERMISSION_KEYS) {
       const app = appOfPermission(p);
       if (!app || known.has(p) || role.permissions.includes(p) || !opens(app)) continue;
       // Gestes de la direction au DOCK : réservés jusqu'ici à qui valide les inventaires.
       if (DOCK_MANAGER.includes(p) && !role.permissions.includes('admin') && !(role.permissions.includes('inventory.validate') && opens('inventory'))) continue;
       role.permissions.push(p);
+    }
+    // Magasin et Inventaire ne font plus qu'une application, House Store. Un rôle qui n'avait que l'une des deux
+    // reçoit l'autre avec ses onglets masqués et sans ses droits : ses comptes voient exactement la même chose.
+    const { store, inventory } = role.applications;
+    const exception = rawUsers.some((u) => str(u?.role, 30) === id && ['store', 'inventory'].some((k) => typeof u?.applicationOverrides?.[k] === 'boolean'));
+    if (!known.has('stock.view') && id !== 'admin' && !exception && !!store !== !!inventory) {
+      role.permissions = role.permissions.filter((p) => (store ? !p.startsWith('inventory.') : !/^(stock|labels|dock|sales)\./.test(p)));
+      Object.assign(role.applications, { store: true, inventory: true });
     }
   }
   const seen = new Set();

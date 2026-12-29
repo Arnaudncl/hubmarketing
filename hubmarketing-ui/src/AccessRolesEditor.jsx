@@ -12,24 +12,31 @@ function groupPermissions(permissions) {
   for (const p of permissions) {
     if (p.key === 'hflow') continue;
     const group = p.group || 'Droits';
-    const item = p.item || p.label;
+    const label = p.item || p.label;
     if (!groups.has(group)) groups.set(group, new Map());
     const items = groups.get(group);
-    if (!items.has(item)) items.set(item, []);
-    items.get(item).push(p);
+    // Section (onglet de House Store) : ligne de titre, qui porte le droit « Voir » de l'onglet.
+    if (p.section && !items.has(p.section)) items.set(p.section, { label: p.section, header: true, actions: [] });
+    const id = p.section && p.section !== label ? `${p.section} / ${label}` : label;
+    if (!items.has(id)) items.set(id, { label, inSection: !!p.section, actions: [] });
+    items.get(id).actions.push(p);
   }
-  return [...groups].map(([name, items]) => ({ name, items: [...items].map(([label, actions]) => ({ label, actions })) }));
+  return [...groups].map(([name, items]) => ({ name, items: [...items].map(([id, item]) => ({ id, ...item })) }));
 }
 // Droit indispensable à un autre : sans lui, le serveur refuse l'action.
+// Onglets sans case « Voir » : ils s'ouvrent avec leurs droits.
+const SECTION_NOTES = { Vente: 'Onglet visible si « Créer » est coché.', Direction: 'Onglet visible dès qu’un droit est coché.' };
 // Onglet masqué : ses droits restent enregistrés mais grisés, et reviennent quand il est recoché.
 const DOCK_TAB = /^dock\.(?!view$)/;
 const REQUIRES = { 'labels.print': 'labels.view', 'inventory.count': 'inventory.view', 'inventory.uncount': 'inventory.view', 'inventory.additions': 'inventory.view', 'sales.send': 'sales.create', 'articles.create': 'articles.prepare', 'articles.order.create': 'articles.order.prepare' };
 const requiredFor = (p) => (REQUIRES[p.key] || (DOCK_TAB.test(p.key) ? 'dock.view' : '') || (p.group === 'Campagnes' && p.key !== 'view' ? 'view' : ''));
 
+const TABS = ['stock.view', 'labels.view', 'inventory.view', 'dock.view', 'docs.view'];
+
 const headCell = { padding: '6px 6px', fontSize: 12.5, fontWeight: 600, color: ADM.muted, textAlign: 'center' };
 const bodyCell = { padding: '6px 6px', borderTop: `1px solid ${ADM.line}`, fontSize: 14, color: ADM.ink, verticalAlign: 'middle', overflowWrap: 'anywhere' };
 
-// menuOptions : menus de House Insight [{ id, label }] ; menusOfRole(id, role) : ceux que le rôle ouvre aujourd'hui.
+// menuOptions : menus de House Insight [{ id, label, permission? }] (permission : la case règle ce droit du rôle) ; menusOfRole(id, role) : ceux que le rôle ouvre aujourd'hui.
 export default function AccessRolesEditor({ roles, users, applications, permissions, menuOptions = [], menusOfRole = () => [], onChange }) {
   const [selected, setSelected] = useState('vendeur');
   const [tab, setTab] = useState('apps');
@@ -55,8 +62,10 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
   function app(key, checked) {
     const p = new Set(role.permissions || []);
     if (checked && key === 'campaigns') p.add('view');
-    if (checked && key === 'inventory' && ![...p].some(x => x.startsWith('inventory.'))) ['inventory.view', 'inventory.count'].forEach(x => p.add(x));
-    patch({ applications: { ...role.applications, [key]: checked }, permissions: [...p] });
+    // House Store regroupe magasin et inventaires (partOf) : un seul accès, puis un droit par onglet.
+    if (checked && key === 'store' && !TABS.some(x => p.has(x))) ['stock.view', 'docs.view'].forEach(x => p.add(x));
+    const keys = [key, ...applications.filter(a => a.partOf === key).map(a => a.key)];
+    patch({ applications: { ...role.applications, ...Object.fromEntries(keys.map(k => [k, checked])) }, permissions: [...p] });
   }
   if (!role) return null;
   const granted = new Set(role.permissions || []);
@@ -66,6 +75,8 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
     patch({ permissions: [...next] });
   }
   const menus = new Set(menusOfRole(id, role));
+  const menuOn = m => (m.permission ? granted.has(m.permission) : menus.has(m.id));
+  const menuRights = new Set(menuOptions.map(m => m.permission).filter(Boolean));
   const setMenus = (ids, checked) => {
     const next = new Set(menus);
     ids.forEach(m => (checked ? next.add(m) : next.delete(m)));
@@ -123,7 +134,7 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
           <>
             <div style={{ fontSize: 13, color: ADM.muted, marginBottom: 14 }}>Choisissez les applications visibles pour ce rôle.</div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: '8px 14px' }}>
-              {applications.map(a => (
+              {applications.filter(a => !a.partOf).map(a => (
                 <AdmCheck key={a.key} checked={admin || !!role.applications?.[a.key]} disabled={admin} onChange={v => app(a.key, v)} label={a.label} />
               ))}
             </div>
@@ -158,10 +169,10 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
           <>
             <div style={{ fontSize: 13, color: ADM.muted, marginBottom: 14 }}>L’accès à une application ouvre ses écrans. Ces droits déterminent les opérations possibles.</div>
             <div style={{ display: 'grid', gap: 18 }}>
-              {groupPermissions(permissions).map(group => {
-                const keys = group.items.flatMap(i => i.actions.map(p => p.key));
+              {groupPermissions(permissions.filter(p => !menuRights.has(p.key))).map(group => {
                 const insight = group.name === 'House Insight' && menuOptions.length > 0;
-                const all = keys.every(k => granted.has(k)) && (!insight || menuOptions.every(m => menus.has(m.id)));
+                const keys = [...group.items.flatMap(i => i.actions.map(p => p.key)), ...(insight ? menuRights : [])];
+                const all = keys.every(k => granted.has(k)) && (!insight || menuOptions.every(menuOn));
                 return (
                   <section key={group.name} aria-label={group.name}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 32 }}>
@@ -170,7 +181,7 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
                         <button type="button" onClick={() => {
                           const next = new Set(granted);
                           keys.forEach(k => (all ? next.delete(k) : next.add(k)));
-                          patch({ permissions: [...next], ...(insight ? { menus: all ? [] : menuOptions.map(m => m.id) } : {}) });
+                          patch({ permissions: [...next], ...(insight ? { menus: all ? [] : menuOptions.filter(m => !m.permission).map(m => m.id) } : {}) });
                         }} aria-label={`${all ? 'Tout décocher' : 'Tout cocher'} : ${group.name}`} style={{ border: 'none', background: 'transparent', padding: '6px 0', fontFamily: ADM.font, fontSize: 13, color: ADM.accent, cursor: 'pointer' }}>{all ? 'Tout décocher' : 'Tout cocher'}</button>
                       )}
                     </div>
@@ -179,7 +190,7 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
                         <span style={{ flex: '1 1 190px', maxWidth: 260, fontSize: 14, color: ADM.muted }}>Menus visibles</span>
                         <div style={{ flex: '3 1 300px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(180px,1fr))', gap: '6px 20px' }}>
                           {menuOptions.map(m => (
-                            <AdmCheck key={m.id} disabled={admin} checked={admin || menus.has(m.id)} label={m.label} onChange={v => setMenus([m.id], v)} />
+                            <AdmCheck key={m.id} disabled={admin} checked={admin || menuOn(m)} label={m.label} onChange={v => (m.permission ? grant([m.permission], v) : setMenus([m.id], v))} />
                           ))}
                           {!admin && ownMenus.length > 0 && (
                             <div style={{ gridColumn: '1 / -1', fontSize: 12.5, color: ADM.muted }}>
@@ -199,8 +210,11 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
                         </thead>
                         <tbody>
                           {group.items.map(item => (
-                            <tr key={item.label}>
-                              <th scope="row" style={{ ...bodyCell, textAlign: 'left', fontWeight: 400 }}>{item.label}</th>
+                            <tr key={item.id} style={item.header ? { background: ADM.soft } : undefined}>
+                              <th scope="row" style={{ ...bodyCell, textAlign: 'left', fontWeight: item.header ? 700 : 400, ...(item.inSection ? { paddingLeft: 22 } : {}) }}>
+                                {item.label}
+                                {item.header && SECTION_NOTES[item.label] && <div style={{ fontSize: 12, fontWeight: 400, color: ADM.muted }}>{SECTION_NOTES[item.label]}</div>}
+                              </th>
                               {COLUMN_NAMES.map(name => (
                                 <td key={name} style={{ ...bodyCell, textAlign: name === 'Autres' ? 'left' : 'center' }}>
                                   {item.actions.filter(p => columnOf(p) === name).map((p, _i, cell) => {

@@ -1,8 +1,9 @@
 export const APPLICATIONS = [
   { key: 'portal', label: 'Portail', description: 'Accueil et sélecteur des applications' },
   { key: 'campaigns', label: 'Campagnes', description: 'Planification et promotions' },
-  { key: 'store', label: 'Magasin', description: 'Stock, vente Sage et étiquettes' },
-  { key: 'inventory', label: 'Inventaire', description: 'Comptage, demandes et validation selon les droits détaillés' },
+  { key: 'store', label: 'House Store', description: 'Stock, vente, étiquettes, inventaires et transferts : les onglets se choisissent dans les droits du rôle' },
+  // Même application que House Store (partOf) : pas d'accès à cocher à part, seulement une tuile du portail.
+  { key: 'inventory', label: 'Inventaire', description: 'Raccourci du portail vers les inventaires de House Store', partOf: 'store' },
   { key: 'insight', label: 'Insight', description: 'Application complète et menus autorisés' },
   { key: 'articles', label: 'Création d’articles', description: 'Fiches fournisseurs, import PDF et préparation Sage 100' },
   { key: 'hflow', label: 'Retrait', description: 'Quai, préparation et remise des commandes' },

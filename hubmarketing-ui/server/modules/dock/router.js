@@ -36,16 +36,16 @@ export function createDockRouter({
   router.use((req, res, next) => {
     const { who, status, code, error } = identify(req);
     if (status) return res.status(status).json({ code, error });
-    if (!who?.permissions || !canAccessApp(who, 'store')) return res.status(403).json({ code: 'DOCK_FORBIDDEN', error: 'Votre compte n’a pas accès au DOCK.' });
-    if (tabHidden(who, 'dock')) return res.status(403).json({ code: 'DOCK_FORBIDDEN', error: 'Le Dock n’est pas ouvert pour votre rôle. Demandez l’accès à l’administrateur.' });
+    if (!who?.permissions || !canAccessApp(who, 'store')) return res.status(403).json({ code: 'DOCK_FORBIDDEN', error: 'Votre compte n’a pas accès aux transferts.' });
+    if (tabHidden(who, 'dock')) return res.status(403).json({ code: 'DOCK_FORBIDDEN', error: 'L’onglet Transfert n’est pas ouvert pour votre rôle. Demandez l’accès à l’administrateur.' });
     req.dockUser = who;
     next();
   });
   const userOf = (req) => req.dockUser.displayName || req.dockUser.username;
   const can = (req) => (right) => req.dockUser.permissions.has('admin') || req.dockUser.permissions.has(right);
   const need = (right) => (req, res, next) => (can(req)(right) ? next()
-    : res.status(403).json({ code: 'RIGHT_FORBIDDEN', error: 'Votre rôle ne permet pas cette action au DOCK. Demandez le droit à l’administrateur.' }));
-  const audit = (req, action, t, detail = '') => log({ user: userOf(req), action: `DOCK · ${action}`, campaignName: t?.number || '', detail });
+    : res.status(403).json({ code: 'RIGHT_FORBIDDEN', error: 'Votre rôle ne permet pas cette action sur les transferts. Demandez le droit à l’administrateur.' }));
+  const audit = (req, action, t, detail = '') => log({ user: userOf(req), action: `Transfert · ${action}`, campaignName: t?.number || '', detail });
   const view = (req, t) => ({ transfer: { ...t, statusLabel: DOCK_STATUS[t.status] || t.status }, compare: compareLines(t.lines, { closed: isClosed(t) }), actions: allowedActions(t, can(req)) });
   const notifyStore = (req, payload) => { try { notify((who) => canAccessApp(who, 'store') && !tabHidden(who, 'dock'), { url: '/inventaire/?tab=dock', tag: 'dock', ...payload }, { exclude: req.dockUser.username }); } catch { /* jamais bloquant */ } };
   const reply = (res, out, req) => (out?.error ? res.status(out.status || 400).json({ error: out.error }) : res.json(view(req, out.inv)));
@@ -101,7 +101,7 @@ export function createDockRouter({
       const byDepot = Object.fromEntries(depots.map((d) => [d, 0]));
       for (const s of stock || []) if (s.depot in byDepot) byDepot[s.depot] = Number(s.qty) || 0;
       res.json({ ref: normRef(a.ref), name: a.name, stock: byDepot,
-        blocked: a.sommeil ? 'Article en sommeil dans Sage.' : a.gamme ? 'Article à gamme (coloris) : pas encore géré par DOCK.' : '' });
+        blocked: a.sommeil ? 'Article en sommeil dans Sage.' : a.gamme ? 'Article à gamme (coloris) : pas encore géré par les transferts.' : '' });
     } catch (e) {
       res.status(500).json({ error: `Recherche impossible : ${e.message}` });
     }
@@ -147,7 +147,7 @@ export function createDockRouter({
     });
     if (!out.error) {
       audit(req, 'Expédié', out.inv);
-      notifyStore(req, { title: `DOCK · ${out.inv.number} en route`, body: `${out.inv.from} → ${out.inv.to} : ${out.inv.lines.length} article(s) à réceptionner.` });
+      notifyStore(req, { title: `Transfert · ${out.inv.number} en route`, body: `${out.inv.from} → ${out.inv.to} : ${out.inv.lines.length} article(s) à réceptionner.` });
     }
     reply(res, out, req);
   });
@@ -219,7 +219,7 @@ export function createDockRouter({
         return {};
       });
       audit(req, 'MT créé', outcome.inv, outcome.inv.piece);
-      notifyStore(req, { title: `DOCK · ${outcome.inv.number} transféré`, body: `${outcome.inv.from} → ${outcome.inv.to} : pièce ${outcome.inv.piece}.` });
+      notifyStore(req, { title: `Transfert · ${outcome.inv.number} transféré`, body: `${outcome.inv.from} → ${outcome.inv.to} : pièce ${outcome.inv.piece}.` });
     } catch (e) {
       outcome = store.update(req.params.id, (t, { addHistory }) => {
         t.sageError = e.message;

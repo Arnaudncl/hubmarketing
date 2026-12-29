@@ -40716,7 +40716,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
       ) : accTab === "imprimantes" ? (
         <PrintersAdmin apiBase={API_BASE} users={users} roles={roles} />
       ) : accTab === "roles" ? (
-        <AccessRolesEditor roles={roles} users={users} applications={accessMetadata.applications} permissions={accessMetadata.permissions} menuOptions={menuAccessOptions} menusOfRole={menusOfRole} onChange={next=>{setRoles(next);setDirty(true);}} />
+        <AccessRolesEditor roles={roles} users={users} applications={accessMetadata.applications} permissions={accessMetadata.permissions} menuOptions={roleMenuOptions(menuAccessOptions)} menusOfRole={menusOfRole} onChange={next=>{setRoles(next);setDirty(true);}} />
       ) : (accDetail && current) ? (
         <>
           <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
@@ -40811,7 +40811,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
           <AdmCard title="Accès aux applications" sub="Par défaut, le compte suit son rôle. Les exceptions ci-dessous concernent ce compte uniquement." right={!currentIsAdmin && Object.keys(current.applicationOverrides||{}).length > 0 ? <AdmBtn onClick={()=>patch({applicationOverrides:{}})}>Reprendre les accès du rôle</AdmBtn> : null}>
             {(() => {
               // Une tuile par application : vert = autorisé, grisé = refusé ; « Exception » quand le compte s'écarte de son rôle.
-              const apps = accessMetadata.applications.map(a => {
+              const apps = accessMetadata.applications.filter(a => !a.partOf).map(a => {
                 const override = current.applicationOverrides?.[a.key];
                 const inherited = !!roles[current.role]?.applications?.[a.key];
                 const mode = currentIsAdmin ? "inherit" : typeof override === "boolean" ? String(override) : "inherit";
@@ -40820,7 +40820,10 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
               });
               const setMode = (key, value) => {
                 const next = { ...current.applicationOverrides };
-                if (value === "inherit") delete next[key]; else next[key] = value === "true";
+                // House Store couvre aussi les inventaires (partOf) : même choix pour les deux.
+                for (const k of [key, ...accessMetadata.applications.filter(a => a.partOf === key).map(a => a.key)]) {
+                  if (value === "inherit") delete next[k]; else next[k] = value === "true";
+                }
                 patch({ applicationOverrides: next });
               };
               const okCount = apps.filter(a => a.allowed).length;
@@ -41669,7 +41672,7 @@ function ProfilesModule({
     if (sec === "transferts") {
       return (
         <>
-          {head("Journal des transferts", "Exportez les bons DOCK (transferts entre dépôts) pour Excel : une ligne par article et par bon.")}
+          {head("Journal des transferts", "Exportez les bons de transfert entre dépôts pour Excel : une ligne par article et par bon.")}
           <DockJournalExport />
         </>
       );
@@ -42165,8 +42168,12 @@ const MODULES = [
 ];
 const WEB_HIDDEN_MODULE_IDS = ["studio", "assistant"];
 const WEB_BOTTOM_NAV_IDS = ["home", "products", "sales", "reporting"];
-// Gestion n'est pas un menu à cocher : il suit le droit « finance.view » du rôle, contrôlé par le serveur.
+// Gestion suit le droit « finance.view » du rôle, contrôlé par le serveur : la case se trouve parmi les menus du
+// rôle (permission), mais pas dans les menus propres à un compte.
 const MENU_ACCESS_OPTIONS = CORE_MODULES.filter(m => m.id !== "finance").map(m => ({ id: m.id, label: m.label }));
+const roleMenuOptions = (visible) => CORE_MODULES
+  .filter(m => m.id === "finance" || visible.some(o => o.id === m.id))
+  .map(m => ({ id: m.id, label: m.label, ...(m.id === "finance" ? { permission: "finance.view" } : {}) }));
 const PROFILE_STORAGE_KEY = "hubmarketing:profiles:v1";
 const CUSTOM_KPI_STORAGE_KEY = "hubmarketing:custom-kpis:v1";
 const WEB_LOGIN_USERNAME_KEY = "hubmarketing:web-login-username:v1";

@@ -1,5 +1,5 @@
 // Visite guidée de House Store (/inventaire). Moteur : /portail/tour.js.
-// Les étapes dont le bouton n'existe pas pour le compte (Vente, Dock, Direction…) sont sautées.
+// Les étapes dont le bouton n'existe pas pour le compte (Vente, Transfert, Direction…) sont sautées.
 (() => {
   const $ = (s) => document.querySelector(s);
   const shown = (el) => !!el && !el.hidden && el.getBoundingClientRect().width > 0;
@@ -160,7 +160,7 @@
       },
       {
         target: '#navDock',
-        title: 'Dock',
+        title: 'Transfert',
         text: 'Les transferts de marchandise entre dépôts : préparation et réception au quai.',
       },
       {
