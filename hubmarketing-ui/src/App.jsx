@@ -1125,13 +1125,13 @@ const API_BASE = (() => {
 // Modules House autonomes accessibles par les onglets de la barre du haut (même serveur, autre port).
 // Campagnes est servi par House Insight lui-même (/campagne) ; H-Flow et H-Social ont leur propre port.
 const HOUSE_MODULE_TABS = [
-  { id: "insight", label: "House Insight" },
+  { id: "insight", label: "Insight" },
   { id: "campagne", label: "Campagnes", path: "/campagne" },
   // httpsPort : même appli servie en HTTPS (certificat House Store), utilisée quand House Insight est en https.
-  { id: "hflow", label: "H-Flow", port: 4310, httpsPort: 4311 },
+  { id: "hflow", label: "Retrait", port: 4310, httpsPort: 4311 },
   // H-Flow à jour (tableau des Sorties) : seul onglet H-Flow de la barre, l'outil « hflow » du portail est masqué.
-  { id: "hflow-vendeur", label: "H-Flow", port: 4310, httpsPort: 4311, portPath: "/vendeur" },
-  { id: "hsocial", label: "H-Social", port: 4320, httpsPort: 4321 },
+  { id: "hflow-vendeur", label: "Retrait", port: 4310, httpsPort: 4311, portPath: "/vendeur" },
+  { id: "hsocial", label: "Lagora", port: 4320, httpsPort: 4321 },
 ];
 const houseModuleUrl = (tab) => {
   const api = new URL(API_BASE, typeof window === "undefined" ? "http://127.0.0.1:4000" : window.location.href);
@@ -1147,10 +1147,10 @@ const houseModuleUrl = (tab) => {
 const HOUSE_TOOL_FALLBACK = [
   { id: "campagnes", label: "Campagnes", path: "/campagne" },
   { id: "inventaire", label: "House Store", path: "/inventaire" },
-  { id: "inventaire-direction", label: "Demandes d’inventaire", path: "/inventaire/direction" },
-  { id: "articles", label: "Création d’articles", path: "/articles/" },
-  { id: "hflow", label: "H-Flow", path: "/api/portal/open/hflow" },
-  { id: "hsocial", label: "H-Social", path: "/api/portal/open/hsocial" },
+  { id: "inventaire-direction", label: "Inventaire", path: "/inventaire/direction" },
+  { id: "articles", label: "Articles", path: "/articles/" },
+  { id: "hflow", label: "Retrait", path: "/api/portal/open/hflow" },
+  { id: "hsocial", label: "Lagora", path: "/api/portal/open/hsocial" },
 ];
 // Outil hors portail, gardé dans la barre (H-Flow Vendeur).
 const HOUSE_TOOL_EXTRAS = HOUSE_MODULE_TABS.filter((tab) => tab.id === "hflow-vendeur");
@@ -40634,7 +40634,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
       setState(s => ({ ...s, error: "", message: `Compte « ${u.displayName || u.username} » débloqué.` }));
     } catch (e) { setState(s => ({ ...s, error: e?.message || "Déblocage impossible." })); }
   };
-  const HFLOW_PROFILES = { vendeur: "Vendeur", dock: "Quai / préparation", admin: "Administrateur H-Flow" };
+  const HFLOW_PROFILES = { vendeur: "Vendeur", dock: "Quai / préparation", admin: "Administrateur Retrait" };
   const roleHflow = (roleId) => (roleIsAdmin(roleId) ? "admin" : (roles[roleId]?.hflowRole || "vendeur"));
   const hasHflowApp = (u) => roleIsAdmin(u?.role) || (typeof u?.applicationOverrides?.hflow === "boolean" ? u.applicationOverrides.hflow : !!roles[u?.role]?.applications?.hflow);
   const previewHflow = async () => {
@@ -40762,9 +40762,9 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
             {!hasPwd && !current.hasPin && !password && !pin && <div style={{fontSize:12.5,color:ADM.amber,marginTop:12}}>Ce compte ne peut pas se connecter tant qu’aucun mot de passe ni code n’est défini.</div>}
           </AdmCard>
           {hasHflowApp(current) && (
-            <AdmCard title="H-Flow" sub="Profil utilisé dans H-Flow (quai, préparation, back-office).">
+            <AdmCard title="Retrait" sub="Profil utilisé dans Retrait (quai, préparation, back-office).">
               <div style={{maxWidth:380}}>
-                <AdmField label="Profil H-Flow">
+                <AdmField label="Profil Retrait">
                   <select value={currentIsAdmin ? "admin" : (current.hflowRole || "")} disabled={currentIsAdmin} onChange={e => { const v = e.target.value; patch({ hflowRole: v || undefined }); }} style={admInput}>
                     <option value="">Comme le rôle ({HFLOW_PROFILES[roleHflow(current.role)]})</option>
                     {Object.entries(HFLOW_PROFILES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -40836,7 +40836,7 @@ function AccountsAdminPanel({ menuAccessOptions = MENU_ACCESS_OPTIONS, currentUs
         <AdmCard title="Comptes" right={<AdmBtn kind="primary" onClick={() => { addAccount(); setAccDetail(true); }} disabled={!state.ready || state.saving}>+ Compte</AdmBtn>}>
           <div style={{marginTop:16}}>
             <AdmTable
-              headers={["Compte","Rôle attribué","Connexion","H-Flow","Action"]}
+              headers={["Compte","Rôle attribué","Connexion","Retrait","Action"]}
               empty="Aucun compte. Ajoutez-en un."
               rows={users.map(u => ({ key: accKey(u), cells: [
                 <span style={{opacity:u.active === false ? 0.55 : 1}}>{u.displayName || u.username}{u.active === false && <span style={{color:ADM.muted}}> · désactivé</span>}</span>,
@@ -46789,7 +46789,7 @@ export default function App() {
               aria-current={activeHouseTool ? undefined : "page"}
               onClick={() => setActiveHouseToolId("")}
             >
-              House Insight
+              Insight
             </button>
             {houseToolTabs.map((tab) => {
               const embeddable = houseToolEmbeddable(tab);
@@ -47219,6 +47219,11 @@ export default function App() {
                     >
                       Ouvrir les profils
                     </button>
+                    {authSessionState?.authenticated && (
+                      <button type="button" onClick={logoutWebSession} style={{marginLeft:8,marginTop:10,height:34,padding:"0 12px",borderRadius:12,border:`1px solid ${HOUSE.black}20`,background:"#fff",color:HOUSE.black,fontSize:11,fontWeight:800,cursor:"pointer"}}>
+                        Se déconnecter
+                      </button>
+                    )}
                   </div>
                 </div>
                 )}

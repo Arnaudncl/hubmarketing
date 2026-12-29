@@ -127,11 +127,11 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
             </div>
             {!!role.applications?.hflow && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginTop: 20 }}>
-                <span style={{ fontSize: 13, fontWeight: 700, color: ADM.ink }}>Profil H-Flow</span>
-                <select aria-label="Profil H-Flow du rôle" value={role.hflowRole || 'vendeur'} disabled={admin} onChange={e => patch({ hflowRole: e.target.value })} style={{ ...admInput, width: 180 }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: ADM.ink }}>Profil Retrait</span>
+                <select aria-label="Profil Retrait du rôle" value={role.hflowRole || 'vendeur'} disabled={admin} onChange={e => patch({ hflowRole: e.target.value })} style={{ ...admInput, width: 180 }}>
                   <option value="vendeur">Vendeur</option>
                   <option value="dock">Quai / préparation</option>
-                  <option value="admin">Administrateur H-Flow</option>
+                  <option value="admin">Administrateur Retrait</option>
                 </select>
               </div>
             )}

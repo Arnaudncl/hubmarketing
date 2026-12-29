@@ -2030,7 +2030,10 @@ const toAccessConfigView = (req, session = null) => {
   const clientIp = getClientIp(req);
   const clientIsLoopback = isLoopbackIp(clientIp);
   const clientIsPrivateLan = isPrivateLanIp(clientIp);
-  const requireAuth = authRequiredForClient(req);
+  // L'interface demande un compte partout, sauf sur le serveur lui-même. Les IP de confiance
+  // (TRUSTED_SERVICE_IPS) ne dispensent que les appels automatiques : ce sont aussi des postes utilisateurs,
+  // où l'interface s'ouvrait sans compte, en administrateur.
+  const requireAuth = accessControlRuntime.authEnabled && !clientIsLoopback;
   // Comptes House Insight : mot de passe toujours exigé, y compris sur le réseau local.
   const passwordRequired = true;
   const vpnConnected = accessControlRuntime.requireVpnForWeb
