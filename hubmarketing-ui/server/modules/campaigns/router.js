@@ -19,7 +19,7 @@ import { buildPromotionPlan, mergePromotionResults } from './promotions.js';
 import { resolveCampaignOverlaps, withoutRefs } from './overlap.js';
 import {
   PERMISSIONS, PASSWORD_MIN_LENGTH, createAccessStore, resolveAccess, checkItemsChange, publicAccess,
-  normalizeUser, verifyPassword, signSession, verifySession, isStoreRole, storeVisible, stripMargins, PREPARATION_PERMISSIONS,
+  normalizeUser, verifyPassword, signSession, verifySession, isStoreRole, storeVisible, stripMargins, tabHidden, PREPARATION_PERMISSIONS,
   PIN_PATTERN, cleanEmail, aliasConflict, resolveLoginName,
 } from './access.js';
 import QRCode from 'qrcode';
@@ -233,7 +233,8 @@ export function createCampaignsRouter({
     req.campaignUser = who;
     next();
   });
-  const can = (req, perm) => req.campaignUser.permissions.has(perm);
+  // Onglet Étiquettes masqué pour le rôle : ses données ne sont plus servies.
+  const can = (req, perm) => req.campaignUser.permissions.has(perm) && !(perm === 'labels.print' && tabHidden(req.campaignUser, 'labels'));
   const need = (perm, message) => (req, res, next) =>
     (can(req, perm) ? next() : res.status(403).json({ code: 'CAMPAIGNS_FORBIDDEN', error: message || 'Action non autorisée pour votre profil.' }));
   const userFrom = (req) => req.campaignUser.displayName || req.campaignUser.username;

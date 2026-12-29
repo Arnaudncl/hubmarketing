@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { canAccessApp } from '../campaigns/applications.js';
+import { tabHidden } from '../campaigns/access.js';
 import { canonicalScanCode } from '../barcode.js';
 import { createInventoryStore } from '../inventory/store.js';
 import { DOCK_STATUS, applyScan, compareLines, planTransfer, allowedActions, summary, normRef, cleanText, isClosed, exportRows, toCsv } from './logic.js';
@@ -36,6 +37,7 @@ export function createDockRouter({
     const { who, status, code, error } = identify(req);
     if (status) return res.status(status).json({ code, error });
     if (!who?.permissions || !canAccessApp(who, 'store')) return res.status(403).json({ code: 'DOCK_FORBIDDEN', error: 'Votre compte n’a pas accès au DOCK.' });
+    if (tabHidden(who, 'dock')) return res.status(403).json({ code: 'DOCK_FORBIDDEN', error: 'Le Dock n’est pas ouvert pour votre rôle. Demandez l’accès à l’administrateur.' });
     req.dockUser = who;
     next();
   });
@@ -45,7 +47,7 @@ export function createDockRouter({
     : res.status(403).json({ code: 'RIGHT_FORBIDDEN', error: 'Votre rôle ne permet pas cette action au DOCK. Demandez le droit à l’administrateur.' }));
   const audit = (req, action, t, detail = '') => log({ user: userOf(req), action: `DOCK · ${action}`, campaignName: t?.number || '', detail });
   const view = (req, t) => ({ transfer: { ...t, statusLabel: DOCK_STATUS[t.status] || t.status }, compare: compareLines(t.lines, { closed: isClosed(t) }), actions: allowedActions(t, can(req)) });
-  const notifyStore = (req, payload) => { try { notify((who) => canAccessApp(who, 'store'), { url: '/inventaire/?tab=dock', tag: 'dock', ...payload }, { exclude: req.dockUser.username }); } catch { /* jamais bloquant */ } };
+  const notifyStore = (req, payload) => { try { notify((who) => canAccessApp(who, 'store') && !tabHidden(who, 'dock'), { url: '/inventaire/?tab=dock', tag: 'dock', ...payload }, { exclude: req.dockUser.username }); } catch { /* jamais bloquant */ } };
   const reply = (res, out, req) => (out?.error ? res.status(out.status || 400).json({ error: out.error }) : res.json(view(req, out.inv)));
 
   router.get('/me', async (req, res) => {

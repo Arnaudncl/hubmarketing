@@ -76,6 +76,9 @@ export const PERMISSIONS = [
   perm('visuals.delete', 'Campagnes', 'Visuels', 'Supprimer'),
   perm('publish', 'Campagnes', 'Stratégie et budget', 'Modifier'),
   perm('outlook.sync', 'Campagnes', 'Synchronisation Outlook', 'Lancer'),
+  perm('labels.view', 'Magasin', 'Onglet Étiquettes', 'Voir'),
+  perm('inventory.view', 'Magasin', 'Onglet Inventaire', 'Voir'),
+  perm('dock.view', 'Magasin', 'Onglet Dock', 'Voir'),
   perm('sales.create', 'Magasin', 'Devis et bons de commande', 'Créer'),
   perm('sales.send', 'Magasin', 'Devis et bons de commande', 'Transmettre à Sage'),
   perm('sales.checkout', 'Magasin', 'Caisse', 'Encaisser'),
@@ -149,13 +152,19 @@ const LEGACY_PERMISSION_KEYS = ['view', 'planning.edit', 'products.edit', 'disco
 // Droits des applications qui n'avaient que l'accès oui / non : à la première lecture d'un ancien fichier,
 // un rôle reçoit ceux des applications qu'il ouvre (lui-même, ou l'un de ses comptes par exception).
 const DOCK_MANAGER = ['dock.reopen', 'dock.recall', 'dock.force'];
-const appOfPermission = (p) => (p.startsWith('insight.') ? 'insight' : p.startsWith('articles.') ? 'articles' : p.startsWith('dock.') ? 'store' : '');
+const appOfPermission = (p) => (p.startsWith('insight.') ? 'insight' : p.startsWith('articles.') ? 'articles' : p.startsWith('dock.') || p === 'labels.view' ? 'store' : p === 'inventory.view' ? 'inventory' : '');
+// Onglets de House Store qu'un rôle peut masquer (droit « Voir » décoché). Les droits d'action du rôle sont
+// gardés : ils reprennent effet quand l'onglet est rouvert. Contrôlé par les routes de chaque module.
+const TAB_RIGHTS = { labels: 'labels.view', inventory: 'inventory.view', dock: 'dock.view' };
+const hiddenTabsOf = (permissions) => (permissions.includes('admin') ? []
+  : Object.keys(TAB_RIGHTS).filter((tab) => !permissions.includes(TAB_RIGHTS[tab])));
+export const tabHidden = (who, tab) => !!who?.hiddenTabs?.includes(tab);
 
 export const DEFAULT_ROLES = {
   admin: { label: 'Administrateur', permissions: [...PERMISSION_KEYS] },
-  gerant: { label: 'Gérant', permissions: ['view', 'planning.create', 'planning.edit', 'planning.delete', 'products.edit', 'products.remove', 'discounts.edit', 'outlook.sync', 'labels.print',
+  gerant: { label: 'Gérant', permissions: ['view', 'planning.create', 'planning.edit', 'planning.delete', 'products.edit', 'products.remove', 'discounts.edit', 'outlook.sync', 'labels.print', 'labels.view', 'inventory.view', 'dock.view',
     'inventory.count', 'inventory.uncount', 'inventory.additions', 'inventory.request', 'inventory.recount', 'inventory.cancel', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
-  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'inventory.count', 'inventory.uncount', 'inventory.additions', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
+  vendeur: { label: 'Équipe de vente', permissions: ['view', 'labels.print', 'labels.view', 'inventory.view', 'dock.view', 'inventory.count', 'inventory.uncount', 'inventory.additions', 'hflow', 'sales.create', 'sales.send', 'sales.checkout'] },
   lecture: { label: 'Lecture seule', permissions: ['view'] },
 };
 
@@ -324,7 +333,7 @@ export function resolveAccess(access, username, { serverLocal = false, envAdmins
   const user = (access.users || []).find((u) => u.username === name && u.active);
   const role = user && access.roles[user.role];
   if (!role) return null;
-  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, roleMenus: role.menus || null, permissions: new Set(role.permissions), portalOrder: role.portalOrder,
+  return { username: name, displayName: user.displayName, role: user.role, roleLabel: role.label, auth: user.auth, menus: user.menus || null, roleMenus: role.menus || null, permissions: new Set(role.permissions), hiddenTabs: hiddenTabsOf(role.permissions), portalOrder: role.portalOrder,
     applications: { ...role.applications, ...user.applicationOverrides }, hflowRole: role.permissions.includes('admin') ? 'admin' : (user.hflowRole || role.hflowRole || 'vendeur') };
 }
 

@@ -10,6 +10,7 @@ import { Buffer } from 'node:buffer';
 import zlib from 'node:zlib';
 import express from 'express';
 import { canAccessApp, effectiveApplications } from '../campaigns/applications.js';
+import { tabHidden } from '../campaigns/access.js';
 import { createSalesRouter } from '../sales/router.js';
 import { canonicalScanCode } from '../barcode.js';
 import {
@@ -108,7 +109,10 @@ export function createInventoryRouter({
     req.invUser = who;
     next();
   });
-  const can = (req, perm) => req.invUser.permissions.has(perm) && (!perm.startsWith('inventory.') || canAccessApp(req.invUser, 'inventory'));
+  const allowed = (req, perm) => req.invUser.permissions.has(perm) && (!perm.startsWith('inventory.') || canAccessApp(req.invUser, 'inventory'));
+  // Onglet masqué pour le rôle (droit « Voir » décoché) : ses actions sont refusées. La direction garde sa page.
+  const TAB_ACTIONS = { 'labels.print': 'labels', 'inventory.count': 'inventory', 'inventory.uncount': 'inventory', 'inventory.additions': 'inventory' };
+  const can = (req, perm) => allowed(req, perm) && !(TAB_ACTIONS[perm] && tabHidden(req.invUser, TAB_ACTIONS[perm]));
   const needStore = (req,res,next) => canAccessApp(req.invUser,'store') ? next() : res.status(403).json({error:'Votre rôle ne donne pas accès à Magasin.'});
   const need = (perm, message) => (req, res, next) => (can(req, perm) ? next() : res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: message }));
   const userOf = (req) => req.invUser.displayName || req.invUser.username;
@@ -122,7 +126,7 @@ export function createInventoryRouter({
   const fail = (res, e, what) => res.status(500).json({ error: `${what} : ${e.message}` });
   // Destinataires des notifications : la direction (validation) et les vendeurs (comptage, hors direction).
   const isDirection = (who) => who.permissions.has('inventory.validate') && canAccessApp(who, 'inventory');
-  const isSeller = (who) => who.permissions.has('inventory.count') && !who.permissions.has('inventory.validate') && canAccessApp(who, 'inventory');
+  const isSeller = (who) => !tabHidden(who, 'inventory') && who.permissions.has('inventory.count') && !who.permissions.has('inventory.validate') && canAccessApp(who, 'inventory');
   const notifyFrom = (req, match, payload) => notify(match, { url: '/inventaire/', ...payload }, { exclude: req.invUser.username });
 
   // Base explicite (ajouts de quantité) : '' = base lue par House Insight, avec la base de session administrateur.
@@ -314,7 +318,7 @@ export function createInventoryRouter({
       const u = req.invUser;
       res.json({
         username: u.username, displayName: u.displayName || '', roleLabel: u.roleLabel,
-        applications: effectiveApplications(u),
+        applications: effectiveApplications(u), hiddenTabs: u.hiddenTabs || [],
         permissions: [...u.permissions].filter((p) => can(req, p)).filter((p) => p.startsWith('inventory.') || p.startsWith('sales.') || p === 'admin' || p === 'labels.print'),
         depots: (await depots()).map((d) => d.name), addDatabases: databasesFor(req), scopeTypes: SCOPE_TYPES, statuses: STATUS, thresholds: THRESHOLDS,
         printer: (({ name, paper } = {}) => (name ? { name, paper } : null))(printers.forUser(u.username) || {}),
@@ -1026,7 +1030,9 @@ export function createInventoryRouter({
   //  - opId : identifiant du comptage ; déjà appliqué (réponse perdue, renvoi) → ligne actuelle, rien n'est recompté ;
   //  - countedAt : heure du comptage sur l'appareil (gardée si elle date de moins de 7 jours, sinon heure du serveur).
   const lineView = (req, inv, line) => (isManager(req) ? line : sellerView({ blind: inv.blind, lines: [line] }).lines[0]);
-  router.post('/:id/count', need('inventory.count', 'Vous n’avez pas le droit de compter.'), async (req, res) => {
+  // Onglet masqué : les comptages déjà faits sur un appareil restent acceptés, sinon ils seraient perdus à l'envoi.
+  const needCount = (req, res, next) => (allowed(req, 'inventory.count') ? next() : res.status(403).json({ code: 'INVENTORY_FORBIDDEN', error: 'Vous n’avez pas le droit de compter.' }));
+  router.post('/:id/count', needCount, async (req, res) => {
     try {
       const inv = store.get(req.params.id);
       if (!inv) return res.status(404).json({ error: 'Inventaire introuvable.' });

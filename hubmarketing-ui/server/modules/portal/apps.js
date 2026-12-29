@@ -2,6 +2,7 @@
 // (mêmes rôles que Campagnes et Inventaire, voir campaigns/access.js).
 import crypto from 'node:crypto';
 import { canAccessApp, portalOrder } from '../campaigns/applications.js';
+import { tabHidden } from '../campaigns/access.js';
 
 const has = (who, perm) => !!who?.permissions?.has?.(perm);
 
@@ -48,9 +49,12 @@ export const PORTAL_APPS = [
 
 // Tuiles autorisées, dans l'ordre choisi pour le rôle (voir portalOrder).
 const orderOf = (who) => portalOrder(who?.role, who?.portalOrder);
-export const appsFor = (who) => PORTAL_APPS.filter((a) => canAccessApp(who, a.app))
+const DIRECTION = ['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'];
+const isDirection = (who) => DIRECTION.some((p) => has(who, p));
+// Tuile « Inventaires magasin » : retirée quand l'onglet Inventaire est masqué pour le rôle.
+export const appsFor = (who) => PORTAL_APPS.filter((a) => canAccessApp(who, a.app) && !(a.id === 'inventaire-direction' && !isDirection(who) && tabHidden(who, 'inventory')))
   .sort((a, b) => orderOf(who).indexOf(a.app) - orderOf(who).indexOf(b.app))
-  .map(({ app, ...a }) => a.id === 'inventaire-direction' && !['inventory.request', 'inventory.validate', 'inventory.recount', 'inventory.cancel', 'inventory.reject'].some((p) => has(who, p)) ? { ...a, label: 'Inventaires magasin', href: '/inventaire?tab=inventaires' } : a);
+  .map(({ app, ...a }) => a.id === 'inventaire-direction' && !isDirection(who) ? { ...a, label: 'Inventaires magasin', href: '/inventaire?tab=inventaires' } : a);
 
 // Tickets de connexion H-Flow : usage unique, courte durée, gardés en mémoire.
 // H-Flow les échange auprès de House Insight depuis la même machine (127.0.0.1).

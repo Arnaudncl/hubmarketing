@@ -21,8 +21,10 @@ function groupPermissions(permissions) {
   return [...groups].map(([name, items]) => ({ name, items: [...items].map(([label, actions]) => ({ label, actions })) }));
 }
 // Droit indispensable à un autre : sans lui, le serveur refuse l'action.
-const REQUIRES = { 'sales.send': 'sales.create', 'articles.create': 'articles.prepare', 'articles.order.create': 'articles.order.prepare' };
-const requiredFor = (p) => (REQUIRES[p.key] || (p.group === 'Campagnes' && p.key !== 'view' ? 'view' : ''));
+// Onglet masqué : ses droits restent enregistrés mais grisés, et reviennent quand il est recoché.
+const DOCK_TAB = /^dock\.(?!view$)/;
+const REQUIRES = { 'labels.print': 'labels.view', 'inventory.count': 'inventory.view', 'inventory.uncount': 'inventory.view', 'inventory.additions': 'inventory.view', 'sales.send': 'sales.create', 'articles.create': 'articles.prepare', 'articles.order.create': 'articles.order.prepare' };
+const requiredFor = (p) => (REQUIRES[p.key] || (DOCK_TAB.test(p.key) ? 'dock.view' : '') || (p.group === 'Campagnes' && p.key !== 'view' ? 'view' : ''));
 
 const headCell = { padding: '6px 6px', fontSize: 12.5, fontWeight: 600, color: ADM.muted, textAlign: 'center' };
 const bodyCell = { padding: '6px 6px', borderTop: `1px solid ${ADM.line}`, fontSize: 14, color: ADM.ink, verticalAlign: 'middle', overflowWrap: 'anywhere' };
@@ -53,7 +55,7 @@ export default function AccessRolesEditor({ roles, users, applications, permissi
   function app(key, checked) {
     const p = new Set(role.permissions || []);
     if (checked && key === 'campaigns') p.add('view');
-    if (checked && key === 'inventory' && ![...p].some(x => x.startsWith('inventory.'))) p.add('inventory.count');
+    if (checked && key === 'inventory' && ![...p].some(x => x.startsWith('inventory.'))) ['inventory.view', 'inventory.count'].forEach(x => p.add(x));
     patch({ applications: { ...role.applications, [key]: checked }, permissions: [...p] });
   }
   if (!role) return null;

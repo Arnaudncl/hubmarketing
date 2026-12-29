@@ -250,7 +250,7 @@ async function start() {
   await loadCampaigns();
   const linkedTab = params.get('tab');
   // Ancien onglet « Étiquettes & PLV » : déplacé dans House Store.
-  if (linkedTab === 'labels' && can('labels.print')) { window.location.replace(`/inventaire/?tab=etiquettes${linkedId ? `&campagne=${encodeURIComponent(linkedId)}` : ''}`); return; }
+  if (linkedTab === 'labels' && can('labels.print') && can('labels.view')) { window.location.replace(`/inventaire/?tab=etiquettes${linkedId ? `&campagne=${encodeURIComponent(linkedId)}` : ''}`); return; }
   if (linkedTab && document.querySelector(`.step-tab[data-tab="${CSS.escape(linkedTab)}"]:not([hidden])`)) switchTab(linkedTab);
   if (linkedId || linkedTab) history.replaceState(null, '', window.location.pathname);
   render();
@@ -1349,7 +1349,7 @@ function campaignPicker(list) {
 }
 // Étiquettes : imprimées dans House Store, qui s'ouvre avec la campagne chargée (campagne validée, non terminée).
 function labelsLink(c) {
-  if (!c || !['validated', 'published'].includes(c.status) || c.endDate < todayYmd() || !can('labels.print') || state.me?.applications?.store === false) return '';
+  if (!c || !['validated', 'published'].includes(c.status) || c.endDate < todayYmd() || !can('labels.print') || !can('labels.view') || state.me?.applications?.store === false) return '';
   return `<a class="btn soft" style="text-decoration:none" data-labels-link href="/inventaire/?tab=etiquettes&campagne=${encodeURIComponent(c.id)}"><i class="fa-solid fa-tags"></i> Imprimer les étiquettes</a>`;
 }
 const NO_VALIDATED = '<div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Aucune campagne aux remises validées pour le moment. Elles apparaîtront ici dès leur validation.</div></div>';
