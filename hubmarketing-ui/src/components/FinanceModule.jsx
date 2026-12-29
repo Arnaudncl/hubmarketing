@@ -234,16 +234,17 @@ function Overview({ data, treasury, now, before, toDate, until, single, setUntil
         {!alerts.length && <p className="sc-muted">Rien à signaler.</p>}
       </Panel>
     </div>
-    <Band icon="bank" title="Trésorerie" stats={t ? [["Banques", money(r(t.total)), t.total < 0 ? "sc-down" : ""], ["À remettre en banque", money(r(t.toBank))], ["Virements en transit", money(r(t.transit))]] : []} />
+    <Band icon="bank" title="Trésorerie" stats={t ? (({ month, inflow, outflow }) => [["Mois en cours", monthName(month)], ["Entrées", money(r(inflow))], ["Sorties", money(r(outflow))], ["Reste", money(r(inflow - outflow)), good(inflow - outflow)]])(t.months[t.months.length - 1]) : []} />
     <div className="sc-split sc-split-wide">
-      <Panel title="Solde des banques" sub="Fin de mois, en millions de F · solde comptable" data={t ? () => balanceSheet(t) : undefined}><Status state={treasury} />{t && <BalanceChart months={t.months} />}</Panel>
+      <Panel title="Entrées et sorties" sub="Millions de F · prêts compris · sous chaque mois : ce qui reste" data={t ? () => balanceSheet(t) : undefined}><Status state={treasury} />{t && <FlowChart months={t.months} />}</Panel>
       <Panel title="Par banque" sub="Solde comptable du jour" data={t ? () => bankSheet(t) : undefined}><Status state={treasury} />{t && <Banks t={t} money={money} />}
         <button type="button" className="sc-btn sc-btn-outline" onClick={() => openTab("treasury")}>Voir la trésorerie</button></Panel>
     </div>
   </>);
 }
 
-const balanceSheet = (t) => [["Mois", "Entrées", "Sorties", "Solde fin de mois"], ...t.months.map((m) => [m.month, r(m.inflow), r(m.outflow), r(m.balance)])];
+const balanceSheet = (t) => [["Mois", "Entrées", "Sorties", "Reste", "Solde fin de mois"], ...t.months.map((m) => [m.month, r(m.inflow), r(m.outflow), r(m.inflow - m.outflow), r(m.balance)])];
+const FlowChart = ({ months, selected, onSelect }) => <PairChart names={["Entrées", "Sorties"]} footLabel="Reste" selected={selected} onSelect={onSelect} rows={months.map((m) => ({ key: m.month, a: m.inflow, b: m.outflow, foot: `${m.inflow > m.outflow ? "+" : ""}${inMillions(m.inflow - m.outflow)}`, footClass: good(m.inflow - m.outflow) }))} />;
 const bankSheet = (t) => [["Banque", "Solde comptable", "Dernière écriture"], ...t.banks.map((b) => [b.label, r(b.balance), b.lastEntry])];
 const Banks = ({ t, money }) => <div className="sc-fill">{t.banks.map((b) => <div className="sc-row" key={b.code}><div><b>{b.label}</b><p>Dernière écriture : {dayName(b.lastEntry)}</p></div><b className={`fi-nowrap ${b.balance < 0 ? "sc-down" : ""}`}>{money(r(b.balance))}</b></div>)}</div>;
 
@@ -354,7 +355,7 @@ function Charges({ apiBase, data, now, before, toDate, until, single, range, mon
 const WAITING = {
   overview: [["Résultat estimé", "Ventes HT", "Marge estimée", "Charges"], ["Ventes et dépenses par mois", "Ce que les charges prennent sur la marge"]],
   charges: [["Charges de la période", "Écart avec N-1", "Poids sur les ventes", "Ventes à faire par mois"], ["Charges par famille", "Ce qui a le plus bougé"]],
-  treasury: [["Solde des banques", "Avec les virements en transit", "Encaissements différés", "Emprunts restants"], ["Solde des banques sur 12 mois", "Par banque"]],
+  treasury: [["Reste du mois", "Entrées", "Sorties", "Dont prêts"], ["Entrées et sorties", "Où part l’argent"]],
 };
 function Waiting({ tab }) {
   const [kpis, panels] = WAITING[tab];
@@ -374,28 +375,31 @@ function Treasury({ state, month, setMonth, money }) {
   const outflows = natures.filter((x) => x.outflow > 0).sort((a, b) => b.outflow - a.outflow);
   const totalOut = outflows.reduce((s, x) => s + x.outflow, 0);
   const max = Math.max(1, ...outflows.map((x) => x.outflow));
+  const inflow = one ? one.inflow : t.months.reduce((s, m) => s + m.inflow, 0);
+  const left = inflow - totalOut;
+  const repaid = natures.find((x) => x.id === "loans")?.outflow || 0;
+  const monthly = t.loans.reduce((s, l) => s + l.monthly, 0);
+  const current = one && one === t.months[t.months.length - 1];
+  const due = current ? Math.max(0, monthly - repaid) : 0; // échéances du mois pas encore saisies
+  const lastEntry = t.banks.map((b) => b.lastEntry).sort().pop();
+  const when = one ? `en ${monthName(month)}` : "sur 12 mois";
   const debt = t.loans.reduce((s, l) => s + l.remaining, 0);
   const deferred = t.deferred.reduce((s, d) => s + d.amount, 0);
   const maxDeferred = Math.max(1, ...t.deferred.map((d) => d.amount));
   const natureSheet = () => [["Nature", "Entrées", "Sorties"], ...natures.map((x) => [x.label, r(x.inflow), r(x.outflow)])];
   return (<>
-    <Band icon="bank" title="Banques" stats={t.banks.map((b) => [b.label, money(r(b.balance)), b.balance < 0 ? "sc-down" : ""])} />
+    {current && <p className="sc-note">Le mois de {monthName(month)} est en cours : dernière écriture bancaire le {dayName(lastEntry)}.{due >= 1000 && ` L’échéance des prêts (environ ${money(r(due))}) n’est pas encore saisie : en la comptant, ${left - due < 0 ? "il manquerait" : "il resterait"} ${money(r(Math.abs(left - due)))}.`}</p>}
     <div className="sc-kpis">
-      <Kpi feature data={() => bankSheet(t)} label="Solde des banques" value={money(r(t.total))} foot="Solde comptable, à rapprocher des relevés" />
-      <Kpi data={() => [["Solde", "Virements en transit", "Total"], [r(t.total), r(t.transit), r(t.total + t.transit)]]} label="Avec les virements en transit" value={money(r(t.total + t.transit))} foot={`${money(r(t.transit))} sortis d’une banque, arrivée à saisir`} />
-      <Kpi data={() => [["Mois", "Montant", "Règlements"], ...t.deferred.map((d) => [d.month, r(d.amount), d.count])]} label="Encaissements différés" value={money(r(deferred))} foot="CB et chèques datés d’après aujourd’hui" />
-      <Kpi data={() => [["Emprunt", "Reste à rembourser", "Capital par mois"], ...t.loans.map((l) => [l.label, r(l.remaining), r(l.monthly)])]} label="Emprunts restants" value={money(r(debt))} foot={`${money(r(t.loans.reduce((s, l) => s + l.monthly, 0)))} de capital par mois`} />
+      <Kpi feature data={() => [["Entrées", "Sorties", "Dont prêts", "Reste"], [r(inflow), r(totalOut), r(repaid), r(left)]]} label={one ? `Reste ${when}` : "Reste sur 12 mois"} value={money(r(left))} foot="Entrées moins sorties, prêts compris" />
+      <Kpi data={natureSheet} label="Entrées" value={money(r(inflow))} foot="Banques et espèces déposées, hors virements internes" />
+      <Kpi data={natureSheet} label="Sorties" value={money(r(totalOut))} foot={`Dont ${money(r(totalOut - repaid))} hors prêts`} />
+      <Kpi data={() => [["Emprunt", "Reste à rembourser", "Capital par mois"], ...t.loans.map((l) => [l.label, r(l.remaining), r(l.monthly)])]} label="Dont prêts" value={money(r(repaid))} foot={due >= 1000 ? `Encore ${money(r(due))} attendus ce mois-ci` : "Capital remboursé ; intérêts dans les frais bancaires"} />
     </div>
-    <div className="sc-split sc-split-wide">
-      <Panel title="Solde des banques sur 12 mois" sub="Fin de mois, en millions de F" data={() => balanceSheet(t)}><BalanceChart months={t.months} /></Panel>
-      <Panel title="Par banque" sub="Solde comptable du jour" data={() => bankSheet(t)}><Banks t={t} money={money} /></Panel>
-    </div>
-    {one && <Band icon="result" title={`Mouvements de ${monthName(month)}`} stats={[["Entrées", money(r(one.inflow))], ["Sorties", money(r(one.outflow))], ["Différence", money(r(one.inflow - one.outflow)), good(one.inflow - one.outflow)], ["Solde fin de mois", money(r(one.balance)), one.balance < 0 ? "sc-down" : ""]]} />}
     <div className="sc-split">
-      <Panel title="Entrées et sorties" sub="Millions de F · hors virements internes · sous chaque mois : la différence · cliquez sur un mois pour son détail" data={() => balanceSheet(t)}>
-        <PairChart names={["Entrées", "Sorties"]} footLabel="Différence" selected={one?.month} onSelect={(m) => setMonth(m === month ? "" : m)} rows={t.months.map((m) => ({ key: m.month, a: m.inflow, b: m.outflow, foot: `${m.inflow > m.outflow ? "+" : ""}${inMillions(m.inflow - m.outflow)}`, footClass: good(m.inflow - m.outflow) }))} />
+      <Panel title="Entrées et sorties" sub="Millions de F · prêts compris · sous chaque mois : ce qui reste · cliquez sur un mois pour son détail" data={() => balanceSheet(t)}>
+        <FlowChart months={t.months} selected={one?.month} onSelect={(m) => setMonth(m === month ? "" : m)} />
       </Panel>
-      <Panel title="Où part l’argent" sub={`${money(r(totalOut))} de sorties ${one ? `en ${monthName(month)}` : "sur 12 mois"}`} data={natureSheet}>
+      <Panel title="Où part l’argent" sub={`${money(r(totalOut))} de sorties ${when}`} data={natureSheet}>
         <div className="sc-fill">{outflows.map((x) => <div className="sc-bar-row" key={x.id} title={`${fmt((x.outflow / totalOut) * 100, 1)} % des sorties`}><span>{x.label}</span><div className="sc-track"><i style={{ width: `${(x.outflow / max) * 100}%` }} /></div><b>{money(r(x.outflow))}</b></div>)}</div>
         {!outflows.length && <p className="sc-muted">Aucune sortie sur ce mois.</p>}
       </Panel>
@@ -410,6 +414,11 @@ function Treasury({ state, month, setMonth, money }) {
         <div>{t.loans.map((l) => <div className="sc-row" key={l.code}><div><b>{l.label}</b><p>{money(r(l.monthly))} par mois{l.monthsLeft ? ` · environ ${l.monthsLeft} mois` : ""}</p></div><b className="fi-nowrap">{money(r(l.remaining))}</b></div>)}</div>
         {!t.loans.length && <p className="sc-muted">Aucun emprunt en cours.</p>}
       </Panel>
+    </div>
+    <Band icon="bank" title="Soldes des banques" stats={[["Solde comptable", money(r(t.total))], ["Virements en transit", money(r(t.transit))], ["Avec les virements", money(r(t.total + t.transit))]]} />
+    <div className="sc-split sc-split-wide">
+      <Panel title="Solde sur 12 mois" sub="Fin de mois, en millions de F · prêts non compris" data={() => balanceSheet(t)}><BalanceChart months={t.months} /></Panel>
+      <Panel title="Par banque" sub="Solde comptable du jour, à rapprocher des relevés" data={() => bankSheet(t)}><Banks t={t} money={money} /></Panel>
     </div>
   </>);
 }
@@ -454,9 +463,10 @@ export default function FinanceModule({ apiBase = "/api", money = (v) => `${fmt(
   const [exercise, setExercise] = useState("");
   const [choice, setChoice] = useState(null); // mois choisi, propre à un exercice
   const [single, setSingle] = useState(false); // un seul mois, au lieu du cumul depuis le début de l’exercice
-  const [flowMonth, setFlowMonth] = useState(""); // trésorerie : vide = 12 derniers mois
+  const [flowMonth, setFlowMonth] = useState(null); // trésorerie : mois en cours au départ, vide = 12 derniers mois
   const finance = useJson(`${apiBase}/sage/finance${exercise ? `?exercise=${exercise}` : ""}`);
   const treasury = useJson(`${apiBase}/sage/finance/treasury`);
+  const cashMonth = flowMonth ?? treasury.data?.months.at(-1)?.month ?? "";
   const data = finance.data;
   const until = data ? (data.months.some((m) => m.month === choice) ? choice : data.defaultUntil) : "";
   const started = data ? data.months.filter((m) => m.status !== "future") : [];
@@ -481,14 +491,14 @@ export default function FinanceModule({ apiBase = "/api", money = (v) => `${fmt(
         )}
         {tab === "treasury" && treasury.data && (
           <div className="sc-actions">
-            <select value={flowMonth} onChange={(e) => setFlowMonth(e.target.value)} aria-label="Mois des entrées et sorties"><option value="">12 derniers mois</option>{[...treasury.data.months].reverse().map((m) => <option key={m.month} value={m.month}>{monthName(m.month)}</option>)}</select>
+            <select value={cashMonth} onChange={(e) => setFlowMonth(e.target.value)} aria-label="Mois des entrées et sorties"><option value="">12 derniers mois</option>{[...treasury.data.months].reverse().map((m) => <option key={m.month} value={m.month}>{monthName(m.month)}</option>)}</select>
           </div>
         )}
       </div>
       <Refresh sources={tab === "overview" ? [finance, treasury] : tab === "charges" ? [finance] : [treasury]}
         note={tab === "treasury" ? "soldes au jour de la dernière écriture de chaque banque" : data ? `dernière charge saisie en comptabilité : ${dayName(data.freshness.charges)}` : ""} />
       {partial && <p className="sc-note">{single ? `Le mois de ${monthName(until)} est provisoire` : `Le cumul comprend ${monthName(until)}, encore provisoire`} : la paie ou des factures restent à saisir, le résultat affiché est donc trop élevé.</p>}
-      {tab === "treasury" && <Treasury state={treasury} month={flowMonth} setMonth={setFlowMonth} money={money} />}
+      {tab === "treasury" && <Treasury state={treasury} month={cashMonth} setMonth={setFlowMonth} money={money} />}
       {tab !== "treasury" && !data && (finance.error ? <Panel title="Comptabilité"><p className="sc-down" role="alert">{finance.error}</p></Panel> : <Waiting tab={tab} />)}
       {data && tab === "overview" && <Overview {...shared} treasury={treasury} setUntil={setChoice} openTab={setTab} />}
       {data && tab === "charges" && <Charges {...shared} apiBase={apiBase} />}

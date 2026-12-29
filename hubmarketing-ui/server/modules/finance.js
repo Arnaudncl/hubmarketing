@@ -131,7 +131,8 @@ export const natureOf = (counterpart) => (NATURES.find(([, , match]) => match.te
 const isInternal = (counterpart) => /^(58|512)/.test(text(counterpart));
 
 // balances : [{ account, label, balance, lastEntry }] ; flows : [{ month, counterpart, inflow, outflow }] sur les comptes 512.
-export function buildTreasury({ balances, flows, transit, toBank, loans, deferred, today }) {
+// cash : [{ month, amount }], espèces sorties des caisses vers la banque. Elles passent par le compte de virements internes, mais viennent des clients.
+export function buildTreasury({ balances, flows, cash, transit, toBank, loans, deferred, today }) {
   const banks = (balances || []).map((b) => ({ code: text(b.account), label: text(b.label).replace(/^Banque\s+/i, ''), balance: num(b.balance), lastEntry: text(b.lastEntry) }))
     .filter((b) => Math.round(b.balance) !== 0)
     .sort((a, b) => a.balance - b.balance);
@@ -149,6 +150,12 @@ export function buildTreasury({ balances, flows, transit, toBank, loans, deferre
     const nature = natures.get(natureOf(f.counterpart));
     const monthly = (row.natures[nature.id] ||= { inflow: 0, outflow: 0 });
     [nature, monthly].forEach((x) => { x.inflow += num(f.inflow); x.outflow += num(f.outflow); });
+  });
+  (cash || []).forEach((c) => {
+    const row = months.get(text(c.month));
+    if (!row) return;
+    row.inflow += num(c.amount);
+    [natures.get('clients'), (row.natures.clients ||= { inflow: 0, outflow: 0 })].forEach((x) => { x.inflow += num(c.amount); });
   });
   let balance = total;
   for (const month of [...list].reverse()) {
@@ -265,7 +272,7 @@ export async function loadTreasury({ runQuery, today }) {
   const params = { base: text(opening?.base) || '1900-01-01', today };
   const since = `${addMonths(today.slice(0, 7), -11)}-01`;
   const sinceBase = `e.JM_Date >= ${D('base')} AND ${DAY} <= ${D('today')}`;
-  const [balances, flows, [others = {}], loans, deferred] = await Promise.all([
+  const [balances, flows, [others = {}], loans, deferred, cash] = await Promise.all([
     runQuery(`
       SELECT e.CG_Num AS account, MAX(g.CG_Intitule) AS label, SUM(${AMOUNT}) AS balance, CONVERT(char(10), MAX(${DAY}), 23) AS lastEntry
       FROM F_ECRITUREC e LEFT JOIN F_COMPTEG g ON g.CG_Num = e.CG_Num
@@ -302,8 +309,13 @@ export async function loadTreasury({ runQuery, today }) {
       SELECT CONVERT(char(7), RG_Date, 120) AS month, SUM(RG_Montant) AS amount, COUNT(*) AS count
       FROM F_CREGLEMENT WHERE RG_Type = 0 AND RG_Date > ${D('today')} AND RG_Date < DATEADD(year, 1, ${D('today')})
       GROUP BY CONVERT(char(7), RG_Date, 120) ORDER BY 1`, { today }),
+    runQuery(`
+      SELECT ${MONTH} AS month, SUM(${AMOUNT}) AS amount
+      FROM F_ECRITUREC e JOIN F_JOURNAUX j ON j.JO_Num = e.JO_Num
+      WHERE e.CG_Num LIKE '58%' AND j.CG_Num LIKE '53%' AND ${MOVEMENT} AND e.JM_Date >= ${D('since')} AND ${DAY} <= ${D('today')}
+      GROUP BY ${MONTH}`, { since, today }),
   ]);
-  return buildTreasury({ balances, flows, transit: others.transit, toBank: others.toBank, loans, deferred, today });
+  return buildTreasury({ balances, flows, cash, transit: others.transit, toBank: others.toBank, loans, deferred, today });
 }
 
 // Écritures d'un compte de charge ou de produit : jamais les salaires, ni un compte de bilan.

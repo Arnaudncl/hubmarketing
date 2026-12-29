@@ -53,7 +53,7 @@ test('trésorerie : soldes de fin de mois remontés depuis le solde actuel, vire
       { month: '2026-12', counterpart: '401', inflow: 0, outflow: 100 }, { month: '2026-12', counterpart: '580', inflow: 0, outflow: 50 },
       { month: '2026-11', counterpart: '511', inflow: 80, outflow: 0 }, { month: '2026-11', counterpart: '455', inflow: 0, outflow: 5 },
     ],
-    transit: 50, toBank: 10, loans: [{ account: '164', label: 'Emprunt', balance: -1000, lastRepayment: 300 }], deferred: [],
+    cash: [{ month: '2026-11', amount: 20 }], transit: 50, toBank: 10, loans: [{ account: '164', label: 'Emprunt', balance: -1000, lastRepayment: 300 }], deferred: [],
   });
   assert.equal(t.banks.length, 1);
   assert.equal(t.banks[0].label, 'SGCB');
@@ -62,6 +62,8 @@ test('trésorerie : soldes de fin de mois remontés depuis le solde actuel, vire
   assert.equal(at('2026-12').balance, -300);
   assert.equal(at('2026-12').outflow, 100);
   assert.deepEqual(at('2026-12').natures, { suppliers: { inflow: 0, outflow: 100 } }); // virement interne exclu
+  assert.equal(at('2026-11').inflow, 100, 'espèces des caisses comptées dans les entrées');
+  assert.equal(at('2026-11').natures.clients.inflow, 100);
   assert.equal(at('2026-11').balance, -150);
   assert.equal(at('2026-10').balance, -225);
   assert.equal(t.loans[0].monthsLeft, 4);
