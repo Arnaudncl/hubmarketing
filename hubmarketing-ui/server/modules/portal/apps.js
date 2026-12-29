@@ -8,7 +8,7 @@ const has = (who, perm) => !!who?.permissions?.has?.(perm);
 export const PORTAL_APPS = [
   {
     id: 'campagnes', label: 'Campagnes', icon: 'fa-bullhorn', color: '#ea580c',
-    description: 'Promotions et étiquettes',
+    description: 'Promotions et remises',
     href: '/campagne', app: 'campaigns',
   },
   {

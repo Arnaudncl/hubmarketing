@@ -92,7 +92,7 @@
         target: '#lq',
         before: tab('etiquettes'),
         title: 'Étiquettes : ajouter un article',
-        text: 'Tapez une référence, une désignation ou un code-barres, ou scannez avec le bouton à côté.\nPour un article à gamme, scannez le code du <b>coloris</b> ou choisissez-le quand il est demandé : l’étiquette porte le nom du coloris et son propre code-barres.',
+        text: 'Tapez une référence, une désignation ou un code-barres, ou scannez avec le bouton à côté.\nPour un article à gamme, scannez le code du <b>coloris</b> ou choisissez-le quand il est demandé : l’étiquette porte le nom du coloris et son propre code-barres.\n<b>Charger une campagne</b> ajoute d’un coup tous ses articles remisés, aux prix de la campagne.',
       },
       {
         target: '.seg-formats',

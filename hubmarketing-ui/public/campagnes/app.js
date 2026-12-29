@@ -8,7 +8,6 @@ import {
 import { planImport } from './house-import.js';
 import { FORMATS, AMBIANCES, formatPriceF, sentenceCase, buildImagePrompt, buildCaptionsPrompt } from './prompts.js';
 import { CHANNELS, OBJECTIVES, allocate, defaultPhases, strategyTotals, buildStrategyPrompt, parseAiStrategy } from './strategy.js';
-import { LABEL_FORMATS, PRINT_MODES, isPromo, expandCopies, buildPrintDocument, openPrintPreview } from './labels.js';
 import {
   REPORT_GROUPS, REPORT_COLUMNS, DEFAULT_REPORT_COLUMNS, buildReportRows, reportTotals, reportColumn, sanitizeColumnKeys, moveColumn,
   CUSTOM_GROUP, NUMERIC_COLUMNS, customKey, formulaRefName, buildCustomColumns, applyCustomColumns, customTotals,
@@ -30,8 +29,6 @@ const ROT = {
 };
 const ACTIVE_KEY = 'campagnes:active:v1';
 const VIEW_KEY = 'campagnes:view:v1';
-const LABEL_MODE_KEY = 'campagnes:labels-mode:v1';
-const LABEL_PHOTO_KEY = 'campagnes:labels-photo:v1';
 const REPORT_COLS_KEY = 'campagnes:report-cols:v1';
 const FREE_KEY = 'campagnes:free-mode:v1'; // « Choisir les produits d'abord » : pas de campagne présélectionnée au chargement
 const PRESEL_KEY = 'campagnes:preselection:v1'; // sélection libre (produits choisis avant la campagne), par poste
@@ -89,7 +86,6 @@ const state = {
     custom: { columns: [], values: {}, canEdit: false, built: null }, // colonnes personnalisées partagées
   },
   depotByNo: {}, // DE_No Sage -> clé DEPOTS (ventes par magasin)
-  labels: { campaignId: '', campaign: null, list: null, loading: false, error: '', q: '', onlyPromo: true, mode: store.get(LABEL_MODE_KEY) === 'roll' ? 'roll' : 'sheet', photo: store.get(LABEL_PHOTO_KEY) !== '0', sel: {} },
 };
 const can = (perm) => !!state.me?.permissions?.includes(perm);
 // Équipe de vente : remises validées en consultation (sans marge) et étiquettes, rien d'autre.
@@ -178,16 +174,16 @@ async function logout() {
 function applyPermissions() {
   const shop = shopRole();
   const show = {
-    planner: !shop, products: !shop, creation: can('creation.ai'), publish: ['publish', 'visuals.create', 'visuals.edit', 'visuals.delete'].some(can), admin: can('admin'), labels: can('labels.print'), report: !shop,
+    planner: !shop, products: !shop, creation: can('creation.ai'), publish: ['publish', 'visuals.create', 'visuals.edit', 'visuals.delete'].some(can), admin: can('admin'), report: !shop,
   };
   document.querySelectorAll('.step-tab').forEach((b) => {
     if (b.dataset.tab in show) b.hidden = !show[b.dataset.tab];
   });
-  if (state.tab in show && !show[state.tab]) state.tab = shop ? 'labels' : 'planner';
+  if (state.tab in show && !show[state.tab]) state.tab = shop ? 'decision' : 'planner';
   document.querySelectorAll('.step-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
   // Sous-titre : seulement les étapes accessibles (un gérant s'arrête aux remises).
   $('#brandSteps').textContent = shop
-    ? 'Remises validées → Étiquettes & PLV'
+    ? 'Remises validées'
     : ['Période', 'Produits', 'Remises', ...(show.creation ? ['Création'] : []), ...(show.publish ? ['Diffusion'] : [])].join(' → ');
 }
 
@@ -253,6 +249,8 @@ async function start() {
   if (linkedId) { state.activeId = linkedId; store.set(ACTIVE_KEY, linkedId); }
   await loadCampaigns();
   const linkedTab = params.get('tab');
+  // Ancien onglet « Étiquettes & PLV » : déplacé dans House Store.
+  if (linkedTab === 'labels' && can('labels.print')) { window.location.replace(`/inventaire/?tab=etiquettes${linkedId ? `&campagne=${encodeURIComponent(linkedId)}` : ''}`); return; }
   if (linkedTab && document.querySelector(`.step-tab[data-tab="${CSS.escape(linkedTab)}"]:not([hidden])`)) switchTab(linkedTab);
   if (linkedId || linkedTab) history.replaceState(null, '', window.location.pathname);
   render();
@@ -456,7 +454,7 @@ $('#steps').addEventListener('click', (ev) => {
 function render() {
   if (!$('#login').hidden) return;
   document.querySelectorAll('.tab').forEach((t) => { t.hidden = t.id !== `tab-${state.tab}`; });
-  const renderers = { planner: renderPlanner, products: renderProducts, decision: renderDecision, creation: renderCreation, publish: renderPublish, admin: renderAdmin, labels: renderLabels, report: renderReport };
+  const renderers = { planner: renderPlanner, products: renderProducts, decision: renderDecision, creation: renderCreation, publish: renderPublish, admin: renderAdmin, report: renderReport };
   renderers[state.tab]?.();
 }
 
@@ -1166,6 +1164,7 @@ function renderDecision() {
      <button class="btn soft" data-action="export-house"><i class="fa-solid fa-file-excel" style="color:#059669"></i> Exporter XLSX House</button>
      <button class="btn soft" data-action="export-decision"><i class="fa-solid fa-table" style="color:#64748b"></i> Tableau XLSX</button>
      ${can('promotions.apply') && !locked ? '<button class="btn success" data-action="goto-promos"><i class="fa-solid fa-rocket"></i> Créer les promotions</button>' : ''}
+     ${labelsLink(c)}
      ${nextAction}`);
   const dataHtml = dataStateHtml();
   if (dataHtml) { $('#tab-decision').innerHTML = head + dataHtml; return; }
@@ -1348,7 +1347,11 @@ function campaignPicker(list) {
     ${list.map((c) => `<option value="${esc(c.id)}" ${c.id === state.activeId ? 'selected' : ''}>${esc(c.name)} · ${frDate(c.startDate)} → ${frDate(c.endDate)}</option>`).join('')}
   </select>`;
 }
-const labelCampaigns = () => state.campaigns.filter((c) => c.status !== 'draft');
+// Étiquettes : imprimées dans House Store, qui s'ouvre avec la campagne chargée (campagne validée, non terminée).
+function labelsLink(c) {
+  if (!c || !['validated', 'published'].includes(c.status) || c.endDate < todayYmd() || !can('labels.print') || state.me?.applications?.store === false) return '';
+  return `<a class="btn soft" style="text-decoration:none" data-labels-link href="/inventaire/?tab=etiquettes&campagne=${encodeURIComponent(c.id)}"><i class="fa-solid fa-tags"></i> Imprimer les étiquettes</a>`;
+}
 const NO_VALIDATED = '<div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Aucune campagne aux remises validées pour le moment. Elles apparaîtront ici dès leur validation.</div></div>';
 
 // Remises en consultation : prix, stock et remises enregistrés à la validation, sans coût ni marge.
@@ -1358,7 +1361,7 @@ function renderShopDecision() {
     <div><div class="title-row"><span class="badge slate"><i class="fa-solid fa-eye"></i> Consultation</span><h2>Remises &amp; prix promo</h2></div>
       <p>${c ? `Du ${frDate(c.startDate)} au ${frDate(c.endDate)} · ${statusBadge(c)}` : 'Prix et remises validés de la campagne.'}</p></div>
     <div class="actions">${campaignPicker(state.campaigns)}
-      ${can('labels.print') ? '<button class="btn primary" data-action="tab" data-tab="labels"><i class="fa-solid fa-tags"></i> Préparer les étiquettes</button>' : ''}</div>
+      ${labelsLink(c)}</div>
   </div>`;
   if (!c) { $('#tab-decision').innerHTML = head + NO_VALIDATED; return; }
   const needle = state.decision.q.trim().toLowerCase();
@@ -1389,135 +1392,6 @@ function renderShopDecision() {
       </tbody></table></div>
     </div>
     <p class="small muted">Prix, stock et ventes enregistrés lors de la validation des remises. Prix remisé arrondi au franc.</p>`;
-}
-
-async function loadLabels(id) {
-  state.labels = { ...state.labels, campaignId: id, campaign: null, list: null, loading: true, error: '', sel: {} };
-  try {
-    const { json } = await api(`/api/campaigns/${encodeURIComponent(id)}/labels`, { timeoutMs: 180_000 });
-    if (state.labels.campaignId !== id) return;
-    state.labels.campaign = json.campaign;
-    state.labels.list = Array.isArray(json.labels) ? json.labels : [];
-    // Aucun format coché au départ (le magasin choisit), 1 exemplaire par défaut.
-  } catch (e) {
-    if (e instanceof AuthError) return showLogin();
-    if (state.labels.campaignId === id) state.labels.error = e.message;
-  } finally {
-    if (state.labels.campaignId === id) { state.labels.loading = false; if (state.tab === 'labels') renderLabels(); }
-  }
-}
-
-function shownLabels() {
-  const { list, q, onlyPromo } = state.labels;
-  const needle = q.trim().toLowerCase();
-  return (list || []).filter((r) => (!onlyPromo || isPromo(r)) && (!needle || `${r.ref} ${r.name} ${r.family}`.toLowerCase().includes(needle)));
-}
-const labelSel = (ref) => {
-  if (!state.labels.sel[ref]) state.labels.sel[ref] = { big: false, gondole: false, copies: 1 };
-  return state.labels.sel[ref];
-};
-// Exemplaires à imprimer pour un format : nombre choisi si le format est coché, sinon 0.
-const labelQty = (r, formatId) => { const s = labelSel(r.ref); return s[formatId] ? s.copies : 0; };
-const labelCount = (rows, formatId) => rows.reduce((a, r) => a + labelQty(r, formatId), 0);
-
-function renderLabels() {
-  const el = $('#tab-labels');
-  const choices = labelCampaigns();
-  const c = getActive();
-  const head = `<div class="card head-card">
-    <div><div class="title-row"><span class="badge indigo"><i class="fa-solid fa-store"></i> Magasin</span><h2>Étiquettes promo &amp; PLV</h2></div>
-      <p>Choisissez la campagne, cochez pour chaque produit l’étiquette 7 × 20 cm et/ou l’étiquette gondole 8 × 4 cm, puis imprimez.</p></div>
-    <div class="actions">${campaignPicker(choices)}</div>
-  </div>`;
-  if (!choices.length) { el.innerHTML = head + NO_VALIDATED; return; }
-  if (!c || c.status === 'draft') {
-    el.innerHTML = `${head}<div class="notice info"><i class="fa-solid fa-circle-info"></i><div class="grow">Les étiquettes sont disponibles une fois les remises validées : choisissez une campagne validée.</div></div>`;
-    return;
-  }
-  const L = state.labels;
-  if (L.campaignId !== c.id) { loadLabels(c.id); }
-  if (L.loading || L.campaignId !== c.id) { el.innerHTML = `${head}<div class="card pad"><span class="spin"></span> Chargement des produits et des prix de la campagne…</div>`; return; }
-  if (L.error) {
-    el.innerHTML = `${head}<div class="notice error"><i class="fa-solid fa-circle-exclamation"></i><div class="grow">${esc(L.error)}</div><button class="btn sm light" data-action="labels-reload">Réessayer</button></div>`;
-    return;
-  }
-  const rows = shownLabels();
-  const nBig = labelCount(rows, 'big');
-  const nGon = labelCount(rows, 'gondole');
-  const typeBox = (r, f) => `<input type="checkbox" class="chk" ${labelSel(r.ref)[f] ? 'checked' : ''} data-input="label-type" data-ref="${esc(r.ref)}" data-format="${f}" aria-label="${esc(LABEL_FORMATS[f].label)} pour ${esc(r.name)}">`;
-  const allBox = (f) => { const on = rows.length > 0 && rows.every((r) => labelSel(r.ref)[f]); return `<input type="checkbox" class="chk" ${on ? 'checked' : ''} data-input="label-type-all" data-format="${f}" aria-label="Cocher ${esc(LABEL_FORMATS[f].label)} pour tous les produits affichés">`; };
-  el.innerHTML = `${head}
-    <div class="card">
-      <div class="tbl-head"><h3>Produits de « ${esc(c.name)} »</h3>
-        <div class="actions">
-          <label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="chk" data-input="labels-promo" ${L.onlyPromo ? 'checked' : ''}> Produits remisés uniquement</label>
-          <input type="search" class="field sm" style="width:220px" placeholder="Rechercher (réf., désignation)" value="${esc(L.q)}" data-input="labels-q" aria-label="Rechercher un produit">
-        </div></div>
-      <div class="table-wrap"><table class="tbl"><thead><tr>
-        <th>Produit</th><th class="num">Prix TTC</th><th class="num">Remise</th><th class="num">Prix remisé TTC</th>
-        <th class="ctr"><label style="display:inline-flex;gap:6px;align-items:center">${allBox('big')} Étiquette 7 × 20</label></th>
-        <th class="ctr"><label style="display:inline-flex;gap:6px;align-items:center">${allBox('gondole')} Gondole 8 × 4</label></th>
-        <th class="num">Quantité</th>
-      </tr></thead><tbody>
-        ${rows.map((r) => `<tr>
-          <td><div class="prow">${rowThumb(r.ref)}<div><div class="pname">${esc(r.name)}</div><div class="psub">${esc(r.ref)}${r.family ? ` · ${esc(r.family)}` : ''}</div></div></div></td>
-          <td class="num">${money(r.priceTtc)}</td>
-          <td class="num">${isPromo(r) ? `<span class="badge red">-${int(r.remisePct)} %</span>` : '—'}</td>
-          <td class="num price-new">${money(isPromo(r) ? r.discountedTtc : r.priceTtc)}</td>
-          <td class="ctr">${typeBox(r, 'big')}</td>
-          <td class="ctr">${typeBox(r, 'gondole')}</td>
-          <td class="num"><input type="number" class="remise-in" min="1" max="999" step="1" value="${labelSel(r.ref).copies}" data-input="label-copies" data-ref="${esc(r.ref)}" aria-label="Nombre d’exemplaires pour ${esc(r.name)}"></td>
-        </tr>`).join('') || `<tr><td colspan="7" class="empty">${(L.list || []).length ? 'Aucun produit ne correspond.' : 'Aucun produit dans cette campagne.'}</td></tr>`}
-      </tbody>
-      <tfoot><tr><td colspan="4">Total à imprimer</td><td class="ctr">${int(nBig)}</td><td class="ctr">${int(nGon)}</td><td></td></tr></tfoot>
-      </table></div>
-    </div>
-    <div class="card head-card">
-      <div><label class="lbl" for="labelsMode">Impression</label>
-        <select id="labelsMode" class="field sm" data-input="labels-mode">${Object.entries(PRINT_MODES).map(([k, l]) => `<option value="${k}" ${L.mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <p class="small muted" style="margin-top:6px">${L.mode === 'roll' ? 'Une étiquette par page, au format exact de l’étiquette.' : 'Planche A4 : 2 étiquettes 7 × 20 par page (portrait), 14 étiquettes gondole par page. Imprimez à 100 % puis découpez le long des bordures.'}</p>
-        <label class="small" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" class="chk" data-input="labels-photo" ${L.photo ? 'checked' : ''}> Photo du produit sur l’étiquette 7 × 20</label></div>
-      <div class="actions">
-        <button class="btn primary" data-action="labels-print" data-format="big" ${nBig ? '' : 'disabled'}><i class="fa-solid fa-print"></i> ${int(nBig)} étiquette(s) 7 × 20 cm</button>
-        <button class="btn primary" data-action="labels-print" data-format="gondole" ${nGon ? '' : 'disabled'}><i class="fa-solid fa-print"></i> ${int(nGon)} étiquette(s) gondole 8 × 4 cm</button>
-      </div>
-    </div>`;
-}
-
-// Code-barres CODE128 de la référence (bibliothèque servie par le serveur), redimensionnable.
-const barcodeCache = new Map();
-function barcodeSvg(ref) {
-  if (barcodeCache.has(ref)) return barcodeCache.get(ref);
-  let out = '';
-  if (typeof window.JsBarcode === 'function') {
-    try {
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      window.JsBarcode(svg, ref, { format: 'CODE128', displayValue: false, margin: 0, height: 40, width: 1.4 });
-      const w = parseFloat(svg.getAttribute('width')) || 0;
-      const h = parseFloat(svg.getAttribute('height')) || 0;
-      if (w && h) svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-      svg.setAttribute('preserveAspectRatio', 'none');
-      svg.removeAttribute('width');
-      svg.removeAttribute('height');
-      out = svg.outerHTML;
-    } catch { out = ''; }
-  }
-  barcodeCache.set(ref, out);
-  return out;
-}
-
-function printLabels(formatId) {
-  const L = state.labels;
-  if (!L.campaign) return;
-  const rows = expandCopies(shownLabels(), (r) => labelQty(r, formatId));
-  if (!rows.length) { notify('warn', 'Aucune étiquette à imprimer : indiquez au moins une quantité.'); return; }
-  const html = buildPrintDocument({
-    formatId, mode: L.mode, rows, campaign: L.campaign, logoUrl: `${window.location.origin}/campagnes/logo-house-noir.png`, barcode: barcodeSvg, photo: L.photo,
-    image: (r) => { const c = state.covers.get(r.ref); const u = r.image || (c?.status === 'ok' ? c.url : ''); return u ? new URL(u, window.location.origin).href : ''; },
-  });
-  const preview = openPrintPreview(html);
-  preview.document.getElementById('printBtn')?.addEventListener('click', () => preview.window.print());
-  api(`/api/campaigns/${encodeURIComponent(L.campaign.id)}/labels/printed`, { method: 'POST', body: { format: formatId, count: rows.length } }).catch(() => {});
 }
 
 function renderPromotionsPanel(c, noRemise) {
@@ -3055,8 +2929,6 @@ document.addEventListener('click', (ev) => {
     else d.sortKey = ''; // 3e clic : ordre d'origine
     renderDecision();
   }
-  else if (action === 'labels-print') printLabels(el.dataset.format);
-  else if (action === 'labels-reload') { state.labels.campaignId = ''; renderLabels(); }
   else if (action === 'apply-promos') applyPromotions();
   else if (action === 'validate-remises') validateRemises();
   else if (action === 'export-decision') exportDecision();
@@ -3222,17 +3094,6 @@ document.addEventListener('input', (ev) => {
     if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
   }, 200);
 });
-let labelsTimer = null;
-document.addEventListener('input', (ev) => {
-  const el = ev.target.closest('[data-input="labels-q"]');
-  if (!el) return;
-  clearTimeout(labelsTimer);
-  labelsTimer = setTimeout(() => {
-    state.labels.q = el.value; renderLabels();
-    const input = document.querySelector('[data-input="labels-q"]');
-    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
-  }, 200);
-});
 document.addEventListener('input', (ev) => {
   const el = ev.target.closest('[data-input="catalog-q"]');
   if (!el) return;
@@ -3331,20 +3192,6 @@ document.addEventListener('change', (ev) => {
     if (!cols.length) { notify('warn', 'Gardez au moins une colonne.'); el.checked = true; return; }
     setReportCols(cols); return;
   }
-  if (kind === 'label-type') { labelSel(el.dataset.ref)[el.dataset.format] = el.checked; renderLabels(); return; }
-  if (kind === 'label-type-all') {
-    for (const r of shownLabels()) labelSel(r.ref)[el.dataset.format] = el.checked;
-    renderLabels(); return;
-  }
-  if (kind === 'label-copies') {
-    labelSel(el.dataset.ref).copies = Math.max(1, Math.min(999, Math.round(Number(el.value) || 1)));
-    renderLabels();
-    document.querySelector(`[data-input="label-copies"][data-ref="${CSS.escape(el.dataset.ref)}"]`)?.focus();
-    return;
-  }
-  if (kind === 'labels-promo') { state.labels.onlyPromo = el.checked; renderLabels(); return; }
-  if (kind === 'labels-photo') { state.labels.photo = !!el.checked; store.set(LABEL_PHOTO_KEY, el.checked ? '1' : '0'); return; }
-  if (kind === 'labels-mode') { state.labels.mode = el.value === 'roll' ? 'roll' : 'sheet'; store.set(LABEL_MODE_KEY, state.labels.mode); renderLabels(); return; }
   if (kind === 'import-opt') { readImportForm(); renderImport(); return; }
   if (kind === 'cov-default' || kind === 'cov-cat') {
     const d = state.coverageDraft;

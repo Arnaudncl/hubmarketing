@@ -2575,6 +2575,7 @@ app.use('/api/inventaire', createInventoryRouter({
   scopedDatabase: () => scopedSageDatabase(),
   sageApi: sageStockApi,
   sageSalesApi: createSageSalesClient({ baseUrl: String(process.env.SAGE_SALES_API_URL || SAGE_STOCK_API_URL) }),
+  campaignLabelPrices: (id) => campaignsRouter.labelPrices(id),
   // Godex G300 du magasin (partagée par Caisse7, port RAW 9100) : étiquettes code-barres imprimées par le serveur.
   labelPrinter: String(process.env.GODEX_PRINTER_HOST ?? '192.168.21.123').trim()
     ? { host: String(process.env.GODEX_PRINTER_HOST ?? '192.168.21.123').trim(), port: Number(process.env.GODEX_PRINTER_PORT) || 9100, name: 'Godex G300' }
@@ -2899,24 +2900,20 @@ if (WEB_DIST_AVAILABLE) {
     return sendWebDistFile(res, absolutePath, { cache: true });
   };
 
+  const MOVED_TO_STORE = { inventory: '/inventaire/?tab=inventaires', labels: '/inventaire/?tab=etiquettes' };
   app.get('/app', (_req, res) => {
     sendWebIndex(_req, res);
   });
   app.get('/app/index.html', (_req, res) => {
     sendWebIndex(_req, res);
   });
-  app.get('/app/', (_req, res) => {
-    sendWebIndex(_req, res);
+  app.get('/app/', (req, res) => {
+    // Inventaire mobile et Étiquettes ont quitté House Insight : anciens raccourcis renvoyés vers House Store.
+    const moved = MOVED_TO_STORE[String(req.query.standalone || '').toLowerCase()];
+    if (moved) return res.redirect(302, moved);
+    return sendWebIndex(req, res);
   });
-  app.get('/inventory', (_req, res) => {
-    res.redirect(302, '/app/?standalone=inventory');
-  });
-  app.get('/inventory/', (_req, res) => {
-    res.redirect(302, '/app/?standalone=inventory');
-  });
-  app.get(/^\/inventory\/.+$/, (_req, res) => {
-    res.redirect(302, '/app/?standalone=inventory');
-  });
+  app.get(/^\/inventory(\/.*)?$/, (_req, res) => res.redirect(302, MOVED_TO_STORE.inventory));
   app.get('/app/vite.svg', (req, res) => {
     sendWebAsset(req, res);
   });

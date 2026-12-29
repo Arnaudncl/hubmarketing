@@ -207,11 +207,12 @@ export const sanitizeLabelLines = (lines) => {
     const degriffe = noPrice ? null : sanitizeDegriffe(l?.degriffe);
     const standard = !noPrice && !degriffe && l?.standard === true; // prix de base, hors promotion
     const gammeNo = Math.max(0, Math.trunc(num(l?.gammeNo))); // coloris d'un article à gamme
-    const key = `${gammeNo}|${noPrice ? `${ref}|np` : degriffe ? `${ref}|${degriffe.mode}|${degriffe.value}${degriffe.expo ? '|expo' : ''}` : standard ? `${ref}|std` : ref}`;
+    const campaignId = noPrice ? '' : String(l?.campaignId || '').slice(0, 80); // prix d'une campagne validée
+    const key = `${campaignId}|${gammeNo}|${noPrice ? `${ref}|np` : degriffe ? `${ref}|${degriffe.mode}|${degriffe.value}${degriffe.expo ? '|expo' : ''}` : standard ? `${ref}|std` : ref}`;
     const prev = out.get(key);
-    out.set(key, { ref, gammeNo, degriffe, noPrice, standard, qty: clamp((prev?.qty || 0) + qty, 0, MAX_PER_REF) });
+    out.set(key, { ref, gammeNo, campaignId, degriffe, noPrice, standard, qty: clamp((prev?.qty || 0) + qty, 0, MAX_PER_REF) });
   }
-  const rows = [...out.values()].map(({ ref, gammeNo, qty, degriffe, noPrice, standard }) => ({ ref, qty, ...(gammeNo ? { gammeNo } : {}), ...(noPrice ? { noPrice } : degriffe ? { degriffe } : standard ? { standard } : {}) }));
+  const rows = [...out.values()].map(({ ref, gammeNo, campaignId, qty, degriffe, noPrice, standard }) => ({ ref, qty, ...(gammeNo ? { gammeNo } : {}), ...(campaignId ? { campaignId } : {}), ...(noPrice ? { noPrice } : degriffe ? { degriffe } : standard ? { standard } : {}) }));
   const total = rows.reduce((s, r) => s + r.qty, 0);
   return { rows, total, tooMany: total > MAX_COPIES };
 };

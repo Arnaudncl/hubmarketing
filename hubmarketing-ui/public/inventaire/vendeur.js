@@ -14,6 +14,7 @@ import {
 import { applyDegriffe, isDegriffe } from '/campagnes/labels.js';
 import { findArticles, startCatalog, catalogInfo, onCatalogChange, searchCatalog, catalogArticle } from './catalog.js';
 import { ApiError } from './common.js';
+import { listCampaigns, readCampaign, logCampaignPrint, mergeCampaign, withCampaignPrice, isUpcoming, isOver } from './campaign-labels.js';
 import {
   newOpId, applyLocal, rebase, createQueue, flushOps, saveInventory, loadInventory, dropInventory, saveList, loadList,
 } from './count-queue.js';
@@ -1110,17 +1111,86 @@ function openDegriffe(i) {
   setTimeout(() => el.querySelector('#degValue')?.focus(), 50);
 }
 // Prix et promotion Sage du jour pour chaque article de la liste (elle peut avoir été remplie avant la promo).
+// Ligne d'une campagne : prix relu dans la campagne ; campagne terminée ou article retiré, retour au prix Sage.
 async function refreshLabelPrices(rows) {
-  const fresh = await Promise.all(rows.map(async (l) => {
-    try {
-      const a = (await findArticles(l.ref)).rows.find((r) => r.ref === l.ref);
-      return a ? { ...l, ...colorisFields(l.gammeNo && a.gammes?.find((g) => g.no === l.gammeNo)), name: a.name, family: a.family, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true } : l;
-    } catch { return l; }
-  }));
-  for (const f of fresh) for (const l of state.labels.filter((x) => x.ref === f.ref)) Object.assign(l, { name: f.name, family: f.family, priceTtc: f.priceTtc, remisePct: f.remisePct, discountedTtc: f.discountedTtc, clearance: f.clearance });
+  const articles = new Map();
+  const refs = [...new Set(rows.map((l) => l.ref))];
+  const worker = async () => {
+    for (let ref = refs.shift(); ref; ref = refs.shift()) {
+      try { articles.set(ref, (await findArticles(ref)).rows.find((r) => r.ref === ref)); } catch { /* prix de la liste */ }
+    }
+  };
+  const campaigns = new Map(); // id -> campagne relue, null si terminée ; absente : non relue (réseau), prix gardés
+  const readAll = [...new Map(rows.filter((l) => l.campaign).map((l) => [l.campaign.id, l.campaign])).values()].map(async (c) => {
+    if (isOver(c)) { campaigns.set(c.id, null); return; }
+    try { campaigns.set(c.id, await readCampaign(c.id)); } catch (e) { if (e.status === 404) campaigns.set(c.id, null); }
+  });
+  await Promise.all([...Array.from({ length: 6 }, worker), ...readAll]);
+  let reverted = 0;
+  const fresh = (l) => {
+    const a = articles.get(l.ref);
+    const sage = a ? { ...l, ...colorisFields(l.gammeNo && a.gammes?.find((g) => g.no === l.gammeNo)), name: a.name, family: a.family } : l;
+    if (l.campaign) {
+      if (!campaigns.has(l.campaign.id)) return sage;
+      const read = campaigns.get(l.campaign.id);
+      const row = read?.labels.find((r) => r.ref === l.ref && r.remisePct > 0);
+      if (row) return withCampaignPrice(sage, read.campaign, row);
+      if (!a) return l; // prix Sage inconnu : rien à mettre à la place
+      reverted += 1;
+    }
+    const { campaign: _campaign, ...rest } = sage;
+    return a ? { ...rest, priceTtc: a.priceTtc, remisePct: a.remisePct, discountedTtc: a.discountedTtc, clearance: a.clearance === true } : l;
+  };
+  const done = rows.map(fresh);
+  if (reverted) toast('Campagne terminée ou modifiée : prix Sage du jour repris pour les articles concernés.', 'err');
+  const printed = new Set(rows.map((l) => l.ref));
+  // Mêmes objets conservés : l'aperçu et l'impression Godex les suivent.
+  for (const l of state.labels) {
+    if (!printed.has(l.ref)) continue;
+    const next = fresh(l);
+    if (!next.campaign) delete l.campaign;
+    Object.assign(l, next);
+  }
   save(LABELS_KEY, state.labels);
   if (state.tab === 'etiquettes') renderLabels();
-  return fresh;
+  return done;
+}
+// ── Charger une campagne : tous ses articles remisés d'un coup, aux prix validés ──
+async function loadCampaignLabels(id, { onlyPromo = true } = {}) {
+  const read = await readCampaign(id);
+  const { labels, added, updated } = mergeCampaign(state.labels, read, { onlyPromo });
+  state.labels = labels;
+  saveLabels();
+  if (state.tab === 'etiquettes') renderLabels();
+  if (!added && !updated) toast(`${read.campaign.name} : aucun article remisé dans cette campagne.`, 'err');
+  else toast(`${read.campaign.name} : ${added} article(s) ajouté(s)${updated ? `, ${updated} mis au prix de la campagne` : ''}`);
+}
+async function chooseCampaign() {
+  const m = modal({ title: 'Charger une campagne', body: '<p class="muted small" style="margin:0" role="status">Lecture des campagnes…</p>', foot: '<button class="btn soft" data-close>Annuler</button>' });
+  const body = m.el.querySelector('.modal-body');
+  let list;
+  try { list = await listCampaigns(); } catch (e) { body.innerHTML = `<p style="margin:0">${esc(e.message)}</p>`; return; }
+  if (!list.length) { body.innerHTML = '<p style="margin:0">Aucune campagne en cours ou à venir. Une campagne apparaît ici dès que ses remises sont validées.</p>'; return; }
+  body.innerHTML = `<p class="muted small" style="margin:0 0 10px">Ses articles s’ajoutent à la liste, une étiquette chacun, aux prix de la campagne.</p>
+    <div class="lq-results">${list.map((c) => `<button type="button" data-campaign="${esc(c.id)}"><span class="grow"><b>${esc(c.name)}</b><span class="muted small">Du ${frDate(c.startDate)} au ${frDate(c.endDate)}${isUpcoming(c) ? ' · à venir' : ''}</span><small>${c.discounted} article(s) remisé(s) sur ${c.products}</small></span><i class="fa-solid fa-plus"></i></button>`).join('')}</div>
+    <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="campAll"> Ajouter aussi les articles sans remise</label>`;
+  body.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-campaign]');
+    if (!b || b.disabled) return;
+    const buttons = body.querySelectorAll('[data-campaign]');
+    buttons.forEach((x) => { x.disabled = true; });
+    try { await loadCampaignLabels(b.dataset.campaign, { onlyPromo: !body.querySelector('#campAll').checked }); m.close(); }
+    catch (err) { toast(err.message, 'err'); buttons.forEach((x) => { x.disabled = false; }); }
+  });
+}
+const campaignChip = (l) => (l.campaign ? `<span class="chip ${isUpcoming(l.campaign) ? 'amber' : 'blue'}" style="margin-left:6px;white-space:normal">${esc(l.campaign.name)}${isUpcoming(l.campaign) ? ` · dès le ${frDate(l.campaign.startDate)}` : ''}</span>` : '');
+// Une ligne par campagne de la liste : période de validité des prix imprimés.
+const campaignNotes = () => [...new Map(state.labels.filter((l) => l.campaign && !l.degriffe).map((l) => [l.campaign.id, l.campaign])).values()]
+  .map((c) => `<p class="small" style="margin:8px 0 0"><b>${esc(c.name)}</b> : prix de la campagne, valables du ${frDate(c.startDate)} au ${frDate(c.endDate)}.${isUpcoming(c) ? ` Ne posez pas ces étiquettes avant le ${frDate(c.startDate)}.` : ''}</p>`).join('');
+function logCampaignLabels(rows) {
+  const counts = new Map();
+  for (const l of rows) if (l.campaign) counts.set(l.campaign.id, (counts.get(l.campaign.id) || 0) + (Number(l.qty) || 0));
+  for (const [id, n] of counts) if (n) logCampaignPrint(id, n).catch(() => {});
 }
 // Bouton étiquette d'une fiche Stock : imprimer tout le stock ou choisir la quantité.
 // L'impression Godex est limitée à 99 étiquettes par référence (serveur).
@@ -1189,7 +1259,7 @@ const choicesText = (l) => {
 const godexLines = (items) => items.flatMap((l) => {
   const c = labelChoices(l);
   return ['', 'std', 'np'].map((k) => ({ k, qty: c.filter((x) => x === k).length })).filter((x) => x.qty)
-    .map(({ k, qty }) => ({ ref: l.ref, ...(l.gammeNo ? { gammeNo: l.gammeNo } : {}), qty, ...(k === 'np' ? { noPrice: true } : l.degriffe ? { degriffe: l.degriffe } : k === 'std' ? { standard: true } : {}) }));
+    .map(({ k, qty }) => ({ ref: l.ref, ...(l.gammeNo ? { gammeNo: l.gammeNo } : {}), qty, ...(l.campaign && k !== 'np' ? { campaignId: l.campaign.id } : {}), ...(k === 'np' ? { noPrice: true } : l.degriffe ? { degriffe: l.degriffe } : k === 'std' ? { standard: true } : {}) }));
 });
 // Aperçu Godex : pastilles et choix global repris dans la liste, puis impression telle qu'affichée.
 function previewGodex() {
@@ -1242,6 +1312,7 @@ function renderLabels() {
       <div class="search"><i class="fa-solid fa-magnifying-glass"></i><input id="lq" class="field" type="search" placeholder="Ajouter : réf., désignation ou code-barres" autocomplete="off" enterkeyhint="search" aria-label="Ajouter un article" aria-controls="lqResults" aria-autocomplete="list"></div>
       <button class="btn primary square" data-act="scan-label" aria-label="Scanner"><i class="fa-solid fa-barcode"></i></button>
     </div>
+    <button class="btn soft" data-act="load-campaign"><i class="fa-solid fa-tags"></i> Charger une campagne</button>
     <div id="lqResults" class="lq-results" role="listbox" aria-label="Articles trouvés" hidden></div>
     <div class="card">
       <label class="lbl">Format</label>
@@ -1257,11 +1328,12 @@ function renderLabels() {
       <p class="muted small" style="margin:8px 0 0"><i class="fa-solid fa-server"></i> Étiquettes code-barres : toujours imprimées par le serveur sur la Godex G300 du magasin, sans pilote.</p>` : ''}
       ${o.mode === 'sheet' && state.me?.printer ? `<p class="small printer-note"><i class="fa-solid fa-print"></i><span>Imprimée sur <b>${esc(state.me.printer.name)}</b> (${esc(state.me.printer.paper || 'A4')}) depuis l’aperçu, sans fenêtre d’impression.</span></p>` : ''}
       <p class="muted small" style="margin:10px 0 0">Prix TTC Sage ; promotion Sage en cours appliquée automatiquement.</p>
+      ${campaignNotes()}
     </div>
     ${state.labels.length ? state.labels.map((l, i) => `
       <article class="item${l.degriffe ? ` item-deg${l.degriffe.expo ? ' item-expo' : ''}` : ''}">
         <div class="row between" style="align-items:flex-start">
-          <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.gammeLabel ? `<span class="chip blue" style="margin-left:6px">${esc(l.gammeLabel)}</span>` : ''}${l.gammeNo && !l.code ? '<span class="chip red" style="margin-left:6px">Coloris sans code-barres</span>' : ''}${l.degriffe ? `<span class="deg-badge">${degriffeName(l.degriffe)} ${esc(degriffeText(l.degriffe))}</span>` : ''}${labelFmtOf(l) === 'barcode' && choicesText(l) ? `<span class="tag" style="margin-left:6px">${esc(choicesText(l))}</span>` : ''}<h3>${esc(l.name)}</h3></div>
+          <div class="grow"><span class="tag">${esc(l.ref)}</span>${l.gammeLabel ? `<span class="chip blue" style="margin-left:6px">${esc(l.gammeLabel)}</span>` : ''}${l.gammeNo && !l.code ? '<span class="chip red" style="margin-left:6px">Coloris sans code-barres</span>' : ''}${l.degriffe ? `<span class="deg-badge">${degriffeName(l.degriffe)} ${esc(degriffeText(l.degriffe))}</span>` : campaignChip(l)}${labelFmtOf(l) === 'barcode' && choicesText(l) ? `<span class="tag" style="margin-left:6px">${esc(choicesText(l))}</span>` : ''}<h3>${esc(l.name)}</h3></div>
           <div class="price">${l.degriffe ? degriffePriceHtml(l) : priceHtml(l)}</div>
         </div>
         ${o.mode === 'sheet' ? `<label class="item-format"><span>Format</span>
@@ -1274,7 +1346,7 @@ function renderLabels() {
           <button class="btn sm ${l.degriffe ? 'deg-on' : 'soft'}" data-act="ldeg" data-i="${i}" aria-label="Dégriffé ou modèle d’expo : remise sur cet article">${l.degriffe ? `${degriffeName(l.degriffe)} ✓` : 'Dégriffé / Expo'}</button></div>
           <div class="qty"><button data-act="lminus" data-i="${i}" aria-label="Moins">−</button><input type="number" min="0" inputmode="numeric" value="${l.qty}" data-act="lqty" data-i="${i}" aria-label="Nombre d'étiquettes"><button data-act="lplus" data-i="${i}" aria-label="Plus">+</button></div>
         </div>
-      </article>`).join('') : '<div class="empty"><i class="fa-solid fa-tag"></i>Cherchez un article ci-dessus (réf., désignation ou code-barres), scannez-le, ou ajoutez-le depuis Stock.</div>'}
+      </article>`).join('') : '<div class="empty"><i class="fa-solid fa-tag"></i>Cherchez un article ci-dessus (réf., désignation ou code-barres), scannez-le, ajoutez-le depuis Stock ou chargez une campagne.</div>'}
     ${state.labels.length ? `<div class="card dark print-bar">
       <button class="btn primary print-main" data-act="print" ${godexBusy ? 'disabled' : ''}><i class="fa-solid ${godexBusy ? 'fa-spinner fa-spin' : 'fa-print'}"></i> ${godexBusy ? 'Envoi…' : `Imprimer ${total} étiquette${total > 1 ? 's' : ''}`}</button>
       ${(() => { const g = godexItems().reduce((n, l) => n + (Number(l.qty) || 0), 0); return g && g < total ? `<p class="print-split">Dont ${g} code-barres sur la Godex, le reste ${state.me?.printer && state.labelOpt.mode === 'sheet' ? `sur ${esc(state.me.printer.name)}` : 'dans l’aperçu'}.</p>` : ''; })()}
@@ -1497,6 +1569,7 @@ view.addEventListener('click', (e) => {
   else if (act === 'lphoto') { state.labelOpt.photo = b.dataset.v === '1'; save(LABELS_OPT_KEY, state.labelOpt); renderLabels(); }
   else if (act === 'lmode') { state.labelOpt.mode = b.dataset.v; save(LABELS_OPT_KEY, state.labelOpt); renderLabels(); }
   else if (act === 'lplus' || act === 'lminus') { const l = state.labels[i]; l.qty = Math.max(0, (Number(l.qty) || 0) + (act === 'lplus' ? 1 : -1)); saveLabels(); renderLabels(); }
+  else if (act === 'load-campaign') chooseCampaign();
   else if (act === 'ldeg') openDegriffe(i);
   else if (act === 'ldel') { state.labels.splice(i, 1); saveLabels(); renderLabels(); }
   else if (act === 'lclear') {
@@ -1509,6 +1582,7 @@ view.addEventListener('click', (e) => {
     const godex = godexItems();
     // Aperçu d'abord (fenêtre ouverte pendant le geste), puis envoi des code-barres à la Godex.
     if (others.length || !godex.length) printLabels({ rows: others, formatId: state.labelOpt.formatId, mode: state.labelOpt.mode, roll: barcodeRoll(), photo: state.labelOpt.photo !== false, refresh: refreshLabelPrices, printer: state.me?.printer || null });
+    logCampaignLabels(others);
     if (godex.length) printOnGodex(godex);
   }
   // Aperçu des étiquettes code-barres envoyées à la Godex (une par étiquette, au format du rouleau).
@@ -1644,8 +1718,14 @@ document.addEventListener('keydown', (e) => {
   // Lien d'un email : ouvre la demande d'ajout (direction : écran de contrôle ; vendeur : détail).
   const additionId = query.get('addition');
   if (!hasStore || (requested === 'inventaires' && hasInventory)) state.tab = 'inventaires';
-  else if (requested === 'dock' && hasStore) state.tab = 'dock';
+  else if (['dock', 'etiquettes'].includes(requested) && hasStore) state.tab = requested;
   setTab(state.tab);
+  // Lien « Imprimer les étiquettes » de Campagnes : la campagne est chargée à l'ouverture.
+  const campaignId = query.get('campagne');
+  if (campaignId && state.tab === 'etiquettes') {
+    history.replaceState(null, '', `${location.pathname}?tab=etiquettes`);
+    loadCampaignLabels(campaignId).catch((e) => toast(e.message, 'err'));
+  }
   if (additionId && hasInventory) {
     history.replaceState(null, '', location.pathname);
     if (isDirection) { directionTab.openAdditionNext(additionId); setTab('direction'); } else showAddition(additionId);

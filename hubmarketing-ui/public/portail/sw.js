@@ -6,7 +6,7 @@ const SHELL_CACHE = 'house-store-shell-v2';
 const SHELL_PREFIXES = ['/inventaire/', '/portail/', '/chat/widget.js', '/campagnes/labels.js', '/campagnes/prompts.js', '/campagnes/vendor/', '/manifest.webmanifest'];
 // Copiés dès l'installation : la page qui enregistre le service worker a déjà chargé ses fichiers sans lui.
 const SHELL_FILES = [
-  '/inventaire/', '/inventaire/vendeur.js', '/inventaire/common.js', '/inventaire/catalog.js', '/inventaire/catalog-search.js', '/inventaire/count-queue.js',
+  '/inventaire/', '/inventaire/vendeur.js', '/inventaire/common.js', '/inventaire/catalog.js', '/inventaire/catalog-search.js', '/inventaire/count-queue.js', '/inventaire/campaign-labels.js',
   '/inventaire/sales.js', '/inventaire/direction-mobile.js', '/inventaire/additions-ui.js', '/inventaire/dock.js',
   '/inventaire/reference-ui.js', '/inventaire/tour-store.js', '/inventaire/vendor/icons.js', '/inventaire/vendor/reference.css',
   '/inventaire/styles.css', '/inventaire/reference-skin.css', '/inventaire/desktop.css',

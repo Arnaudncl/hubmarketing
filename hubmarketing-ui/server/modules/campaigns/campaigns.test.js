@@ -764,7 +764,8 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
   access.setPassword('vendeur.a', pwd, 'test');
   const campaigns = createCampaignStore({ dataDir: dir });
   const snapshot = { priceTtc: 100000, discountedTtc: 70000, costHt: 40000, marginPct: 55, discountedMarginPct: 35, stock: 4, sales3m: 2, rotation: 0.5 };
-  const validated = campaigns.create({ name: 'Soldes', startDate: '2026-11-01', endDate: '2026-11-30', status: 'validated', notes: '', items: [{ ref: 'A1', name: 'Canapé', remisePct: 30, snapshot }] }, 'test');
+  const validated = campaigns.create({ name: 'Soldes', startDate: '2026-11-01', endDate: '2099-11-30', status: 'validated', notes: '', items: [{ ref: 'A1', name: 'Canapé', remisePct: 30, snapshot }] }, 'test');
+  const ended = campaigns.create({ name: 'Finie', startDate: '2020-01-01', endDate: '2020-01-31', status: 'validated', notes: '', items: [{ ref: 'A1', name: 'Canapé', remisePct: 50, snapshot }] }, 'test');
   campaigns.patchInternal(validated.id, { strategy: { budget: 500000 } });
   const draft = campaigns.create({ name: 'Brouillon', startDate: '2026-12-01', endDate: '2026-12-31', status: 'draft', notes: '', items: [{ ref: 'B2', name: 'Lampe', remisePct: 10, snapshot }] }, 'test');
   const app = express();
@@ -787,24 +788,29 @@ test('équipe de vente : campagnes validées seulement, sans coût ni marge, ét
     assert.deepEqual(me.permissions.sort(), ['dock.cancel', 'dock.create', 'dock.scan', 'dock.ship', 'dock.validate', 'hflow', 'inventory.additions', 'inventory.count', 'inventory.uncount', 'labels.print', 'sales.checkout', 'sales.create', 'sales.send', 'view']);
     const listText = await (await call('/')).text();
     const list = JSON.parse(listText).campaigns;
-    assert.deepEqual(list.map((c) => c.name), ['Soldes']);
+    assert.deepEqual(list.map((c) => c.name).sort(), ['Finie', 'Soldes']);
+    list.sort((a) => (a.name === 'Soldes' ? -1 : 1));
     assert.equal(list[0].items[0].remisePct, 30); // les remises restent visibles
     assert.equal(list[0].items[0].snapshot.discountedTtc, 70000);
     for (const hidden of ['costHt', 'marginPct', 'discountedMarginPct', 'strategy']) assert.ok(!listText.includes(hidden), hidden);
     assert.ok(!(await (await call(`/${validated.id}`)).text()).includes('costHt'));
     assert.equal((await call(`/${draft.id}`)).status, 404);
-    assert.equal((await call(`/${draft.id}/labels`)).status, 404);
+    // Étiquettes : ni brouillon, ni campagne terminée.
+    for (const c of [draft, ended]) assert.equal((await call(`/labels/campaigns/${c.id}`)).status, 404);
+    assert.deepEqual((await (await call('/labels/campaigns')).json()).campaigns.map((c) => [c.name, c.products, c.discounted]), [['Soldes', 1, 1]]);
+    assert.equal(await router.labelPrices(ended.id), null);
+    assert.equal((await router.labelPrices(validated.id)).prices.get('A1').discountedTtc, 70000);
     assert.equal((await call(`/${validated.id}`, { method: 'PUT', body: JSON.stringify({ status: 'done' }) })).status, 403);
     assert.equal((await call(`/${validated.id}/items/add`, { method: 'POST', body: JSON.stringify({ items: [{ ref: 'Z' }] }) })).status, 403);
     assert.equal((await call('/admin/access')).status, 403);
-    const labelsRes = await call(`/${validated.id}/labels`);
+    const labelsRes = await call(`/labels/campaigns/${validated.id}`);
     const labelsText = await labelsRes.text();
     assert.equal(labelsRes.status, 200);
     assert.ok(!labelsText.includes('costHt') && !labelsText.includes('arginPct'));
     const { labels } = JSON.parse(labelsText);
     assert.deepEqual(labels.map((l) => [l.ref, l.priceTtc, l.remisePct, l.discountedTtc]), [['A1', 100000, 30, 70000]]);
-    assert.equal((await call(`/${validated.id}/labels/printed`, { method: 'POST', body: JSON.stringify({ format: 'gondole', count: 3 }) })).status, 200);
-    assert.ok(access.activity(5).some((a) => a.action === 'Étiquettes préparées' && a.detail === '3 gondole 8×4 cm'));
+    assert.equal((await call(`/labels/campaigns/${validated.id}/printed`, { method: 'POST', body: JSON.stringify({ count: 3 }) })).status, 200);
+    assert.ok(access.activity(5).some((a) => a.action === 'Étiquettes préparées' && a.detail === '3 étiquette(s) depuis House Store'));
     // Contrôle global de l'API : pas de lecture des données Sage brutes (prix d'achat).
     const req = { headers: { cookie } };
     assert.equal(router.sessionUser(req), 'vendeur.a');

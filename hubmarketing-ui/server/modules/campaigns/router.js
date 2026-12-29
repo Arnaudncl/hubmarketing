@@ -221,9 +221,9 @@ export function createCampaignsRouter({
     const session = { username };
     // Messagerie : ouverte à tout compte actif, quelles que soient ses applications (filtrage des fils de campagne dans le routeur chat).
     const chatPath = req.path === '/chat' || req.path.startsWith('/chat/');
-    // Données des étiquettes (photo, caractéristiques, QR) : ouvertes aux comptes qui impriment des étiquettes
+    // Données des étiquettes (photo, caractéristiques, QR, prix des campagnes validées) : ouvertes aux comptes qui impriment des étiquettes
     // depuis l'app magasin, même sans l'application Campagnes (vendeurs). Le droit labels.print est vérifié par la route.
-    const labelsPath = req.path === '/labels/extras' && who?.permissions?.has('labels.print');
+    const labelsPath = /^\/labels\/(extras$|campaigns(\/|$))/.test(req.path) && who?.permissions?.has('labels.print');
     if (!who || (!['/me','/me/password'].includes(req.path) && !chatPath && !labelsPath && !who.permissions.has('admin') && (!canAccessApp(who, 'campaigns') || !who.permissions.has('view')))) {
       return res.status(403).json({
         code: 'CAMPAIGNS_FORBIDDEN',
@@ -289,7 +289,7 @@ export function createCampaignsRouter({
 
   router.get('/me', (req, res) => {
     const u = req.campaignUser;
-    res.json({ username: u.username, displayName: u.displayName || '', role: u.role, roleLabel: u.roleLabel, menus: u.menus || null, permissions: [...u.permissions] });
+    res.json({ username: u.username, displayName: u.displayName || '', role: u.role, roleLabel: u.roleLabel, menus: u.menus || null, permissions: [...u.permissions], applications: effectiveApplications(u) });
   });
   // Changement de son propre mot de passe (compte House Insight) : l'ancien est exigé.
   router.post('/me/password', (req, res) => {
@@ -1095,35 +1095,51 @@ export function createCampaignsRouter({
       res.json({ items });
     } catch (e) { res.status(500).json({ error: `Lecture des produits impossible : ${e.message}` }); }
   });
-  router.get('/:id/labels', need('labels.print', LABELS_DENIED), async (req, res) => {
-    const campaign = store.get(req.params.id);
-    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
-    if (!storeVisible(campaign)) return res.status(409).json({ error: 'Les étiquettes sont disponibles une fois les remises validées.' });
+  // Étiquettes d'une campagne, imprimées depuis House Store (/inventaire, onglet Étiquettes) : prix validés,
+  // même avant le début de la promotion Sage. Ni brouillon, ni campagne terminée. Ni coût ni marge.
+  const labelCampaign = (id) => {
+    const c = store.get(id);
+    return c && ['validated', 'published'].includes(c.status) && c.endDate >= todayYmdOf(new Date()) ? c : null;
+  };
+  const labelRows = (campaign) => {
+    const priced = new Set((campaign.items || []).filter((i) => Number.isFinite(i.snapshot?.priceTtc)).map((i) => i.ref));
+    // Prix enregistré à la validation ; à défaut, prix Sage du jour.
+    return campaignRows(campaign, async (ref) => {
+      const price = priced.has(ref) ? 0 : Number((await fetchLabelProduct(ref))?.price || 0);
+      return price > 0 ? { price: Math.round(price) } : null;
+    });
+  };
+  const campaignHead = (c) => ({ id: c.id, name: c.name, startDate: c.startDate, endDate: c.endDate });
+  const LABEL_CAMPAIGN_GONE = 'Cette campagne n’est pas disponible pour les étiquettes : remises non validées, campagne terminée ou supprimée.';
+  router.get('/labels/campaigns', need('labels.print', LABELS_DENIED), (_req, res) => {
     try {
-      const details = new Map();
-      const clearance = await readClearance();
-      const rows = await campaignRows(campaign, async (ref) => {
-        const p = await fetchLabelProduct(ref);
-        details.set(ref, p || {});
-        const price = Number(p?.price || 0);
-        return p ? { price: price > 0 ? Math.round(price) : null, family: p.collection && p.collection !== 'Collection House' ? p.collection : '' } : null;
-      });
-      const labels = await Promise.all(rows.map(async (r) => ({
-        ref: r.ref, name: r.name, family: r.family, priceTtc: r.priceTtc, remisePct: r.remisePct, discountedTtc: r.discountedTtc,
-        ...(await labelExtras(r.ref, details.get(r.ref) || {}, clearance)),
-      })));
-      res.json({ campaign: { id: campaign.id, name: campaign.name, startDate: campaign.startDate, endDate: campaign.endDate, status: campaign.status }, labels });
+      const campaigns = store.list().map((c) => labelCampaign(c.id)).filter(Boolean)
+        .sort((a, b) => a.startDate.localeCompare(b.startDate))
+        .map((c) => ({ ...campaignHead(c), products: (c.items || []).length, discounted: (c.items || []).filter((i) => i.remisePct > 0).length }));
+      res.json({ campaigns });
+    } catch (e) { res.status(500).json({ error: `Lecture des campagnes impossible : ${e.message}` }); }
+  });
+  router.get('/labels/campaigns/:campaignId', need('labels.print', LABELS_DENIED), async (req, res) => {
+    try {
+      const campaign = labelCampaign(req.params.campaignId);
+      if (!campaign) return res.status(404).json({ error: LABEL_CAMPAIGN_GONE });
+      const labels = (await labelRows(campaign)).map(({ ref, name, priceTtc, remisePct, discountedTtc }) => ({ ref, name, priceTtc, remisePct, discountedTtc }));
+      res.json({ campaign: campaignHead(campaign), labels });
     } catch (e) { res.status(500).json({ error: `Lecture des produits impossible : ${e.message}` }); }
   });
-  // Trace dans le journal (tableau de bord de l'administrateur) : qui a imprimé quoi.
-  router.post('/:id/labels/printed', need('labels.print', LABELS_DENIED), (req, res) => {
-    const campaign = store.get(req.params.id);
-    if (!campaign) return res.status(404).json({ error: 'Campagne introuvable.' });
-    const format = req.body?.format === 'gondole' ? 'gondole 8×4 cm' : 'étiquette 7×20 cm';
+  // Trace dans le journal (tableau de bord de l'administrateur) : qui a préparé quoi.
+  router.post('/labels/campaigns/:campaignId/printed', need('labels.print', LABELS_DENIED), (req, res) => {
+    const campaign = labelCampaign(req.params.campaignId);
+    if (!campaign) return res.status(404).json({ error: LABEL_CAMPAIGN_GONE });
     const count = Math.max(0, Math.min(10_000, Math.round(Number(req.body?.count) || 0)));
-    log(req, 'Étiquettes préparées', campaign, `${count} ${format}`);
+    log(req, 'Étiquettes préparées', campaign, `${count} étiquette(s) depuis House Store`);
     res.json({ ok: true });
   });
+  // Impression Godex (module Inventaire) : { campaign, prices: Map(ref -> ligne) }, ou null si indisponible.
+  router.labelPrices = async (id) => {
+    const campaign = labelCampaign(id);
+    return campaign ? { campaign: campaignHead(campaign), prices: new Map((await labelRows(campaign)).map((r) => [String(r.ref).toUpperCase(), r])) } : null;
+  };
 
   router.get('/:id/export.zip', need('admin', 'Le dossier de campagne est réservé à l’administrateur.'), async (req, res) => {
     const campaign = store.get(req.params.id);

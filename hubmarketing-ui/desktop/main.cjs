@@ -498,13 +498,6 @@ const MODULE_WINDOW_CONFIG = {
     minWidth: 1200,
     minHeight: 760,
   },
-  labels: {
-    title: "Étiquettes — House Insight",
-    width: 1480,
-    height: 920,
-    minWidth: 1120,
-    minHeight: 740,
-  },
   "template-gen": {
     title: "Template Generator — House Insight",
     width: 1440,
@@ -512,14 +505,12 @@ const MODULE_WINDOW_CONFIG = {
     minWidth: 1100,
     minHeight: 700,
   },
-  inventory: {
-    title: "Inventaire — House Insight",
-    width: 1280,
-    height: 880,
-    minWidth: 900,
-    minHeight: 640,
-  },
 };
+
+// Inventaire et étiquettes : House Store, dans le navigateur (compte et caméra du poste).
+function openHouseStore(tab) {
+  shell.openExternal(`${remoteServerUrl || "http://127.0.0.1:4000"}/inventaire/?tab=${tab}`);
+}
 
 // Cahier d'encaissement : page servie par l'API (/cahier-encaissement), même session que House Insight.
 function openCahierWindow() {
@@ -836,8 +827,8 @@ function registerBulleIpcHandlers() {
       },
       { type: "separator" },
       { label: "Cahier d'encaissement", click: () => openCahierWindow() },
-      { label: "Inventaire", click: () => openModuleWindow("inventory") },
-      { label: "Étiquettes", click: () => openModuleWindow("labels") },
+      { label: "Inventaire", click: () => openHouseStore("inventaires") },
+      { label: "Étiquettes", click: () => openHouseStore("etiquettes") },
       { type: "separator" },
       { label: "Actualiser", click: () => { if (bulleWindow && !bulleWindow.isDestroyed()) bulleWindow.webContents.reload(); } },
       { type: "separator" },

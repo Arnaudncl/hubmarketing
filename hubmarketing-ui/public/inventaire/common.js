@@ -315,9 +315,12 @@ async function withLabelExtras(rows) {
   const refs = [...new Set(rows.map((r) => r.ref))];
   if (!refs.length) return rows;
   try {
-    const res = await fetch(`/api/campaigns/labels/extras?refs=${encodeURIComponent(refs.join(','))}`, { credentials: 'same-origin' });
-    if (!res.ok) return rows;
-    const { items = {} } = await res.json();
+    // Le serveur répond pour 60 articles au plus à la fois (une campagne peut en compter davantage).
+    const items = {};
+    for (let i = 0; i < refs.length; i += 40) {
+      const res = await fetch(`/api/campaigns/labels/extras?refs=${encodeURIComponent(refs.slice(i, i + 40).join(','))}`, { credentials: 'same-origin' });
+      if (res.ok) Object.assign(items, (await res.json()).items);
+    }
     return rows.map((r) => {
       const x = items[String(r.ref).toUpperCase()];
       if (!x) return r;
