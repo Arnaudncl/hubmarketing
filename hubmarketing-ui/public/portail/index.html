@@ -323,7 +323,23 @@
       // Connexion par code (4 ou 6 chiffres) : même identifiant, pavé numérique sur téléphone.
       let byPin = localStorage.getItem('hi.login.method') === 'pin';
       const passInput = view.querySelector('#lgPass');
+      // Code envoyé dès qu'il est complet. Chaque envoi faux compte dans les 5 essais avant blocage : la longueur
+      // du code (4 ou 6, jamais le code) est retenue par compte, comme dans Insight ; inconnue, 4 chiffres puis une pause.
+      const pinLengthKey = () => `hi.login.pinLength:${view.querySelector('#lgUser')?.value.trim().toLowerCase()}`;
+      let pinTimer = null;
+      passInput.addEventListener('input', () => {
+        clearTimeout(pinTimer);
+        if (!byPin) return;
+        const pin = passInput.value.replace(/\D/g, '');
+        if (pin !== passInput.value) passInput.value = pin;
+        if (!/^(\d{4}|\d{6})$/.test(pin) || !view.querySelector('#lgUser').value.trim()) return;
+        let known = '';
+        try { known = localStorage.getItem(pinLengthKey()) || ''; } catch {}
+        if (pin.length === 4 && known === '6') return;
+        pinTimer = setTimeout(() => { if (form.isConnected) form.requestSubmit(); }, pin.length === 6 || known === '4' ? 0 : 900);
+      });
       const applyMode = () => {
+        clearTimeout(pinTimer);
         passInput.value = '';
         passInput.inputMode = byPin ? 'numeric' : 'text';
         passInput.autocomplete = byPin ? 'one-time-code' : 'current-password';
@@ -337,7 +353,10 @@
       view.querySelector('#lgMode').addEventListener('click', () => { byPin = !byPin; try { localStorage.setItem('hi.login.method', byPin ? 'pin' : 'password'); } catch {} applyMode(); passInput.focus(); });
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
+        clearTimeout(pinTimer);
         const btn = form.querySelector('button[type=submit]');
+        if (btn.disabled) return; // envoi déjà en cours
+        const pin = byPin ? passInput.value.trim() : '';
         const err = view.querySelector('#lgErr');
         const btnHtml = btn.innerHTML;
         err.textContent = '';
@@ -347,13 +366,22 @@
           const res = await fetch('/api/campaigns/auth/login', {
             method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(byPin
-              ? { username: view.querySelector('#lgUser').value, pin: passInput.value.trim() }
+              ? { username: view.querySelector('#lgUser').value, pin }
               : { username: view.querySelector('#lgUser').value, password: passInput.value }),
           });
           const json = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(json.error || 'Connexion refusée.');
+          if (!res.ok) throw Object.assign(new Error(json.error || 'Connexion refusée.'), { status: res.status });
+          if (pin) { try { localStorage.setItem(pinLengthKey(), String(pin.length)); } catch {} }
           await afterLogin();
         } catch (e) {
+          if (pin) {
+            // 4 chiffres refusés : le code en a peut-être 6, ne plus l'envoyer seul à 4 (voir notePinRefused dans Insight).
+            if (e.status === 401 && pin.length === 4) {
+              try { if (localStorage.getItem(pinLengthKey()) === '4') localStorage.removeItem(pinLengthKey()); else localStorage.setItem(pinLengthKey(), '6'); } catch {}
+            }
+            passInput.value = '';
+            passInput.focus();
+          }
           err.textContent = e.message;
           btn.disabled = false;
           btn.innerHTML = btnHtml;

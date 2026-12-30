@@ -39194,6 +39194,20 @@ function HouseBootScreen({ text = "Chargement…", progress = null }) {
   );
 }
 
+// Longueur du code (4 ou 6) retenue par compte après une connexion réussie, partagée avec le portail :
+// elle dit quand envoyer le code sans attendre « Se connecter ». Le code lui-même n'est jamais gardé.
+const pinLengthKey = (username) => `hi.login.pinLength:${String(username || "").trim().toLowerCase()}`;
+// 4 chiffres refusés : le code en a peut-être 6. Un compte encore inconnu n'est plus envoyé seul à 4 chiffres
+// (sinon une saisie lente userait les 5 essais) ; un compte connu à 4 repasse par la pause.
+const notePinRefused = (username, pin) => {
+  if (pin.length !== 4) return;
+  try {
+    const key = pinLengthKey(username);
+    if (localStorage.getItem(key) === "4") localStorage.removeItem(key); else localStorage.setItem(key, "6");
+  } catch { /* stockage indisponible */ }
+};
+const PIN_PAUSE_MS = 900; // longueur inconnue : 4 chiffres puis une pause = code complet
+
 function WebLoginGate({
   loading = false,
   bootLoading = false,
@@ -39224,6 +39238,31 @@ function WebLoginGate({
   const passkey = useMemo(() => ({ supported: !!onPasskey && passkeySupported(), host: passkeyHostOk(), enrolled: enrolledUser() }), [onPasskey]);
   const loadingPhase = bootLoading ? "boot" : (loading ? "auth" : "idle");
   const busy = loadingPhase !== "idle";
+
+  // Envoi automatique dès que le code est complet. Chaque envoi faux compte dans les 5 essais avant blocage :
+  // rien n'est envoyé à 4 chiffres si ce compte utilise un code à 6 chiffres.
+  const submitRef = useRef(onSubmit);
+  const usernameRef = useRef(username);
+  const refocusPin = useRef(false);
+  useEffect(() => { submitRef.current = onSubmit; usernameRef.current = username; });
+  useEffect(() => {
+    if (!usePin || busy || !pinOk || !String(usernameRef.current || "").trim()) return undefined;
+    const send = () => {
+      refocusPin.current = document.activeElement?.id === "hi-login-pin";
+      submitRef.current();
+    };
+    let known = "";
+    try { known = localStorage.getItem(pinLengthKey(usernameRef.current)) || ""; } catch {}
+    if (pin.length === 4 && known === "6") return undefined;
+    const timer = setTimeout(send, pin.length === 6 || known === "4" ? 0 : PIN_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [pin, pinOk, usePin, busy]);
+  // Code refusé : le champ revient vide, prêt pour une nouvelle saisie au clavier.
+  useEffect(() => {
+    if (busy || !refocusPin.current) return;
+    refocusPin.current = false;
+    document.getElementById("hi-login-pin")?.focus();
+  }, [busy]);
 
   useEffect(() => {
     if (loadingPhase === "idle") {
@@ -43302,8 +43341,9 @@ export default function App() {
       await navigator.clipboard.writeText(String(text ?? ""));
     } catch {}
   }, []);
-  const refreshAccessControl = useCallback(async () => {
-    setAccessControlState(prev => ({ ...prev, loading: true, error: "", message: "" }));
+  // silent : relecture en arrière-plan ; « loading » remplacerait l'écran de connexion et couperait la saisie.
+  const refreshAccessControl = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setAccessControlState(prev => ({ ...prev, loading: true, error: "", message: "" }));
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -43331,8 +43371,8 @@ export default function App() {
       return null;
     }
   }, []);
-  const refreshAuthSession = useCallback(async () => {
-    setAuthSessionState(prev => ({ ...prev, loading: true, error: "" }));
+  const refreshAuthSession = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setAuthSessionState(prev => ({ ...prev, loading: true, error: "" }));
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -43460,9 +43500,10 @@ export default function App() {
           else if (r.status === 0) message = "API injoignable.";
           else message = `HTTP ${r.status}`;
         }
-        throw new Error(message);
+        throw Object.assign(new Error(message), { status: r.status });
       }
       try { localStorage.setItem(WEB_LOGIN_USERNAME_KEY, username); } catch {}
+      if (byPin) { try { localStorage.setItem(pinLengthKey(username), String(pin.length)); } catch {} }
       try { sessionStorage.setItem(WEB_LOGIN_SESSION_KEY, "1"); } catch {}
       setLoginValidatedForTab(true);
       setLoginForm(prev => ({ ...prev, password: "", pin: "" }));
@@ -43470,7 +43511,10 @@ export default function App() {
       await Promise.allSettled([refreshAccessControl(), refreshAuthSession()]);
     } catch (e) {
       const aborted = e?.name === "AbortError";
-      if (byPin) setLoginForm(prev => ({ ...prev, pin: "" }));
+      if (byPin) {
+        if (e?.status === 401) notePinRefused(username, pin);
+        setLoginForm(prev => ({ ...prev, pin: "" }));
+      }
       setLoginState({ loading: false, error: aborted ? "Délai dépassé: aucune réponse de l'API login (20s)." : (e?.message || "Connexion impossible.") });
     }
   }, [loginForm.username, loginForm.password, loginForm.pin, loginForm.method, refreshAccessControl, refreshAuthSession]);
@@ -45176,7 +45220,7 @@ export default function App() {
   useEffect(() => {
     if (!authGateActive || appAccessGranted) return undefined;
     const retry = () => {
-      Promise.allSettled([refreshAccessControl(), refreshAuthSession()]);
+      Promise.allSettled([refreshAccessControl({ silent: true }), refreshAuthSession({ silent: true })]);
     };
     const id = setInterval(retry, 10000);
     return () => clearInterval(id);
